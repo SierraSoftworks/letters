@@ -156,3 +156,6 @@ tr.yi-table__row.yi-table__row--selected, tr.yi-table__row.yi-table__row--select
 @media (max-width: 40rem) {
   .lt-wide { display: none; }
 }
+
+/* A heading that orders its table is a link, drawn as yewi draws the button of one. */
+.lt-sort { text-decoration: none; }

@@ -659,3 +659,46 @@ async fn a_row_has_a_menu_that_a_right_click_opens() {
         assert!(script.text().contains("contextmenu"));
     }
 }
+
+/// The names of a page's rows, in their order.
+fn rows(page: &str) -> Vec<&str> {
+    let names = page.split("lt-file__name\"").skip(1);
+    names.filter_map(|rest| rest.split_once('>')?.1.split('<').next()).collect()
+}
+
+#[tokio::test]
+async fn a_heading_orders_the_rows_and_the_browser_keeps_the_order() {
+    let server = Server::new("sorted");
+    let mut ben = server.reader("ben", &["family"]);
+    let top = paths::folder_page("family", "");
+    for name in ["Shed", "Attic"] {
+        ben.fill(ACT_NEW_FOLDER, &[("space", "family"), ("folder", ""), ("name", name)]).await;
+    }
+    for name in ["Plan", "Roof"] {
+        ben.pages().start("family", "", name).await;
+    }
+    // Plan was last written a minute before Roof.
+    let plan = std::fs::File::options().write(true).open(server.scratch.0.join("family/Plan.let")).unwrap();
+    plan.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+
+    // Folders stay first, and keep to their names unless names are what is turned round.
+    let cases = [
+        ("", ["Attic", "Shed", "Plan", "Roof"]),
+        ("?sort=name-reversed", ["Shed", "Attic", "Roof", "Plan"]),
+        ("?sort=modified", ["Attic", "Shed", "Roof", "Plan"]),
+        ("?sort=modified-reversed", ["Attic", "Shed", "Plan", "Roof"]),
+        // An order that is none changes nothing, and neither does a page that asks for none.
+        ("?sort=sideways", ["Attic", "Shed", "Plan", "Roof"]),
+        ("", ["Attic", "Shed", "Plan", "Roof"]),
+    ];
+    for (asked, order) in cases {
+        let shown = page(&mut ben, &format!("{top}{asked}")).await;
+        assert_eq!(rows(&shown), order, "{asked:?}");
+    }
+    // The heading the table goes by says so, and turns it round.
+    let kept = page(&mut ben, &top).await;
+    assert!(kept.contains("aria-sort=\"ascending\""), "oldest first");
+    for next in ["?sort=name", "?sort=created", "?sort=modified"] {
+        assert!(kept.contains(&format!("href=\"{next}\"")), "{next}");
+    }
+}
