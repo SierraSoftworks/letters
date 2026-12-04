@@ -12,7 +12,9 @@ use super::{
     ACT_IMPORT, ACT_IMPORT_FILE, ACT_MERGE, ACT_MOVE, ACT_NEW_DOCUMENT, ACT_NEW_FOLDER, ACT_PUT_BACK, ACT_RENAME,
     ACT_TRASH,
 };
-use super::{ACT_REVOKE, ACT_SHARE, ACT_UNSHARE, RECENT_PAGE, SHARED_PAGE, TRASH_PAGE, asking, asking_folder};
+use super::{
+    ACT_REVOKE, ACT_SHARE, ACT_UNSHARE, RECENT_PAGE, SHARED_PAGE, TRASH_PAGE, asking, asking_all, asking_folder,
+};
 use crate::export::Offer;
 
 /// Everything one page shows. It is made where the request is answered and drawn on another thread, so it
@@ -81,9 +83,10 @@ pub struct Folder {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Rename(api::Entry),
-    /// Where to, among the folders the person may put it in.
-    Move(api::Entry, Vec<Target>),
-    Trash(api::Entry),
+    /// Where to, for every document and folder asked about: the folder the dialog looks into.
+    Move(Vec<api::Entry>, Browse),
+    /// Every document and folder asked about.
+    Trash(Vec<api::Entry>),
     /// A folder that stays out of the trash, and the files in it that keep it out.
     Kept(api::Entry, Vec<String>),
     /// Who it is shared with, who it can be shared with besides, the links that open it, and what was
@@ -136,13 +139,24 @@ pub struct Linked {
     pub ends: Option<String>,
 }
 
-/// A folder a document can be moved to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    /// What the form sends: the space, a line break, the folder's path.
-    pub value: String,
-    /// The space and the folders, as a person reads them.
-    pub label: String,
+/// A folder as the Move dialog looks into it, to move something there or to go on from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Browse {
+    /// The spaces the person may put something in, and which of them the folder is in.
+    pub spaces: Vec<(api::Space, bool)>,
+    /// The space and the folders on the way down to this one, each with what the form sends for it: the
+    /// space's id, a `/`, and the folder's place in the space.
+    pub trail: Vec<(String, String)>,
+    /// The folders in it, likewise.
+    pub folders: Vec<(String, String)>,
+    /// What the form sends for the folder itself.
+    pub to: String,
+    /// Whether what is asked about can be moved here: not where it is already, and no folder into itself.
+    pub fits: bool,
+    /// The files beside the documents that are them in other formats, by name.
+    pub also: Vec<String>,
+    /// Whether those go with their documents.
+    pub formats: bool,
 }
 
 /// A document or a folder in the trash of a space.
@@ -423,8 +437,13 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
         }
         _ => Html::default(),
     };
+    // What the row is to a question about several: the script gathers these from the rows that are picked.
+    let pick = here.filter(|_| entry.role.edits() && !copy && loose.is_none()).map(|_| match &entry.id {
+        Some(id) => format!("id={}", paths::segment(id)),
+        None => format!("folder={}", paths::segment(&entry.path)),
+    });
     html! {
-        <tr class="yi-table__row">
+        <tr class="yi-table__row" data-pick={pick}>
             <th scope="row">
                 <span class="lt-file"><Icon {icon} />{ name }{ for formats }{ for tags.map(tag) }{ for merge }{ for import }</span>
             </th>
@@ -501,6 +520,15 @@ fn folder(folder: &Folder) -> Html {
         <Stack gap={Space::Lg}>
             <PageHeader title={title} breadcrumbs={crumbs} {actions} />
             { table }
+            if edits && !folder.rows.is_empty() {
+                // Shown by the script while rows are picked, which it gathers into the question.
+                <div class="lt-picked" role="toolbar" aria-label="Selected rows" hidden=true data-ask={asking_all(&here, "")} data-owns={(space.role == api::Role::Owner).then_some("")}>
+                    <span class="lt-picked__count" aria-live="polite"></span>
+                    <Button size={Size::Small} variant={ButtonVariant::Primary} icon={icons::FOLDER_INPUT} attrs={attrs! { "data-picked" => "move" }}>{ "Move" }</Button>
+                    <Button size={Size::Small} variant={ButtonVariant::Danger} icon={icons::TRASH_2} attrs={attrs! { "data-picked" => "trash" }}>{ "Move to trash" }</Button>
+                    <Button size={Size::Small} variant={ButtonVariant::Subtle} attrs={attrs! { "data-picked" => "clear" }}>{ "Clear" }</Button>
+                </div>
+            }
             if edits {
                 <form id="new-document" method="post" action={ACT_NEW_DOCUMENT}>
                     { hidden("space", &space.id) }
@@ -554,10 +582,16 @@ fn folder(folder: &Folder) -> Html {
 
 /// The dialog a row's menu asked for, open over the folder at `here`.
 fn asked(ask: &Ask, here: &str) -> Html {
-    let (entry, title, verb, action) = match ask {
-        Ask::Rename(entry) => (entry, format!("Rename {}", entry.name), "Rename", ACT_RENAME),
-        Ask::Move(entry, _) => (entry, format!("Move {}", entry.name), "Move", ACT_MOVE),
-        Ask::Trash(entry) => (entry, format!("Move {} to the trash?", entry.name), "Move to trash", ACT_TRASH),
+    let (entries, title, verb, action) = match ask {
+        Ask::Rename(entry) => (std::slice::from_ref(entry), format!("Rename {}", entry.name), "Rename", ACT_RENAME),
+        Ask::Move(entries, browse) => return moving(entries, browse, here),
+        Ask::Trash(entries) => {
+            let title = match entries.as_slice() {
+                [entry] => format!("Move {} to the trash?", entry.name),
+                _ => format!("Move {} items to the trash?", entries.len()),
+            };
+            (entries.as_slice(), title, "Move to trash", ACT_TRASH)
+        }
         Ask::Share(entry, people, offered, links, log) => return sharing(entry, people, offered, links, log, here),
         Ask::Export(entry, offers) => return exporting(entry, offers, here),
         Ask::Kept(entry, strays) => return kept(entry, strays, here),
@@ -568,20 +602,22 @@ fn asked(ask: &Ask, here: &str) -> Html {
                 <TextInput name="name" value={entry.name.clone()} required=true max_length={200} autocomplete="off" attrs={attrs! { "autofocus" => "" }} />
             </Field>
         },
-        Ask::Move(_, targets) => {
-            let options: Rc<[(AttrValue, AttrValue)]> =
-                targets.iter().map(|target| (target.value.clone().into(), target.label.clone().into())).collect();
-            html! {
-                <Field label="To">
-                    <NativeSelect name="to" {options} placeholder="Choose a folder" required=true attrs={attrs! { "autofocus" => "" }} />
-                </Field>
-            }
-        }
-        Ask::Trash(entry) if entry.kind == EntryKind::Folder => html! {
-            <p>{ "Everything in it goes with it, and all of it can be put back from the trash." }</p>
+        Ask::Trash(entries) => match entries.as_slice() {
+            [entry] if entry.kind == EntryKind::Folder => html! {
+                <p>{ "Everything in it goes with it, and all of it can be put back from the trash." }</p>
+            },
+            [_] => html! { <p>{ "It can be put back from the trash." }</p> },
+            // Named, since the rows are under the dialog.
+            _ => html! {
+                <Stack gap={Space::Sm}>
+                    <ul class="lt-strays" aria-label="What goes to the trash">
+                        { for entries.iter().map(|entry| html! { <li>{ entry.name.clone() }</li> }) }
+                    </ul>
+                    <p class="lt-note">{ "A folder goes with everything in it. All of it can be put back from the trash." }</p>
+                </Stack>
+            },
         },
-        Ask::Trash(_) => html! { <p>{ "It can be put back from the trash." }</p> },
-        Ask::Share(..) | Ask::Export(..) | Ask::Kept(..) => Html::default(),
+        Ask::Move(..) | Ask::Share(..) | Ask::Export(..) | Ask::Kept(..) => Html::default(),
     };
     let variant = if matches!(ask, Ask::Trash(_)) { ButtonVariant::Danger } else { ButtonVariant::Primary };
     let footer = html! {
@@ -593,14 +629,98 @@ fn asked(ask: &Ask, here: &str) -> Html {
     html! {
         <Dialog id="asked" open=true {title} size={Size::Small} {footer}>
             <form id="asked-form" method="post" {action}>
-                if entry.kind == EntryKind::Folder {
-                    { hidden("space", entry.space.as_deref().unwrap_or_default()) }
-                    { hidden("folder", &entry.path) }
-                } else {
-                    { hidden("id", entry.id.as_deref().unwrap_or_default()) }
-                }
+                { for entries.iter().map(named) }
+                { hidden("space", entries.first().and_then(|entry| entry.space.as_deref()).unwrap_or_default()) }
                 { hidden("back", here) }
                 { fields }
+            </form>
+        </Dialog>
+    }
+}
+
+/// How a form names what it asks about: a document by its id, and a folder by its place in its space.
+fn named(entry: &api::Entry) -> Html {
+    match &entry.id {
+        Some(id) => hidden("id", id),
+        None => hidden("folder", &entry.path),
+    }
+}
+
+/// The Move dialog: a folder browser, as the editor's Open card is one. Its places stand down the side, and
+/// beside them the folder it looks into, under the way down to it. Every way on is a button of one form,
+/// which asks the page again for another folder, and "Move here" sends the same form to be done.
+fn moving(entries: &[api::Entry], browse: &Browse, here: &str) -> Html {
+    let title = match entries {
+        [entry] => format!("Move {}", entry.name),
+        _ => format!("Move {} items", entries.len()),
+    };
+    let to = |value: &str, current: bool, inner: Html| {
+        html! {
+            <button class="lt-browse__row" type="submit" name="to" value={value.to_owned()} aria-current={current.then_some("true")}>
+                { inner }
+            </button>
+        }
+    };
+    let place = |(space, current): &(api::Space, bool)| {
+        let icon = if space.kind == SpaceKind::Personal { icons::HOUSE } else { icons::USERS };
+        to(&format!("{}/", space.id), *current, html! { <><Icon {icon} /><span>{ space.name.clone() }</span></> })
+    };
+    let (above, last) = browse.trail.split_at(browse.trail.len().saturating_sub(1));
+    let crumb = |(name, value): &(String, String)| {
+        html! {
+            <>
+                <button class="lt-browse__crumb" type="submit" name="to" value={value.clone()}>{ name.clone() }</button>
+                <Icon icon={icons::CHEVRON_RIGHT} />
+            </>
+        }
+    };
+    let folder = |(name, value): &(String, String)| {
+        html! { <li>{ to(value, false, html! { <><Icon icon={icons::FOLDER} /><span>{ name.clone() }</span></> }) }</li> }
+    };
+    let also = match entries {
+        [_] => "Also move its other formats",
+        _ => "Also move their other formats",
+    };
+    let sent = attrs! {
+        "form" => "asked-form", "name" => "to", "value" => browse.to.clone(),
+        "formaction" => ACT_MOVE, "formmethod" => "post", "autofocus" => "",
+    };
+    let footer = html! {
+        <>
+            <Button href={here.to_owned()}>{ "Cancel" }</Button>
+            <Button variant={ButtonVariant::Primary} kind={ButtonKind::Submit} disabled={!browse.fits} attrs={sent}>
+                { "Move here" }
+            </Button>
+        </>
+    };
+    html! {
+        <Dialog id="asked" open=true {title} size={Size::Medium} {footer}>
+            <form id="asked-form" class="lt-browse" method="get" action={here.to_owned()}>
+                { hidden("ask", "move") }
+                { for entries.iter().map(named) }
+                { hidden("space", entries.first().and_then(|entry| entry.space.as_deref()).unwrap_or_default()) }
+                { hidden("back", here) }
+                <div class="lt-browse__panes">
+                    <nav class="lt-browse__places" aria-label="Places">{ for browse.spaces.iter().map(place) }</nav>
+                    <div class="lt-browse__folder">
+                        <div class="lt-browse__trail" role="group" aria-label="Folder">
+                            { for above.iter().map(crumb) }
+                            { for last.iter().map(|(name, _)| html! { <span aria-current="true">{ name.clone() }</span> }) }
+                        </div>
+                        if browse.folders.is_empty() {
+                            <p class="lt-note lt-browse__none">{ "No folders in here." }</p>
+                        } else {
+                            <ul class="lt-browse__folders" aria-label="Folders">{ for browse.folders.iter().map(folder) }</ul>
+                        }
+                    </div>
+                </div>
+                if !browse.also.is_empty() {
+                    // A box that is not ticked sends nothing, so the form says `0` before it.
+                    { hidden("formats", "0") }
+                    <Checkbox name="formats" value="1" checked={browse.formats} description={html! { browse.also.join(", ") }}>
+                        { also }
+                    </Checkbox>
+                }
             </form>
         </Dialog>
     }

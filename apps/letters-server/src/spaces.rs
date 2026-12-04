@@ -61,6 +61,14 @@ const SYSTEM: [&str; 12] = [
 /// imports. Beside the document of its name such a file is that document in another format.
 const WRITTEN: [&str; 6] = [".pdf", ".html", ".docx", ".md", ".markdown", ".zip"];
 
+/// The name, without its ending, of a file that could be a document written out. `None` for any other file.
+fn written(name: &str) -> Option<&str> {
+    WRITTEN.iter().find_map(|ending| {
+        let at = name.len().checked_sub(ending.len()).filter(|&at| at > 0 && name.is_char_boundary(at))?;
+        name[at..].eq_ignore_ascii_case(ending).then(|| &name[..at])
+    })
+}
+
 /// Whether `name` is kept out of sight: a leading dot is how sync tools, the trash and half-written files
 /// hide, and a folder the system keeps for itself is nobody's.
 fn unseen(name: &str) -> bool {
@@ -271,6 +279,21 @@ impl Folder {
         Ok(out)
     }
 
+    /// The files here that are the document `document` in another format, by name: each has its name and
+    /// ends as a format a document is written out in. Hidden names and symlinks are left out.
+    pub fn formats(&self, document: &str) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for entry in self.dir.entries()? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name_ok(&name) && written(&name) == Some(shown(document)) && entry.file_type()?.is_file() {
+                out.push(name);
+            }
+        }
+        out.sort_by_cached_key(|name| name.to_lowercase());
+        Ok(out)
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.dir.symlink_metadata(name).is_ok()
     }
@@ -353,15 +376,8 @@ fn stray(dir: &Dir, under: &str, out: &mut Vec<String>) -> io::Result<()> {
             others.push(name);
         }
     }
-    let written = |name: &str| {
-        WRITTEN.iter().any(|ending| {
-            let at = name.len().checked_sub(ending.len()).filter(|&at| name.is_char_boundary(at));
-            at.is_some_and(|at| {
-                name[at..].eq_ignore_ascii_case(ending)
-                    && documents.iter().any(|document| shown(document) == &name[..at])
-            })
-        })
-    };
+    let written =
+        |name: &str| written(name).is_some_and(|stem| documents.iter().any(|document| shown(document) == stem));
     out.extend(others.iter().filter(|name| !written(name)).map(|name| format!("{under}{name}")));
     Ok(())
 }

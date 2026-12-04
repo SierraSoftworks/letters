@@ -751,6 +751,25 @@ impl App {
     }
 
     pub fn relocate(&self, who: &Signed, id: &str, to: &Move) -> Answer<Entry> {
+        self.relocating(who, id, to, false)
+    }
+
+    /// Moves the document `id` as [`relocate`](Self::relocate) does, and with it the files beside it that
+    /// are it in another format: see [`formats`](Self::formats). Nothing moves when the folder it goes to
+    /// has a file of one of their names.
+    pub fn relocate_with_formats(&self, who: &Signed, id: &str, to: &Move) -> Answer<Entry> {
+        self.relocating(who, id, to, true)
+    }
+
+    /// The files beside the document `id` that are it in another format, by name.
+    pub fn formats(&self, who: &Signed, id: &str) -> Answer<Vec<String>> {
+        let found = self.locate(who, id)?;
+        found.placed()?;
+        let (folder, name) = found.place.split();
+        Ok(found.root.folder(&folder)?.formats(name)?)
+    }
+
+    fn relocating(&self, who: &Signed, id: &str, to: &Move, formats: bool) -> Answer<Entry> {
         let found = self.locate(who, id)?;
         found.must(Role::Editor)?;
         found.placed()?;
@@ -759,10 +778,21 @@ impl App {
             return Err(Refusal::forbidden("You can read that space, but not add to it."));
         }
         let root = self.root(who, space)?;
-        let place = Place::parse(&to.folder)?.child(found.place.name())?;
+        let into = Place::parse(&to.folder)?;
+        let place = into.child(found.place.name())?;
         if (root.key.as_str(), &place) != (found.root.key.as_str(), &found.place) {
+            let (was, name) = found.place.split();
+            let (here, there) = (found.root.folder(&was)?, root.folder(&into)?);
+            let beside = if formats { here.formats(name)? } else { Vec::new() };
+            // Seen before anything moves, so that a document and its formats stay together.
+            if beside.iter().any(|name| there.has(name)) {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+            }
             let (from, at) = ((&found.root, &found.place), (&root, &place));
             self.rooms.moving(from, Some(at), || self.library.relocate(&self.store, from, at))?;
+            for name in &beside {
+                here.move_to(name, &there, name)?;
+            }
         }
         self.entry(who, &space.told(role), &root, &place)
     }

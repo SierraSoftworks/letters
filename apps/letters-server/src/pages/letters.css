@@ -23,6 +23,80 @@ a.lt-file__name:hover { text-decoration: underline; }
 /* The files that keep a folder out of the trash, each on a line of its own however long its path. */
 .lt-strays { margin: 0; padding-inline-start: var(--yi-space-lg); overflow-wrap: anywhere; }
 
+/* Rows that are picked, and the bar that says how many and moves them: over the foot of the page, so that
+   picking a row moves none. */
+tr[data-pick] { cursor: default; }
+/* With the weight the stripe has, as for the hover above. */
+tr.yi-table__row.yi-table__row--selected, tr.yi-table__row.yi-table__row--selected:hover { background: var(--yi-table-row-selected); }
+.lt-picked {
+  position: fixed;
+  inset-block-end: var(--yi-space-xl);
+  inset-inline-start: 50%;
+  translate: -50%;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--yi-space-sm);
+  padding: var(--yi-space-sm) var(--yi-space-sm) var(--yi-space-sm) var(--yi-space-lg);
+  border: 1px solid var(--yi-line);
+  border-radius: var(--yi-radius-card);
+  background: var(--yi-surface-raised);
+  box-shadow: var(--yi-shadow-overlay);
+}
+.lt-picked[hidden] { display: none; }
+.lt-picked__count { margin-inline-end: var(--yi-space-sm); font-size: var(--yi-text-sm); font-weight: 500; white-space: nowrap; }
+
+/* The Move dialog: the places down the side, and beside them the folder it looks into under the way down
+   to it, as the editor's Open card lays them out. */
+.lt-browse { display: grid; gap: var(--yi-space-md); }
+.lt-browse__panes {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
+  block-size: min(20rem, 50vh);
+  border: 1px solid var(--yi-line);
+  border-radius: var(--yi-radius-control);
+}
+.lt-browse__places, .lt-browse__folder { display: flex; flex-direction: column; gap: var(--yi-space-2xs); min-block-size: 0; padding: var(--yi-space-xs); overflow-y: auto; }
+.lt-browse__places { border-inline-end: 1px solid var(--yi-line); }
+.lt-browse__folders { display: contents; margin: 0; padding: 0; list-style: none; }
+.lt-browse__row {
+  display: flex;
+  align-items: center;
+  gap: var(--yi-space-sm);
+  inline-size: 100%;
+  padding: var(--yi-space-xs) var(--yi-space-sm);
+  border: 0;
+  border-radius: var(--yi-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.lt-browse__row > .yi-icon { flex: none; color: var(--yi-fg-subtle); }
+.lt-browse__row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lt-browse__row:hover, .lt-browse__row[aria-current] { background: var(--yi-table-row-hover); }
+.lt-browse__row[aria-current] { font-weight: 600; }
+.lt-browse__trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yi-space-2xs);
+  padding: var(--yi-space-xs) var(--yi-space-sm);
+  color: var(--yi-fg-muted);
+  font-size: var(--yi-text-sm);
+}
+.lt-browse__trail > [aria-current] { color: var(--yi-fg); font-weight: 600; }
+.lt-browse__crumb { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.lt-browse__crumb:hover { color: var(--yi-fg); text-decoration: underline; }
+.lt-browse__none { padding: var(--yi-space-xs) var(--yi-space-sm); }
+@media (max-width: 30rem) {
+  .lt-browse__panes { grid-template-columns: minmax(0, 1fr); block-size: auto; }
+  .lt-browse__places { flex-flow: row wrap; border-inline-end: 0; border-block-end: 1px solid var(--yi-line); }
+  .lt-browse__places .lt-browse__row { inline-size: auto; }
+  .lt-browse__folder { block-size: min(14rem, 40vh); }
+}
+
 /* A sentence said in a dialog, which wraps where a table's cell does not. */
 .lt-note { margin: 0; color: var(--yi-fg-muted); font-size: var(--yi-text-sm); }
 
