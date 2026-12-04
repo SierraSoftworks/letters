@@ -46,7 +46,9 @@ jobs:
         with:
           workspaces: |
             . -> target/afl
-          key: fuzz
+          # Renamed when what a build holds changes in a way its lock file does not tell: "portable" since
+          # the build stopped using the instructions of the machine that made it.
+          key: fuzz-portable
 
       # Built from source: a prebuilt cargo-afl comes without the AFL++ tree that `cargo afl config --build`
       # needs, and `--force` unpacks it even when the cache restored the binary.

@@ -30,7 +30,15 @@ fi
 # own. They are turned off again for the crates Letters depends on, so that those are fuzzed as they ship:
 # a check a release build never makes is no fault of Letters. Letters' own crates keep theirs, by
 # fuzz-rustc.
-RUSTFLAGS="-C debug-assertions=off -C overflow-checks=off ${RUSTFLAGS:-}" \
+#
+# cargo-afl also builds for the CPU it runs on. A build cache then carries code to a machine that lacks
+# those instructions, where the targets and the compiler's own macros stop on an illegal instruction. So
+# the CPU is the one rustc builds for by default, which is also what ships.
+case "$(uname -m)" in
+    x86_64) cpu=x86-64 ;;
+    *) cpu=generic ;;
+esac
+RUSTFLAGS="-C debug-assertions=off -C overflow-checks=off -C target-cpu=${cpu} ${RUSTFLAGS:-}" \
     RUSTC_WRAPPER="$PWD/scripts/fuzz-rustc" \
     cargo afl build --profile fuzz -p letters-fuzz --target-dir target/afl
 binary="target/afl/fuzz/letters-fuzz"
