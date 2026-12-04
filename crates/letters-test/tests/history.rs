@@ -698,20 +698,34 @@ fn a_rewritten_block_reads_as_it_did_right_over_how_it_reads_now_whatever_the_ro
 fn what_was_added_lies_over_the_page_and_what_was_taken_out_under_it() {
     let mut window = plan();
     let [gone, came] = bands(&mut window);
-    let (gone, came) = (gone[0], came[0]);
     let shadows = shadows(&mut window);
     // What casts a shadow stands over what the shadow falls on.
     let over = |caster: &Rect, band: Rect| caster.y + caster.height <= band.y;
     let under = |caster: &Rect, band: Rect| caster.y >= band.y + band.height;
     let is = |caster: &Rect, band: Rect| caster.y == band.y && caster.height == band.height;
-    // The band of what was added casts one on the page round it.
-    assert!(shadows.iter().any(|(caster, kept)| is(caster, came) && *kept != Some(came)), "added: {shadows:?}");
+    let into = |band: Rect| -> Vec<Rect> {
+        shadows.iter().filter(|(_, kept)| *kept == Some(band)).map(|(caster, _)| *caster).collect()
+    };
     // The page casts one into the band of what was taken out, from each side of it. That band casts none.
-    let into: Vec<&Rect> = shadows.iter().filter(|(_, kept)| *kept == Some(gone)).map(|(caster, _)| caster).collect();
-    assert!(into.iter().any(|caster| over(caster, gone)), "taken out, from the page over it: {shadows:?}");
-    assert!(into.iter().any(|caster| under(caster, gone)), "taken out, from the page under it: {shadows:?}");
-    let cast = shadows.iter().filter(|(caster, _)| !over(caster, gone) && !under(caster, gone)).count();
-    assert_eq!(cast, 0, "taken out: {shadows:?}");
+    let (was, taken) = (gone[0], gone[1]);
+    assert!(into(taken).iter().any(|caster| over(caster, taken)), "taken out, from the page over it: {shadows:?}");
+    assert!(into(taken).iter().any(|caster| under(caster, taken)), "taken out, from the page under it: {shadows:?}");
+    assert!(!shadows.iter().any(|(caster, _)| is(caster, taken) || is(caster, was)), "taken out: {shadows:?}");
+    // A rewritten paragraph lies in one cut, as it was over as it is: the page over the cut casts one into
+    // the first, the page under it into the second, and what the second casts is kept off that page.
+    let mended = came[0];
+    assert!(into(was).iter().any(|caster| over(caster, was)), "as it was, from the page over it: {shadows:?}");
+    assert!(into(mended).iter().any(|caster| under(caster, mended)), "rewritten, from the page under it: {shadows:?}");
+    let cast: Vec<Option<Rect>> =
+        shadows.iter().filter(|(caster, _)| is(caster, mended)).map(|(_, kept)| *kept).collect();
+    assert!(
+        cast.iter().all(|kept| kept.is_some_and(|kept| over(&kept, mended))),
+        "rewritten, on the page: {shadows:?}"
+    );
+    let new = came[1];
+    // The band of what is new casts one on the page round it.
+    assert!(shadows.iter().any(|(caster, kept)| is(caster, new) && *kept != Some(new)), "added: {shadows:?}");
+    assert!(into(new).is_empty(), "added, from the page: {shadows:?}");
 }
 
 #[test]

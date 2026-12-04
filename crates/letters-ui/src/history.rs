@@ -543,30 +543,50 @@ fn read(block: &Block, words: &[Selection]) -> String {
 /// Draws the band of a stretch that only one version has, in that version's colour. What was put in is a
 /// sheet laid over the page, which casts a shadow on it. What was taken out lies under the page and shows
 /// through the cut, with the shadow of the page on it and the cut a broken line along each edge: the two
-/// are told apart without their colours.
-fn band(band: Rect, added: bool, page: Color, scheme: Scheme, list: &mut DisplayList) {
+/// are told apart without their colours. A block as it was rewritten (`mended`) lies in the same cut as
+/// what it took the place of: over that, and under the page below it.
+fn band(band: Rect, added: bool, mended: bool, page: Color, scheme: Scheme, list: &mut DisplayList) {
     let ink = |ink: Ink| resolve(ink, scheme, 1.0);
     let (soft, tone) = TONES[usize::from(added)];
-    let cast = |of: Rect, list: &mut DisplayList| {
+    // `down` is 1 for a shadow that falls down the window, as every other does, and -1 for one that falls up.
+    let cast = |of: Rect, down: f32, list: &mut DisplayList| {
         for shadow in tokens::SHADOW_OVERLAY {
-            let offset = Point { x: shadow.x, y: shadow.y };
+            let offset = Point { x: shadow.x, y: down * shadow.y };
             // Wider than the band, so that the shadow is as dark at the ends of the band as in its middle.
             let rect = Rect::new(of.x - CAST, of.y, of.width + 2.0 * CAST, of.height);
             list.push(Item::Shadow { rect, color: ink(shadow.color), blur: shadow.blur, offset, radius: 0.0 });
         }
     };
+    // The page on one side of a cut stands over what shows through it. The page under the cut casts its
+    // shadow up, or that edge would show none and the band would not look let into the page.
+    let sunk = |under: bool, list: &mut DisplayList| {
+        let (y, down) = if under { (band.y + band.height, -1.0) } else { (band.y - CAST, 1.0) };
+        list.push(Item::PushClip { rect: band, radius: 0.0 });
+        cast(Rect::new(band.x, y, band.width, CAST), down, list);
+        list.push(Item::PopClip);
+    };
     if added {
-        cast(band, list);
+        if mended {
+            // Its shadow falls on what it took the place of, and none of it on the page below.
+            list.push(Item::PushClip { rect: Rect::new(band.x, band.y - CAST, band.width, CAST), radius: 0.0 });
+            cast(band, 1.0, list);
+            list.push(Item::PopClip);
+        } else {
+            cast(band, 1.0, list);
+        }
         list.push(Item::Fill { rect: band, color: page, radius: 0.0 });
         list.push(Item::Fill { rect: band, color: ink(soft), radius: 0.0 });
+        if mended {
+            sunk(true, list);
+        }
         return;
     }
     list.push(Item::Fill { rect: band, color: ink(soft), radius: 0.0 });
-    // The page over the cut and the page under it both stand over what shows through it.
-    list.push(Item::PushClip { rect: band, radius: 0.0 });
-    cast(Rect::new(band.x, band.y - CAST, band.width, CAST), list);
-    cast(Rect::new(band.x, band.y + band.height, band.width, CAST), list);
-    list.push(Item::PopClip);
+    sunk(false, list);
+    // Under a block as it was is the block as it was rewritten, which lies over it.
+    if !mended {
+        sunk(true, list);
+    }
     for y in [band.y, band.y + band.height - EDGE] {
         dashes(Rect::new(band.x, y, band.width, EDGE), ink(tone), list);
     }
@@ -1642,12 +1662,14 @@ impl History {
             Rect::new(0.0, over, room.width, (piece.rect.y + piece.rect.height + shift.y).round() - over)
         };
         // The bands lie under all the text: those of what was taken out first, which the page is over,
-        // then those of what was put in, which are over the page and over what was taken out.
+        // then those of what was put in, which are over the page and over what was taken out. A block as
+        // it was rewritten is over what it was, and under the page below.
         for added in [false, true] {
             for piece in split.pieces.iter().filter(|piece| banded(piece).is_some_and(|(of, ..)| of == added)) {
                 let rect = place(piece);
                 if rect.y + rect.height > -CAST && rect.y < room.height + CAST {
-                    band(rect, added, palette.page, scheme, list);
+                    let mended = leaf.pairs.iter().any(|(pair, _)| Some(pair) == piece.block.as_ref());
+                    band(rect, added, mended, palette.page, scheme, list);
                 }
             }
         }
