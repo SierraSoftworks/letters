@@ -237,17 +237,21 @@ async fn relocate(State(app): State<Shared>, Visitor(who): Visitor, Form(about):
     .await
 }
 
+/// Throws away every document and folder the form names. Each that can go does, and the page says what
+/// the first of the others was refused with.
 async fn trash(State(app): State<Shared>, Visitor(who): Visitor, Form(about): Form<About>) -> Response {
     done(app, about.back(), move |app| {
-        match about.id.is_empty() {
-            // A file put in the folder since the question was asked: the page says which, as it would have.
-            true if !app.strays(&who, &about.space, &about.folder)?.is_empty() => {
-                return Ok(asking_folder(&about.back(), "trash", &about.folder));
+        // A file put in a folder since the question was asked: the page says which, as it would have,
+        // before anything goes.
+        for folder in &about.folders {
+            if !app.strays(&who, &about.space, folder)?.is_empty() {
+                return Ok(asking_folder(&about.back(), "trash", folder));
             }
-            true => app.trash_folder(&who, &about.space, &about.folder)?,
-            false => app.trash(&who, &about.id)?,
-        };
-        Ok(about.back())
+        }
+        let folder = |path: &String| app.trash_folder(&who, &about.space, path);
+        let thrown = about.ids.iter().map(|id| app.trash(&who, id)).chain(about.folders.iter().map(folder));
+        let refused: Vec<Refusal> = thrown.filter_map(Result::err).collect();
+        refused.into_iter().next().map_or_else(|| Ok(about.back()), Err)
     })
     .await
 }

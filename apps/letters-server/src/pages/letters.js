@@ -1,7 +1,7 @@
 // The server's own behaviour on top of yewi's: a right click on a row of a file table, or the menu key
 // with the row's name in focus, opens the row's menu where the pointer is. A row with no menu keeps the
 // browser's own. Rows are picked as in a file manager, with Ctrl or Cmd for one more and Shift for a run, and
-// what is picked is moved together.
+// what is picked is moved or thrown away together.
 (() => {
   const AT = "lt-context";
   const menuOf = (row) => row.querySelector(".lt-file__more [data-yi-popover] > [popover]");
@@ -67,21 +67,26 @@
     if (!bar) return;
     bar.hidden = count === 0;
     bar.querySelector(".lt-picked__count").textContent = `${count} selected`;
+    // A folder is thrown away by an owner of its space alone.
+    const folders = picked().some((row) => row.dataset.pick.startsWith("folder="));
+    bar.querySelector("[data-picked=trash]").disabled = folders && !("owns" in bar.dataset);
   };
   const clear = () => { rows().forEach((row) => pick(row, false)); first = undefined; told(); };
-  const moveAll = () => { location.href = bar.dataset.move + picked().map((row) => `&${row.dataset.pick}`).join(""); };
+  // Asks `what` about every picked row.
+  const askAll = (what) => { location.href = bar.dataset.ask + what + picked().map((row) => `&${row.dataset.pick}`).join(""); };
   if (bar) {
     document.addEventListener("click", (event) => {
       const target = event.target instanceof Element ? event.target : undefined;
       if (!target || target.closest("dialog, [popover]") && !target.closest("tr[data-pick] [role^=menuitem]")) return;
       const act = target.closest("[data-picked]")?.dataset.picked;
-      if (act === "move") return moveAll();
+      if (act === "move" || act === "trash") return askAll(act);
       if (act === "clear") return clear();
       const row = target.closest("tr[data-pick]");
-      // To move one of several picked rows from its menu moves them all.
-      if (row && target.closest("a[href*='ask=move']") && row.classList.contains(PICKED) && picked().length > 1) {
+      // To move or throw away one of several picked rows from its menu does it to them all.
+      const asks = row && target.closest("a[href*='ask=move'], a[href*='ask=trash']");
+      if (asks && row.classList.contains(PICKED) && picked().length > 1) {
         event.preventDefault();
-        return moveAll();
+        return askAll(asks.href.includes("ask=trash") ? "trash" : "move");
       }
       if (target.closest("[popover]")) return;
       if (!row) {
@@ -106,9 +111,12 @@
       event.preventDefault();
       told();
     }, true);
-    // Shift held over the rows picks a run of them, not the text between two places.
+    // A press on a row picks it: it selects no text between two places, and does not leave the table's
+    // own frame in focus, which the next key held would ring.
     document.addEventListener("mousedown", (event) => {
-      if (event.shiftKey && event.target instanceof Element && event.target.closest("tr[data-pick]")) event.preventDefault();
+      const target = event.target instanceof Element ? event.target : undefined;
+      if (!target?.closest("tr[data-pick]") || target.closest("[popover]")) return;
+      if (event.shiftKey || !target.closest("a, button, label, input")) event.preventDefault();
     }, true);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && picked().length && !document.querySelector("dialog[open], :popover-open")) clear();

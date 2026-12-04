@@ -219,6 +219,38 @@ async fn several_rows_are_moved_at_once() {
 }
 
 #[tokio::test]
+async fn several_rows_are_thrown_away_at_once_by_whoever_may() {
+    let server = Server::new("trash-several");
+    // Ben is an owner of the space, and Carol edits in it.
+    let (mut ben, mut carol) = (server.reader("ben", &["parents"]), server.reader("carol", &["family"]));
+    let top = paths::folder_page("family", "");
+    for name in ["Garden", "House"] {
+        ben.fill(ACT_NEW_FOLDER, &[("space", "family"), ("folder", ""), ("name", name)]).await;
+    }
+    let (plan, roof) = (ben.pages().start("family", "", "Plan").await, ben.pages().start("family", "", "Roof").await);
+    let (plan, roof) = (plan.id.unwrap(), roof.id.unwrap());
+    let ask = format!("{top}?ask=trash&id={plan}&id={roof}&folder=House");
+    let fields = [("id", plan.as_str()), ("id", &roof), ("folder", "House"), ("space", "family"), ("back", &top)];
+
+    // A folder among them is an owner's to throw away: an editor is asked nothing, and loses only documents.
+    assert!(!page(&mut carol, &ask).await.contains(ACT_TRASH), "an editor is not asked about a folder");
+    let asked = page(&mut ben, &ask).await;
+    assert!(asked.contains(ACT_TRASH) && asked.contains("3 items"), "an owner is asked about them all");
+
+    // A folder that holds what is no document keeps everything where it is, and the page says why.
+    std::fs::write(server.scratch.0.join("family/House/notes.txt"), b"kept").unwrap();
+    assert!(page(&mut ben, &ask).await.contains("notes.txt"), "the question names the file");
+    assert_eq!(ben.fill(ACT_TRASH, &fields).await.location(), asking_folder(&top, "trash", "House"));
+    assert_eq!(names(&listed(&ben, "family", "").await), ["Garden", "House", "Plan", "Roof"]);
+    std::fs::remove_file(server.scratch.0.join("family/House/notes.txt")).unwrap();
+
+    assert_eq!(ben.fill(ACT_TRASH, &fields).await.location(), top);
+    assert_eq!(names(&listed(&ben, "family", "").await), ["Garden"]);
+    let trash = page(&mut ben, TRASH_PAGE).await;
+    assert!(["House", "Plan", "Roof"].iter().all(|name| trash.contains(name)), "the trash lists them");
+}
+
+#[tokio::test]
 async fn a_document_is_moved_with_its_other_formats_when_asked() {
     // What the form says of the formats, what is in the way where they go, and what is then found there.
     let cases: [(&str, &str, Option<&str>, &[&str]); 3] = [

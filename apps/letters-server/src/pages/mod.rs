@@ -418,13 +418,20 @@ async fn folder(
                 }
                 (Some("rename"), Some(entry)) if edits => Some(Ask::Rename(entry)),
                 // A folder is thrown away by an owner of its space alone.
-                (Some("trash"), Some(entry)) if edits && (entry.kind != EntryKind::Folder || owns) => {
-                    // A folder that holds what is no document stays, and the dialog says which files.
-                    let strays = match entry.kind {
-                        EntryKind::Folder => app.strays(&who, &listing.space.id, &entry.path)?,
-                        EntryKind::Document => Vec::new(),
-                    };
-                    Some(if strays.is_empty() { Ask::Trash(entry) } else { Ask::Kept(entry, strays) })
+                (Some("trash"), Some(_))
+                    if edits && (owns || picked.iter().all(|entry| entry.kind != EntryKind::Folder)) =>
+                {
+                    // A folder that holds what is no document stays, and the dialog says which files: of
+                    // the first such folder, when several rows are asked about.
+                    let mut kept = None;
+                    for entry in picked.iter().filter(|entry| entry.kind == EntryKind::Folder) {
+                        let strays = app.strays(&who, &listing.space.id, &entry.path)?;
+                        if !strays.is_empty() {
+                            kept = Some(Ask::Kept(entry.clone(), strays));
+                            break;
+                        }
+                    }
+                    Some(kept.unwrap_or(Ask::Trash(picked)))
                 }
                 (Some("move"), Some(_)) if edits => {
                     let here = (listing.space.id.as_str(), listing.path.as_str());

@@ -85,7 +85,8 @@ pub enum Ask {
     Rename(api::Entry),
     /// Where to, for every document and folder asked about: the folder the dialog looks into.
     Move(Vec<api::Entry>, Browse),
-    Trash(api::Entry),
+    /// Every document and folder asked about.
+    Trash(Vec<api::Entry>),
     /// A folder that stays out of the trash, and the files in it that keep it out.
     Kept(api::Entry, Vec<String>),
     /// Who it is shared with, who it can be shared with besides, the links that open it, and what was
@@ -521,9 +522,10 @@ fn folder(folder: &Folder) -> Html {
             { table }
             if edits && !folder.rows.is_empty() {
                 // Shown by the script while rows are picked, which it gathers into the question.
-                <div class="lt-picked" role="toolbar" aria-label="Selected rows" hidden=true data-move={asking_all(&here, "move")}>
+                <div class="lt-picked" role="toolbar" aria-label="Selected rows" hidden=true data-ask={asking_all(&here, "")} data-owns={(space.role == api::Role::Owner).then_some("")}>
                     <span class="lt-picked__count" aria-live="polite"></span>
                     <Button size={Size::Small} variant={ButtonVariant::Primary} icon={icons::FOLDER_INPUT} attrs={attrs! { "data-picked" => "move" }}>{ "Move" }</Button>
+                    <Button size={Size::Small} variant={ButtonVariant::Danger} icon={icons::TRASH_2} attrs={attrs! { "data-picked" => "trash" }}>{ "Move to trash" }</Button>
                     <Button size={Size::Small} variant={ButtonVariant::Subtle} attrs={attrs! { "data-picked" => "clear" }}>{ "Clear" }</Button>
                 </div>
             }
@@ -580,10 +582,16 @@ fn folder(folder: &Folder) -> Html {
 
 /// The dialog a row's menu asked for, open over the folder at `here`.
 fn asked(ask: &Ask, here: &str) -> Html {
-    let (entry, title, verb, action) = match ask {
-        Ask::Rename(entry) => (entry, format!("Rename {}", entry.name), "Rename", ACT_RENAME),
+    let (entries, title, verb, action) = match ask {
+        Ask::Rename(entry) => (std::slice::from_ref(entry), format!("Rename {}", entry.name), "Rename", ACT_RENAME),
         Ask::Move(entries, browse) => return moving(entries, browse, here),
-        Ask::Trash(entry) => (entry, format!("Move {} to the trash?", entry.name), "Move to trash", ACT_TRASH),
+        Ask::Trash(entries) => {
+            let title = match entries.as_slice() {
+                [entry] => format!("Move {} to the trash?", entry.name),
+                _ => format!("Move {} items to the trash?", entries.len()),
+            };
+            (entries.as_slice(), title, "Move to trash", ACT_TRASH)
+        }
         Ask::Share(entry, people, offered, links, log) => return sharing(entry, people, offered, links, log, here),
         Ask::Export(entry, offers) => return exporting(entry, offers, here),
         Ask::Kept(entry, strays) => return kept(entry, strays, here),
@@ -594,10 +602,21 @@ fn asked(ask: &Ask, here: &str) -> Html {
                 <TextInput name="name" value={entry.name.clone()} required=true max_length={200} autocomplete="off" attrs={attrs! { "autofocus" => "" }} />
             </Field>
         },
-        Ask::Trash(entry) if entry.kind == EntryKind::Folder => html! {
-            <p>{ "Everything in it goes with it, and all of it can be put back from the trash." }</p>
+        Ask::Trash(entries) => match entries.as_slice() {
+            [entry] if entry.kind == EntryKind::Folder => html! {
+                <p>{ "Everything in it goes with it, and all of it can be put back from the trash." }</p>
+            },
+            [_] => html! { <p>{ "It can be put back from the trash." }</p> },
+            // Named, since the rows are under the dialog.
+            _ => html! {
+                <Stack gap={Space::Sm}>
+                    <ul class="lt-strays" aria-label="What goes to the trash">
+                        { for entries.iter().map(|entry| html! { <li>{ entry.name.clone() }</li> }) }
+                    </ul>
+                    <p class="lt-note">{ "A folder goes with everything in it. All of it can be put back from the trash." }</p>
+                </Stack>
+            },
         },
-        Ask::Trash(_) => html! { <p>{ "It can be put back from the trash." }</p> },
         Ask::Move(..) | Ask::Share(..) | Ask::Export(..) | Ask::Kept(..) => Html::default(),
     };
     let variant = if matches!(ask, Ask::Trash(_)) { ButtonVariant::Danger } else { ButtonVariant::Primary };
@@ -610,16 +629,20 @@ fn asked(ask: &Ask, here: &str) -> Html {
     html! {
         <Dialog id="asked" open=true {title} size={Size::Small} {footer}>
             <form id="asked-form" method="post" {action}>
-                if entry.kind == EntryKind::Folder {
-                    { hidden("space", entry.space.as_deref().unwrap_or_default()) }
-                    { hidden("folder", &entry.path) }
-                } else {
-                    { hidden("id", entry.id.as_deref().unwrap_or_default()) }
-                }
+                { for entries.iter().map(named) }
+                { hidden("space", entries.first().and_then(|entry| entry.space.as_deref()).unwrap_or_default()) }
                 { hidden("back", here) }
                 { fields }
             </form>
         </Dialog>
+    }
+}
+
+/// How a form names what it asks about: a document by its id, and a folder by its place in its space.
+fn named(entry: &api::Entry) -> Html {
+    match &entry.id {
+        Some(id) => hidden("id", id),
+        None => hidden("folder", &entry.path),
     }
 }
 
@@ -674,10 +697,7 @@ fn moving(entries: &[api::Entry], browse: &Browse, here: &str) -> Html {
         <Dialog id="asked" open=true {title} size={Size::Medium} {footer}>
             <form id="asked-form" class="lt-browse" method="get" action={here.to_owned()}>
                 { hidden("ask", "move") }
-                { for entries.iter().map(|entry| match &entry.id {
-                    Some(id) => hidden("id", id),
-                    None => hidden("folder", &entry.path),
-                }) }
+                { for entries.iter().map(named) }
                 { hidden("space", entries.first().and_then(|entry| entry.space.as_deref()).unwrap_or_default()) }
                 { hidden("back", here) }
                 <div class="lt-browse__panes">
