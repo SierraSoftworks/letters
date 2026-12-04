@@ -98,6 +98,8 @@ const UNDER: f32 = tokens::SPACE_MD;
 const EDGE: f32 = 1.0;
 const DASH: f32 = 4.0;
 const CAST: f32 = 48.0;
+/// How long the shadows of a band are, as a part of those of what hangs over the window.
+const SHORT: f32 = 0.35;
 /// How many times a version is split again before it is drawn, while laying out what shows changes heights.
 const SETTLES: usize = 3;
 /// How many versions that were read are kept, so that a step to the next version reads one and not two.
@@ -551,10 +553,16 @@ fn band(band: Rect, added: bool, mended: bool, page: Color, scheme: Scheme, list
     // `down` is 1 for a shadow that falls down the window, as every other does, and -1 for one that falls up.
     let cast = |of: Rect, down: f32, list: &mut DisplayList| {
         for shadow in tokens::SHADOW_OVERLAY {
-            let offset = Point { x: shadow.x, y: down * shadow.y };
+            // A band is a sheet's thickness from the page, not a card's height over it: a short shadow
+            // reads as an edge, where the whole of it reads as a wash down the band.
+            let offset = Point { x: shadow.x, y: down * SHORT * shadow.y };
             // Wider than the band, so that the shadow is as dark at the ends of the band as in its middle.
             let rect = Rect::new(of.x - CAST, of.y, of.width + 2.0 * CAST, of.height);
-            list.push(Item::Shadow { rect, color: ink(shadow.color), blur: shadow.blur, offset, radius: 0.0 });
+            // Twice over, since a short shadow of the same ink is too faint to show an edge.
+            for _ in 0..2 {
+                let (color, blur) = (ink(shadow.color), SHORT * shadow.blur);
+                list.push(Item::Shadow { rect, color, blur, offset, radius: 0.0 });
+            }
         }
     };
     // The page on one side of a cut stands over what shows through it. The page under the cut casts its
