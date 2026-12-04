@@ -114,10 +114,11 @@ async fn the_forms_make_rename_move_and_throw_away() {
     assert_eq!(renamed.location(), here);
     assert_eq!(names(&listed(&ben, "family", "House").await), ["Roof"]);
 
-    // Where to is offered by the page, and taken as the page wrote it.
-    let offered = page(&mut ben, &asking(&here, "move", &id)).await;
+    // Where to is browsed: the dialog offers each space, and the folders of the one it looks into.
+    let ask = asking(&here, "move", &id);
+    let offered = page(&mut ben, &ask).await;
     assert!(offered.contains("value=\"home/\"") && offered.contains("value=\"family/\""), "each space's top");
-    assert!(!offered.contains("value=\"family/House\""), "not the folder it is in");
+    assert!(page(&mut ben, &format!("{ask}&to=family/")).await.contains("value=\"family/House\""), "a folder in it");
     ben.fill(ACT_MOVE, &[("id", &id), ("back", &here), ("to", "family/")]).await;
     assert_eq!(names(&listed(&ben, "family", "").await), ["House", "Roof"]);
 
@@ -176,6 +177,83 @@ async fn the_forms_rename_move_and_throw_away_a_folder_and_the_trash_puts_it_bac
     let opened: Opened = ben.pages().get(&paths::document(&id)).await.expect("the document is back");
     assert_eq!(opened.path, "Garden/Home/Plan.let");
     assert!(!page(&mut ben, TRASH_PAGE).await.contains(ACT_PUT_BACK), "the trash is empty again");
+}
+
+#[tokio::test]
+async fn several_rows_are_moved_at_once() {
+    let server = Server::new("move-several");
+    let mut ben = server.reader("ben", &["family"]);
+    let top = paths::folder_page("family", "");
+    for name in ["Garden", "House"] {
+        ben.fill(ACT_NEW_FOLDER, &[("space", "family"), ("folder", ""), ("name", name)]).await;
+    }
+    let (plan, roof) = (ben.pages().start("family", "", "Plan").await, ben.pages().start("family", "", "Roof").await);
+    let (plan, roof) = (plan.id.unwrap(), roof.id.unwrap());
+
+    // Each row says how a question about several names it, and the question is asked about them all.
+    let rows = page(&mut ben, &top).await;
+    for pick in [format!("data-pick=\"id={plan}\""), "data-pick=\"folder=House\"".to_owned()] {
+        assert!(rows.contains(&pick), "{pick}");
+    }
+    let asked = page(&mut ben, &format!("{top}?ask=move&id={plan}&id={roof}&folder=House&to=family/Garden")).await;
+    for value in [plan.as_str(), roof.as_str(), "House"] {
+        assert!(asked.contains(&format!("value=\"{value}\"")), "the form names {value}");
+    }
+
+    let fields = [
+        ("id", plan.as_str()),
+        ("id", &roof),
+        ("folder", "House"),
+        ("space", "family"),
+        ("back", &top),
+        ("to", "family/Garden"),
+    ];
+    assert_eq!(ben.fill(ACT_MOVE, &fields).await.location(), top);
+    assert_eq!(names(&listed(&ben, "family", "Garden").await), ["House", "Plan", "Roof"]);
+
+    // One that cannot go stops none of the others, and the page says that something was refused.
+    ben.pages().start("family", "", "Plan").await;
+    let back = [("id", plan.as_str()), ("id", &roof), ("back", &top), ("to", "family/")];
+    assert!(ben.fill(ACT_MOVE, &back).await.location().contains("error="), "Plan is taken there");
+    assert_eq!(names(&listed(&ben, "family", "Garden").await), ["House", "Plan"]);
+}
+
+#[tokio::test]
+async fn a_document_is_moved_with_its_other_formats_when_asked() {
+    // What the form says of the formats, what is in the way where they go, and what is then found there.
+    let cases: [(&str, &str, Option<&str>, &[&str]); 3] = [
+        ("with", "1", None, &["Plan.let", "Plan.md", "Plan.pdf"]),
+        ("alone", "0", None, &["Plan.let"]),
+        ("taken", "1", Some("Plan.pdf"), &["Plan.pdf"]),
+    ];
+    for (name, formats, taken, found) in cases {
+        let server = Server::new(&format!("move-formats-{name}"));
+        let mut ben = server.reader("ben", &["family"]);
+        for folder in ["Garden", "House"] {
+            ben.fill(ACT_NEW_FOLDER, &[("space", "family"), ("folder", ""), ("name", folder)]).await;
+        }
+        let id = ben.pages().start("family", "House", "Plan").await.id.unwrap();
+        let family = server.scratch.0.join("family");
+        for file in ["House/Plan.md", "House/Plan.pdf", "House/Planning.md"] {
+            std::fs::write(family.join(file), b"written").unwrap();
+        }
+        if let Some(taken) = taken {
+            std::fs::write(family.join("Garden").join(taken), b"another").unwrap();
+        }
+
+        let here = paths::folder_page("family", "House");
+        let asked = page(&mut ben, &asking(&here, "move", &id)).await;
+        assert!(
+            asked.contains("Plan.md, Plan.pdf") && !asked.contains("Planning.md,"),
+            "{name}: the formats are named"
+        );
+
+        let fields = [("id", id.as_str()), ("back", &here), ("to", "family/Garden"), ("formats", formats)];
+        let moved = ben.fill(ACT_MOVE, &fields).await;
+        assert_eq!(moved.location().contains("error="), taken.is_some(), "{name}");
+        assert_eq!(server.scratch.names("family/Garden"), found, "{name}");
+        assert!(server.scratch.names("family/House").contains(&"Planning.md".to_owned()), "{name}: no format of it");
+    }
 }
 
 #[tokio::test]

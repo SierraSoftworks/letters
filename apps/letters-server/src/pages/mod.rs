@@ -44,7 +44,7 @@ use crate::spaces::Place;
 use crate::{App, Shared};
 
 use self::statics::{MANIFEST, TAB_ICON, TOUCH_ICON, statics};
-use self::view::{Ask, At, Body, Card, Folder, Linked, Page, Root, RootProps, Row, Target, Trashed};
+use self::view::{Ask, At, Body, Browse, Card, Folder, Linked, Page, Root, RootProps, Row, Trashed};
 
 /// A page: the documents the person opened lately.
 pub const RECENT_PAGE: &str = "/recent";
@@ -66,10 +66,6 @@ pub const ACT_PUT_BACK: &str = "/act/put-back";
 pub const ACT_SHARE: &str = "/act/share";
 pub const ACT_UNSHARE: &str = "/act/unshare";
 pub const ACT_REVOKE: &str = "/act/revoke-link";
-
-/// How many folders a document is offered to be moved to. A space with more is tidied in the editor's own
-/// file dialogs or on the disk.
-const MOST_TARGETS: usize = 500;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -270,21 +266,42 @@ async fn home(State(app): State<Shared>, headers: HeaderMap) -> Response {
 
 /// What a folder's address asks for beside the folder.
 #[derive(Default, Deserialize)]
+#[serde(from = "Vec<(String, String)>")]
 struct Asked {
     /// The question to open the page with: `rename`, `move`, `trash`, `share` or `export`, about the
-    /// document `id`, or one of the first three about the folder at `folder`.
-    #[serde(default)]
+    /// document `id`, or one of the first three about the folder at `folder`. To move asks about every
+    /// `id` and `folder` the address names, and the others about the first.
     ask: Option<String>,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    folder: Option<String>,
+    ids: Vec<String>,
+    folders: Vec<String>,
     /// The code of what a form on the page was refused with.
-    #[serde(default)]
     error: Option<String>,
     /// With `share`: the dialog opens on the access log's rows from before this time.
-    #[serde(default)]
     before: Option<u64>,
+    /// With `move`: the folder the dialog looks into, as a space's id, a `/`, and the folder's place.
+    to: Option<String>,
+    /// With `move`: whether a document's other formats are left where they are.
+    alone: bool,
+}
+
+impl From<Vec<(String, String)>> for Asked {
+    fn from(said: Vec<(String, String)>) -> Self {
+        let mut asked = Self::default();
+        for (name, value) in said {
+            match name.as_str() {
+                "ask" => asked.ask = Some(value),
+                "id" => asked.ids.push(value),
+                "folder" => asked.folders.push(value),
+                "error" => asked.error = Some(value),
+                "before" => asked.before = value.parse().ok(),
+                "to" => asked.to = Some(value),
+                // A box that is not ticked sends nothing, so the form says `0` before it.
+                "formats" => asked.alone = value == "0",
+                _ => {}
+            }
+        }
+        asked
+    }
 }
 
 /// The address that opens the folder at `here` with a question about the document `id`.
@@ -296,6 +313,12 @@ pub fn asking(here: &str, what: &str, id: &str) -> String {
 /// it.
 pub fn asking_folder(here: &str, what: &str, path: &str) -> String {
     format!("{here}?ask={what}&folder={}", paths::segment(path))
+}
+
+/// The start of the address that opens the folder at `here` with a question about several of its rows,
+/// each of which goes after it as `&id=` or `&folder=`.
+pub fn asking_all(here: &str, what: &str) -> String {
+    format!("{here}?ask={what}")
 }
 
 /// What an address says in place of a code when a conflict copy could not be merged.
@@ -356,7 +379,9 @@ async fn folder(
                 let folders = listing.entries.iter().filter(|entry| entry.kind == EntryKind::Folder);
                 folders.clone().find(|entry| entry.path == *path).cloned()
             };
-            let about = asked.id.as_ref().and_then(about).or_else(|| asked.folder.as_ref().and_then(within));
+            let picked = asked.ids.iter().filter_map(about).chain(asked.folders.iter().filter_map(within));
+            let picked: Vec<Entry> = picked.collect();
+            let about = picked.first().cloned();
             let shares = may_share(listing.space.role);
             let ask = match (asked.ask.as_deref(), about) {
                 // Whoever may not share is asked nothing, as with a document that is gone.
@@ -401,15 +426,10 @@ async fn folder(
                     };
                     Some(if strays.is_empty() { Ask::Trash(entry) } else { Ask::Kept(entry, strays) })
                 }
-                (Some("move"), Some(entry)) if edits => {
-                    let mut targets = targets(&app, &who, (&listing.space.id, &listing.path));
-                    if entry.kind == EntryKind::Folder {
-                        // A folder goes into no folder of its own.
-                        let (own, inside) =
-                            (format!("{}/{}", listing.space.id, entry.path), |own: &str| format!("{own}/"));
-                        targets.retain(|target| target.value != own && !target.value.starts_with(&inside(&own)));
-                    }
-                    Some(Ask::Move(entry, targets))
+                (Some("move"), Some(_)) if edits => {
+                    let here = (listing.space.id.as_str(), listing.path.as_str());
+                    let browse = browse(&app, &who, here, &picked, asked.to.as_deref(), !asked.alone);
+                    Some(Ask::Move(picked, browse))
                 }
                 _ => None,
             };
@@ -435,24 +455,39 @@ fn trail(space: &str, path: &str) -> String {
     std::iter::once(space).chain(names).collect::<Vec<_>>().join(" / ")
 }
 
-/// Every folder the person may put a document in but the one at `here`, each space from its top down.
-fn targets(app: &App, who: &Signed, here: (&str, &str)) -> Vec<Target> {
-    let mut out = Vec::new();
-    for (space, root) in app.reach(who).into_iter().filter(|(space, _)| space.role.edits()) {
-        let mut folders = vec![Place::default()];
-        while let Some(place) = folders.pop().filter(|_| out.len() < MOST_TARGETS) {
-            if (space.id.as_str(), place.as_str()) != here {
-                let value = format!("{}/{}", space.id, place.as_str());
-                out.push(Target { value, label: trail(&space.name, place.as_str()) });
-            }
-            // A folder that cannot be read now holds none to offer.
-            let Ok(listed) = root.folder(&place).and_then(|folder| folder.list()) else { continue };
-            // The last is pushed first, so that they come off by name.
-            let inside = listed.iter().rev().filter(|listed| listed.folder);
-            folders.extend(inside.filter_map(|listed| place.child(&listed.name).ok()));
-        }
+/// What the Move dialog shows of the folder at `to`, for `moved`, which are in the folder at `here`. A
+/// `to` that the person may put nothing in, or that is not there, is `here`.
+fn browse(app: &App, who: &Signed, here: (&str, &str), moved: &[Entry], to: Option<&str>, formats: bool) -> Browse {
+    let reach: Vec<_> = app.reach(who).into_iter().filter(|(space, _)| space.role.edits()).collect();
+    let held = |(space, path): (&str, &str)| {
+        let (space, root) = reach.iter().find(|(reached, _)| reached.id == space)?;
+        let place = Place::parse(path).ok()?;
+        let listed = root.folder(&place).and_then(|folder| folder.list()).ok()?;
+        Some((space, place, listed))
+    };
+    let asked = to.map(|to| to.split_once('/').unwrap_or((to, ""))).and_then(held);
+    let Some((space, place, listed)) = asked.or_else(|| held(here)) else { return Browse::default() };
+    let value = |path: &str| format!("{}/{path}", space.id);
+    // A folder goes into no folder of its own, so it is not offered to itself.
+    let own = |path: &str| {
+        let folders = moved.iter().filter(|entry| entry.kind == EntryKind::Folder && space.id == here.0);
+        folders.clone().any(|entry| path == entry.path || path.starts_with(&format!("{}/", entry.path)))
+    };
+    let inside = listed.iter().filter(|listed| listed.folder).filter_map(|listed| place.child(&listed.name).ok());
+    let folders =
+        inside.filter(|child| !own(child.as_str())).map(|child| (child.name().to_owned(), value(child.as_str())));
+    let names: Vec<&str> = place.as_str().split('/').filter(|name| !name.is_empty()).collect();
+    let above = (0..names.len()).map(|depth| (names[depth].to_owned(), value(&names[..=depth].join("/"))));
+    let also = moved.iter().filter_map(|entry| app.formats(who, entry.id.as_ref()?).ok()).flatten();
+    Browse {
+        spaces: reach.iter().map(|(reached, _)| (reached.clone(), reached.id == space.id)).collect(),
+        trail: std::iter::once((space.name.clone(), value(""))).chain(above).collect(),
+        folders: folders.collect(),
+        fits: (space.id.as_str(), place.as_str()) != here && !own(place.as_str()),
+        to: value(place.as_str()),
+        also: also.collect(),
+        formats,
     }
-    out
 }
 
 async fn recent(State(app): State<Shared>, Visitor(who): Visitor, Query(asked): Query<Asked>) -> Response {

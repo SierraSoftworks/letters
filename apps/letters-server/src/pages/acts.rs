@@ -149,30 +149,52 @@ async fn new_folder(State(app): State<Shared>, Visitor(who): Visitor, Form(withi
 }
 
 /// A document, as the form of a question about it names it, or a folder when the form names no document.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(from = "Vec<(String, String)>")]
 struct About {
-    #[serde(default)]
+    /// The document the question is about: the first of `ids`.
     id: String,
-    /// The folder the question is about, and the space it is in.
-    #[serde(default)]
+    /// The folder the question is about, the first of `folders`, and the space it is in.
     space: String,
-    #[serde(default)]
     folder: String,
+    /// Every document and folder a form names, which moves several at once.
+    ids: Vec<String>,
+    folders: Vec<String>,
     /// The page the question was asked on.
-    #[serde(default)]
     back: String,
-    #[serde(default)]
     name: String,
     /// Where to move it: a space's id, a `/`, and the folder's place in the space. Who to share it with or
     /// to take out of its shares: `p:` and a person's id, or `g:` and a group's name.
-    #[serde(default)]
     to: String,
     /// What to share it to do: a role, as it is on the wire.
-    #[serde(default)]
     role: String,
     /// The link of it to revoke, by its id.
-    #[serde(default)]
     link: String,
+    /// Whether a document moves with the files beside it that are it in another format.
+    formats: bool,
+}
+
+impl From<Vec<(String, String)>> for About {
+    fn from(said: Vec<(String, String)>) -> Self {
+        let mut about = Self::default();
+        for (name, value) in said {
+            match name.as_str() {
+                "id" => about.ids.push(value),
+                "folder" => about.folders.push(value),
+                "space" => about.space = value,
+                "back" => about.back = value,
+                "name" => about.name = value,
+                "to" => about.to = value,
+                "role" => about.role = value,
+                "link" => about.link = value,
+                "formats" => about.formats = value == "1",
+                _ => {}
+            }
+        }
+        about.id = about.ids.first().cloned().unwrap_or_default();
+        about.folder = about.folders.first().cloned().unwrap_or_default();
+        about
+    }
 }
 
 impl About {
@@ -193,18 +215,24 @@ async fn rename(State(app): State<Shared>, Visitor(who): Visitor, Form(about): F
     .await
 }
 
+/// Moves every document and folder the form names. Each that can go does, and the page says what the
+/// first of the others was refused with.
 async fn relocate(State(app): State<Shared>, Visitor(who): Visitor, Form(about): Form<About>) -> Response {
     done(app, about.back(), move |app| {
         let (space, folder) = about.to.split_once('/').unwrap_or((&about.to, ""));
-        if space.is_empty() {
+        if space.is_empty() || (about.ids.is_empty() && about.folders.is_empty()) {
             return Err(Refusal::invalid("Choose the folder to move it to."));
         }
         let to = Move { space: space.to_owned(), folder: folder.to_owned() };
-        match about.id.is_empty() {
-            true => app.move_folder(&who, &about.space, &about.folder, &to)?,
-            false => app.relocate(&who, &about.id, &to)?,
+        let document = |id: &String| match about.formats {
+            true => app.relocate_with_formats(&who, id, &to),
+            false => app.relocate(&who, id, &to),
         };
-        Ok(about.back())
+        let folder = |path: &String| app.move_folder(&who, &about.space, path, &to);
+        let moved = about.ids.iter().map(document).chain(about.folders.iter().map(folder));
+        // Gathered, so that one refusal stops none of the others.
+        let refused: Vec<Refusal> = moved.filter_map(Result::err).collect();
+        refused.into_iter().next().map_or_else(|| Ok(about.back()), Err)
     })
     .await
 }
