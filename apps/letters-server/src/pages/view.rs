@@ -48,7 +48,7 @@ pub enum At {
 pub enum Body {
     Folder(Box<Folder>),
     Recent(Vec<Row>),
-    Shared(Vec<Row>),
+    Shared(Vec<Row>, Order),
     Trash(Vec<Trashed>),
     /// The person is signed in, and none of the server's spaces is open to them.
     NoSpaces,
@@ -77,6 +77,51 @@ pub struct Folder {
     pub shares: bool,
     /// The question the page opens with, when a row's menu asked for one.
     pub ask: Option<Ask>,
+    /// The order the rows are in, which the headings say and turn.
+    pub order: Order,
+}
+
+/// What orders a file table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum By {
+    #[default]
+    Name,
+    Created,
+    Modified,
+}
+
+/// The order of a file table: names from A and days from the latest, until it is turned round. Folders
+/// stay first whatever it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub by: By,
+    pub turned: bool,
+}
+
+impl Order {
+    const TURNED: &str = "-reversed";
+
+    /// The order an address names, if it names one.
+    pub fn named(word: &str) -> Option<Self> {
+        let (by, turned) = word.strip_suffix(Self::TURNED).map_or((word, false), |by| (by, true));
+        let by = [By::Name, By::Created, By::Modified].into_iter().find(|each| each.word() == by)?;
+        Some(Self { by, turned })
+    }
+
+    /// How an address names the order.
+    pub fn word(self) -> String {
+        format!("{}{}", self.by.word(), if self.turned { Self::TURNED } else { "" })
+    }
+}
+
+impl By {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Created => "created",
+            Self::Modified => "modified",
+        }
+    }
 }
 
 /// A question about one document or one folder, asked in a dialog over the folder it is in.
@@ -245,7 +290,7 @@ fn framed(page: &Page, who: &Person, body: &Body) -> Html {
     let content = match body {
         Body::Folder(folder) => self::folder(folder),
         Body::Recent(rows) => recent(rows),
-        Body::Shared(rows) => shared(rows),
+        Body::Shared(rows, order) => shared(rows, *order),
         Body::Trash(trashed) => trash(trashed),
         Body::NoSpaces => html! {
             <EmptyState title="No space is open to you" icon={icons::FOLDER_OPEN}>
@@ -274,18 +319,41 @@ fn hidden(name: &'static str, value: &str) -> Html {
 }
 
 /// The headings every file table has. `places` heads where each row is from, for a table that mixes
-/// places.
-fn headings(places: Option<&'static str>) -> Html {
+/// places. With an `order`, the headings it can go by are links that put the table in that order, and the
+/// one it goes by turns it round.
+fn headings(places: Option<&'static str>, order: Option<Order>) -> Html {
+    let head = |name: &'static str, by: By, class: Option<&'static str>| {
+        let Some(order) = order else { return html! { <th scope="col" {class}>{ name }</th> } };
+        let sorted = (order.by == by).then_some(order.turned);
+        // Names run up from A and days run back from today.
+        let (icon, direction, said) = match (by, sorted) {
+            (_, None) => (icons::CHEVRONS_UP_DOWN, None, "Not sorted"),
+            (By::Name, Some(false)) => (icons::ARROW_UP, Some("ascending"), "Sorted from A to Z"),
+            (By::Name, Some(true)) => (icons::ARROW_DOWN, Some("descending"), "Sorted from Z to A"),
+            (_, Some(false)) => (icons::ARROW_DOWN, Some("descending"), "Sorted newest first"),
+            (_, Some(true)) => (icons::ARROW_UP, Some("ascending"), "Sorted oldest first"),
+        };
+        let next = Order { by, turned: sorted == Some(false) };
+        let class = classes!("yi-table__header--sortable", sorted.map(|_| "yi-table__header--sorted"), class);
+        html! {
+            <th scope="col" {class} aria-sort={direction}>
+                <a class="yi-table__sort lt-sort" href={format!("?sort={}", next.word())} title={said}>
+                    <span class="yi-table__sort-label">{ name }</span>
+                    <Icon {icon} class="yi-table__sort-icon" />
+                </a>
+            </th>
+        }
+    };
     html! {
         <thead>
             <tr>
-                <th scope="col">{ "Name" }</th>
+                { head("Name", By::Name, None) }
                 if let Some(places) = places {
                     <th scope="col">{ places }</th>
                 }
                 <th scope="col" class="lt-wide">{ "Contributors" }</th>
-                <th scope="col" class="lt-wide">{ "Created" }</th>
-                <th scope="col">{ "Modified" }</th>
+                { head("Created", By::Created, Some("lt-wide")) }
+                { head("Modified", By::Modified, None) }
                 <th scope="col" class="lt-file__more"><VisuallyHidden>{ "More" }</VisuallyHidden></th>
             </tr>
         </thead>
@@ -511,7 +579,7 @@ fn folder(folder: &Folder) -> Html {
     } else {
         html! {
             <SimpleTable label="Documents" variant={TableVariant::Ruled}>
-                { headings(None) }
+                { headings(None, Some(folder.order)) }
                 <tbody>{ for rows }</tbody>
             </SimpleTable>
         }
@@ -758,7 +826,7 @@ fn recent(rows: &[Row]) -> Html {
                 </EmptyState>
             } else {
                 <SimpleTable label="Documents opened lately" variant={TableVariant::Ruled}>
-                    { headings(Some("In")) }
+                    { headings(Some("In"), None) }
                     <tbody>{ for rows.iter().map(|row| file(row, None, true, false, &[])) }</tbody>
                 </SimpleTable>
             }
@@ -766,7 +834,7 @@ fn recent(rows: &[Row]) -> Html {
     }
 }
 
-fn shared(rows: &[Row]) -> Html {
+fn shared(rows: &[Row], order: Order) -> Html {
     html! {
         <Stack gap={Space::Lg}>
             <PageHeader title="Shared with me" />
@@ -776,7 +844,7 @@ fn shared(rows: &[Row]) -> Html {
                 </EmptyState>
             } else {
                 <SimpleTable label="Documents shared with you" variant={TableVariant::Ruled}>
-                    { headings(Some("From")) }
+                    { headings(Some("From"), Some(order)) }
                     <tbody>{ for rows.iter().map(|row| file(row, None, true, false, &[])) }</tbody>
                 </SimpleTable>
             }

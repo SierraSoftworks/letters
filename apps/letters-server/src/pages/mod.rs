@@ -22,7 +22,7 @@ use std::rc::Rc;
 use axum::Router;
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -35,16 +35,16 @@ use serde::Deserialize;
 use yew::ServerRenderer;
 
 use crate::api::blocking;
-use crate::auth::{Desktop, browser};
+use crate::auth::{Desktop, browser, cookie};
 use crate::error::{Answer, Refusal};
 use crate::links::Caller;
-use crate::session::{Carrier, Reader, Signed, named_document};
+use crate::session::{self, Carrier, Reader, Signed, named_document};
 use crate::shares::may_share;
-use crate::spaces::Place;
+use crate::spaces::{Place, shown};
 use crate::{App, Shared};
 
 use self::statics::{MANIFEST, TAB_ICON, TOUCH_ICON, statics};
-use self::view::{Ask, At, Body, Browse, Card, Folder, Linked, Page, Root, RootProps, Row, Trashed};
+use self::view::{Ask, At, Body, Browse, By, Card, Folder, Linked, Order, Page, Root, RootProps, Row, Trashed};
 
 /// A page: the documents the person opened lately.
 pub const RECENT_PAGE: &str = "/recent";
@@ -282,6 +282,8 @@ struct Asked {
     to: Option<String>,
     /// With `move`: whether a document's other formats are left where they are.
     alone: bool,
+    /// The order a heading of the table asked for, which the browser is told to keep.
+    sort: Option<Order>,
 }
 
 impl From<Vec<(String, String)>> for Asked {
@@ -297,6 +299,7 @@ impl From<Vec<(String, String)>> for Asked {
                 "to" => asked.to = Some(value),
                 // A box that is not ticked sends nothing, so the form says `0` before it.
                 "formats" => asked.alone = value == "0",
+                "sort" => asked.sort = Order::named(&value),
                 _ => {}
             }
         }
@@ -358,20 +361,66 @@ fn refusal(code: &str) -> String {
     said.to_owned()
 }
 
-async fn space(app: State<Shared>, who: Visitor, Path(space): Path<String>, asked: Query<Asked>) -> Response {
-    folder(app, who, Path((space, String::new())), asked).await
+/// The cookie that keeps the order the person put the file tables in.
+const SORT_COOKIE: &str = "letters_sort";
+/// How long a browser keeps it: a year.
+const SORT_TIME: u64 = 365 * 24 * 60 * 60;
+
+/// The order of a file table: the one the address asks for, else the one the browser kept.
+fn order(headers: &HeaderMap, asked: &Asked) -> Order {
+    let kept = || session::cookie(headers, SORT_COOKIE).and_then(Order::named);
+    asked.sort.or_else(kept).unwrap_or_default()
+}
+
+/// `page`, telling the browser to keep the order its address asked for.
+fn keeping(app: &App, asked: Option<Order>, mut page: Response) -> Response {
+    if let Some(order) = asked {
+        page.headers_mut().append(SET_COOKIE, cookie(app, SORT_COOKIE, &order.word(), "/", SORT_TIME));
+    }
+    page
+}
+
+/// Puts `rows` in `order`, each by the entry `of` it. Folders stay first and keep to their names, unless
+/// names are what is turned round: when a folder was last written says little of what is in it.
+fn sort<T>(order: Order, rows: &mut [T], of: impl Fn(&T) -> &Entry) {
+    let folder = |entry: &Entry| entry.kind == EntryKind::Folder;
+    let made = |entry: &Entry| entry.created.as_deref().and_then(|made| made.parse::<Timestamp>().ok());
+    rows.sort_by(|a, b| {
+        let (a, b) = (of(a), of(b));
+        let names = shown(&a.name).to_lowercase().cmp(&shown(&b.name).to_lowercase());
+        let within = match order.by {
+            By::Name => names,
+            _ if folder(a) && folder(b) => return names,
+            By::Created => made(b).cmp(&made(a)).then(names),
+            By::Modified => b.modified.cmp(&a.modified).then(names),
+        };
+        folder(b).cmp(&folder(a)).then(if order.turned { within.reverse() } else { within })
+    });
+}
+
+async fn space(
+    app: State<Shared>,
+    who: Visitor,
+    headers: HeaderMap,
+    Path(space): Path<String>,
+    asked: Query<Asked>,
+) -> Response {
+    folder(app, who, headers, Path((space, String::new())), asked).await
 }
 
 async fn folder(
     State(app): State<Shared>,
     Visitor(who): Visitor,
+    headers: HeaderMap,
     Path((space, path)): Path<(String, String)>,
     Query(asked): Query<Asked>,
 ) -> Response {
+    let (order, kept) = (order(&headers, &asked), asked.sort);
     let shown = blocking({
         let (app, who) = (app.clone(), who.clone());
         move || {
-            let listing = app.listing(&who, &space, &path, false)?;
+            let mut listing = app.listing(&who, &space, &path, false)?;
+            sort(order, &mut listing.entries, |entry| entry);
             let now = app.now();
             let (edits, owns) = (listing.space.role.edits(), listing.space.role == Role::Owner);
             let about = |id: &String| listing.entries.iter().find(|entry| entry.id.as_ref() == Some(id)).cloned();
@@ -444,14 +493,15 @@ async fn folder(
             let title = listing.path.rsplit('/').next().filter(|name| !name.is_empty());
             let title = title.unwrap_or(&listing.space.name).to_owned();
             let rows = listing.entries.into_iter().map(|entry| row(entry, None, now)).collect();
-            let body = Body::Folder(Box::new(Folder { space: listing.space, path: listing.path, rows, shares, ask }));
+            let folder = Folder { space: listing.space, path: listing.path, rows, shares, ask, order };
+            let body = Body::Folder(Box::new(folder));
             let mut page = page(&app, Some(&who), at, body);
             page.refused = asked.error.as_deref().map(refusal);
             Ok((title, page))
         }
     });
     match shown.await {
-        Ok((title, page)) => send(StatusCode::OK, &title, page, None).await,
+        Ok((title, page)) => keeping(&app, kept, send(StatusCode::OK, &title, page, None).await),
         Err(refusal) => refused(&app, Some(&who), &refusal).await,
     }
 }
@@ -515,16 +565,23 @@ async fn recent(State(app): State<Shared>, Visitor(who): Visitor, Query(asked): 
     listed(&app, &who, "Recent", shown.await, asked).await
 }
 
-async fn shared(State(app): State<Shared>, Visitor(who): Visitor, Query(asked): Query<Asked>) -> Response {
+async fn shared(
+    State(app): State<Shared>,
+    Visitor(who): Visitor,
+    headers: HeaderMap,
+    Query(asked): Query<Asked>,
+) -> Response {
+    let (order, kept) = (order(&headers, &asked), asked.sort);
     let shown = blocking({
         let (app, who) = (app.clone(), who.clone());
         move || {
-            let (lent, now) = (app.shared(&who)?, app.now());
+            let (mut lent, now) = (app.shared(&who)?, app.now());
+            sort(order, &mut lent, |(entry, _)| entry);
             let rows = lent.into_iter().map(|(entry, whose)| row(entry, Some(whose), now)).collect();
-            Ok(page(&app, Some(&who), At::Shared, Body::Shared(rows)))
+            Ok(page(&app, Some(&who), At::Shared, Body::Shared(rows, order)))
         }
     });
-    listed(&app, &who, "Shared with me", shown.await, asked).await
+    keeping(&app, kept, listed(&app, &who, "Shared with me", shown.await, asked).await)
 }
 
 async fn trash(State(app): State<Shared>, Visitor(who): Visitor, Query(asked): Query<Asked>) -> Response {
