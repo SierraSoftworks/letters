@@ -792,6 +792,23 @@ fn a_callout_title_follows_its_tag() {
 }
 
 #[test]
+fn a_dollar_in_a_callout_title_is_not_maths_with_one_below() {
+    let titled = BlockKind::Callout { tone: Tone::Danger, title: Some("from $a".into()), icon: None, color: None };
+    let before = doc(vec![holding(titled, vec![with_text(BlockKind::Paragraph, vec![Run::plain("to b$ each")])])]);
+    let markdown = to_markdown(&before);
+    assert_eq!(settled(&read(&markdown).0), settled(&before), "through {markdown:?}");
+}
+
+#[test]
+fn every_note_sits_on_a_block() {
+    let cases = ["![]()", "![]()\n\ntext", "> ![]()", "- ![]()", "![](a:b)", "![]() $$x$$"];
+    for markdown in cases {
+        let (doc, notes) = read(markdown);
+        assert!(notes.iter().all(|note| doc.block(&BlockId::new(&note.block)).is_some()), "{markdown:?}: {notes:?}");
+    }
+}
+
+#[test]
 fn notes_what_an_import_simplified() {
     // Each case: the Markdown, a phrase from the note, and text the document must still hold.
     let cases = [

@@ -403,7 +403,13 @@ fn quote(tone: Option<(Tone, Option<&str>)>, children: &[Block]) -> Vec<String> 
     if let Some((tone, title)) = tone {
         let (name, _) = TONES.iter().find(|(_, named)| *named == tone).expect("every tone is named");
         match title {
-            Some(title) => out.push(format!("[!{name}] {}", text(&[Run::plain(title)], Context::Heading))),
+            Some(title) => {
+                // The title shares a paragraph with the text under it, where a dollar in each could pair up
+                // as maths.
+                let title = [Run::plain(title)];
+                let title = Inline { maths: true, ..Inline::new(&title) }.write(Context::Heading, None);
+                out.push(format!("[!{name}] {title}"));
+            }
             None => out.push(format!("[!{name}]")),
         }
         // A paragraph runs on from the tag, as GitHub expects. Any other block needs a gap to be read as itself.

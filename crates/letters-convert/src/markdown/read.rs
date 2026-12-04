@@ -201,7 +201,10 @@ impl<'a> Reader<'a, '_> {
                 let mut block = self.block(BlockKind::Paragraph);
                 let (runs, formulas) = self.flow(&block);
                 self.at += 1;
-                if !runs.is_empty() {
+                if runs.is_empty() {
+                    // A picture with no address and no description leaves no text, and so no block to note.
+                    self.notes.retain(|note| note.block != block.id.as_str());
+                } else {
                     block.body = Body::Text(runs);
                     out.push(block);
                 }
