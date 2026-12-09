@@ -35,7 +35,8 @@ pub enum Rename {
     Cancel,
     /// What is done among the folders: one is picked to move to, opened or closed, or a new one asked for.
     Browse(Browse),
-    /// Asks the shell to let the person choose a folder that is not in the tree.
+    /// Lets the person choose a folder that is not in the tree: on the card that lists a server's places
+    /// while they are signed in to one, and in the shell's own dialog otherwise.
     Elsewhere,
 }
 
@@ -107,9 +108,10 @@ impl Renaming {
 
     /// The field that stands where the name did, in no more than `room`. `unnamed` is what the bar calls a
     /// document that has no name of its own.
-    pub fn field(&self, unnamed: &str, room: f32, location: &Location) -> Element<Message> {
+    /// `elsewhere` is whether there are folders the tree does not list.
+    pub fn field(&self, unnamed: &str, room: f32, location: &Location, elsewhere: bool) -> Element<Message> {
         let send = |message: Rename| Message::Rename(message);
-        let flyout = self.flyout(location);
+        let flyout = self.flyout(location, elsewhere);
         let mut field = TextField::new("Document name", &self.name)
             .placeholder(unnamed)
             .size(ControlSize::Small)
@@ -130,7 +132,7 @@ impl Renaming {
     }
 
     /// What hangs under the field: why the shell refused, and the folders the document can move to.
-    fn flyout(&self, location: &Location) -> Option<Popover<Message>> {
+    fn flyout(&self, location: &Location, elsewhere: bool) -> Option<Popover<Message>> {
         let folders = &location.folders;
         if folders.is_empty() && self.notice.is_none() {
             return None;
@@ -152,7 +154,7 @@ impl Renaming {
             // The row that reaches the folders the tree does not list, with the line over it.
             let other =
                 || Element::column().padding(inset).child(folders::elsewhere(Message::Rename(Rename::Elsewhere)));
-            let other = (!location.closed).then(|| [line(), other()]).into_iter().flatten();
+            let other = elsewhere.then(|| [line(), other()]).into_iter().flatten();
             flyout = flyout
                 .child(Element::column().padding(Edges { bottom: 0.0, ..Edges::all(tokens::SPACE_MD) }).child(title))
                 .child(Element::column().padding(inset).child(tree))

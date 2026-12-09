@@ -60,6 +60,10 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/spaces/{space}/entries", get(entries))
         .route("/api/v1/spaces/{space}/documents", post(new_document))
         .route("/api/v1/spaces/{space}/import", post(import).layer(DefaultBodyLimit::max(limits.document as usize)))
+        .route(
+            "/api/v1/spaces/{space}/documents/file",
+            post(keep_document).layer(DefaultBodyLimit::max(limits.document as usize)),
+        )
         .route("/api/v1/spaces/{space}/files/import", post(import_file))
         .route("/api/v1/spaces/{space}/folders", post(new_folder))
         .route("/api/v1/spaces/{space}/folders/rename", post(rename_folder))
@@ -234,6 +238,19 @@ async fn import(
 ) -> Answer<Json<Entry>> {
     let file = body.map_err(|rejection| unread(rejection, "The file is larger than the server takes."))?;
     blocking(move || app.import(&who, &space, &brought.path, &brought.name, &file, brought.modified).map(Json)).await
+}
+
+/// `POST`: a document a device kept, as its `.let` file, to keep here from now on.
+async fn keep_document(
+    State(app): State<Shared>,
+    who: Signed,
+    Path(space): Path<String>,
+    Query(brought): Query<Brought>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Entry>> {
+    let file = body.map_err(|rejection| unread(rejection, "The document is larger than the server takes."))?;
+    app.telemetry.record(Event::DocumentMade);
+    blocking(move || app.keep_document(&who, &space, &brought.path, &brought.name, &file).map(Json)).await
 }
 
 /// The file in a space to make a document of.
@@ -723,6 +740,26 @@ impl App {
         let said = new.created.as_deref().and_then(|made| made.parse::<jiff::Timestamp>().ok());
         let made = said.and_then(|made| u64::try_from(made.as_second()).ok()).filter(|made| (1..=now).contains(made));
         let place = self.library.create(&root, &folder, new.name.as_deref(), style, &author, made.unwrap_or(now))?;
+        self.entry(who, &space.told(role), &root, &place)
+    }
+
+    /// Keeps the document a device wrote, the `.let` file `file`, in a folder of a space `who` writes in:
+    /// as `name`, or as the first of "name 2" and so on that is free. It keeps its history and takes an
+    /// id of its own, so that the file it came from, and any copy of that, is another document from here
+    /// on and merges into nothing the server holds.
+    pub fn keep_document(&self, who: &Signed, space: &str, folder: &str, name: &str, file: &[u8]) -> Answer<Entry> {
+        let (space, role) = self.space(who, space)?;
+        if !role.edits() {
+            return Err(Refusal::forbidden("You can read this space, but not add to it."));
+        }
+        let (root, folder) = (self.root(who, space)?, Place::parse(folder)?);
+        let unread = |_| Refusal::invalid("That file could not be read as a Letters document.");
+        let mut theirs = Archive::open(std::io::Cursor::new(file)).map_err(unread)?;
+        // Whoever wrote it, its history is tried before any room loads it.
+        read(&mut theirs)?;
+        let mut package = theirs.package().map_err(unread)?;
+        package.id = ids::document_id();
+        let place = self.library.take(&root, &folder, name, &package)?;
         self.entry(who, &space.told(role), &root, &place)
     }
 

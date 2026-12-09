@@ -693,6 +693,46 @@ async fn a_file_that_makes_no_document_is_refused_and_nothing_is_kept() {
     }
 }
 
+#[tokio::test]
+async fn a_document_a_device_hands_over_is_kept_as_a_document_of_its_own() {
+    let server = Server::new("kept-whole");
+    let (ben, guest) = (server.person("ben", &["family"]), server.person("guest", &["friends"]));
+    // A device's file is a `.let` file as any other: the one the server gives of a document will do.
+    let id = ben.start("home", "", "Roof quote").await.id.expect("a document has an id");
+    let file = ben.send(Method::GET, &paths::file(&id), "", Vec::new()).await.body;
+    let plans = NewFolder { parent: String::new(), name: "Plans".into() };
+    ben.post::<Entry>(&paths::folders("family"), &plans).await.expect("the folder is made");
+
+    // Handed over twice, it is two documents, and neither is the one it was a file of.
+    let mut ids = vec![id];
+    for name in ["Roof quote", "Roof quote 2"] {
+        let to = paths::keep_document("family", "Plans", "Roof quote");
+        let kept: Entry = ben.send(Method::POST, &to, "", file.clone()).await.json();
+        assert_eq!((kept.name.as_str(), kept.path), (name, format!("Plans/{name}.let")));
+        let id = kept.id.expect("it is a document");
+        let held = ben.send(Method::GET, &paths::file(&id), "", Vec::new()).await.body;
+        assert_eq!(Archive::open(Cursor::new(held)).expect("the file is a document").manifest().id, id);
+        assert!(!ids.contains(&id), "an id of its own");
+        ids.push(id);
+    }
+    // With no name it waits for its first heading, as a document started here.
+    let kept = ben.send(Method::POST, &paths::keep_document("family", "", ""), "", file.clone()).await;
+    assert_eq!(kept.json::<Entry>().name, "Untitled");
+
+    // Who hands it over, where, what it holds, and why it is not kept.
+    let cases: [(&common::Client, &str, &str, &[u8], Code); 4] = [
+        (&ben, "home", "", b"No document at all.", Code::Invalid),
+        (&ben, "home", "", b"PK\x03\x04 and no more of a zip", Code::Invalid),
+        (&guest, "family", "", &file, Code::Forbidden),
+        (&ben, "home", "Nowhere", &file, Code::NotFound),
+    ];
+    for (who, space, folder, file, code) in cases {
+        let refused = who.send(Method::POST, &paths::keep_document(space, folder, "File"), "", file.to_vec()).await;
+        assert_eq!(refused.json::<Error>().code, code, "{space}/{folder}");
+    }
+    assert_eq!(listed(&ben, "home", "").await.len(), 1, "nothing that was refused is kept");
+}
+
 /// A style that is not the built-in one, and as a person's settings carry it.
 fn styled() -> (Style, serde_json::Value) {
     let mut style = Style::default();

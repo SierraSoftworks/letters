@@ -10,8 +10,8 @@ use std::iter;
 use std::sync::Mutex;
 
 use letters_format::{
-    ASSETS, Archive, Files, HISTORY, NOTES, OPLOG, Reading, Replica, Save, Saved, WorkingCopy, conflict_copy_of,
-    file_name, hash,
+    ASSETS, Archive, Files, HISTORY, NOTES, OPLOG, Package, Reading, Replica, Save, Saved, WorkingCopy,
+    conflict_copy_of, file_name, hash,
 };
 use letters_model::{Block, BlockId, BlockKind, Document, Model, NoteKind, Notes, Op, ReplicaId, Style};
 use serde::{Deserialize, Serialize};
@@ -297,6 +297,15 @@ impl Library {
 
     /// Writes a new document's file into the folder at `place` as `stem`, or where `numbered` says so as
     /// the first of "stem 2" and so on that is free, and says where it is.
+    /// Keeps a document a device handed over whole, in the folder at `place`: as `name`, or as the first of
+    /// "name 2" and so on that is free. With no name it is "Untitled", as a document that was started here.
+    pub fn take(&self, root: &Root, place: &Place, name: &str, package: &Package) -> Answer<Place> {
+        let stem = file_name(name).unwrap_or_else(|| UNTITLED.into());
+        let mut bytes = Cursor::new(Vec::new());
+        letters_format::write(&mut bytes, package)?;
+        self.keep(root, place, &stem, &bytes.into_inner(), true)
+    }
+
     fn keep(&self, root: &Root, place: &Place, stem: &str, file: &[u8], numbered: bool) -> Answer<Place> {
         let mut folder = root.folder(place)?;
         // Written under a hidden name first, so that the document appears whole or not at all.

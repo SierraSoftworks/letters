@@ -4,6 +4,10 @@
 //! back. A Markdown or Word file a folder keeps is listed too: under the document of its name, or with the
 //! offer to make a document of it.
 //!
+//! The same card finds a folder for the document the window has open, when it is moved from the name in the
+//! bar to somewhere the tree there does not list: it then lists the places a document can go to, and
+//! opens none.
+//!
 //! The window only asks: the shell talks to the server, and answers with what a place holds or with why it
 //! could not be read.
 
@@ -110,6 +114,10 @@ pub struct Browsed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Browsing {
     Show,
+    /// Show the card to find a folder for the document the window has open, which is called this.
+    Choose(String),
+    /// Move that document to the folder that is looked at.
+    MoveHere,
     Close,
     /// Look at the server at this address.
     Server(String),
@@ -117,7 +125,7 @@ pub enum Browsing {
     Go(Place),
     /// Open the document with this id.
     Open(String),
-    /// Choose a file of this device instead.
+    /// Choose a file of this device instead, or a folder of it for the document that is moved.
     Device,
     /// Start a document in the folder that is looked at.
     New,
@@ -152,9 +160,18 @@ pub enum Order {
     Modified,
 }
 
+/// The document a card finds a folder for.
+struct Moved {
+    name: String,
+    /// Whether a server keeps it. It then stays with that server, and no folder of the device is offered.
+    kept: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Browser {
     open: bool,
+    /// The document the card finds a folder for, in place of opening one.
+    moved: Option<Moved>,
     /// The address of the server that is looked at.
     server: String,
     /// The document the card was opened from, while the person is signed in to its server. The card starts
@@ -214,7 +231,8 @@ impl Browser {
                         Some(space) => {
                             listing.spaces.iter().find(|known| known.id == *space).map(|space| within(space, folder))
                         }
-                        None => Some(Place::Shared),
+                        // What is only shared with the person is in no folder they could move it from.
+                        None => self.moved.is_none().then_some(Place::Shared),
                     }
                 });
                 self.go(beside.or(first).unwrap_or(Place::Shared), requests);
@@ -295,20 +313,33 @@ impl Browser {
         requests: &mut Vec<Request>,
     ) {
         match message {
-            Browsing::Show => {
+            Browsing::Show | Browsing::Choose(_) => {
                 // The server of the document it is opened from, else the one that was looked at last, while
                 // the person is still signed in to it.
                 let at = |address: &str| servers.iter().find(|server| server.address == address);
                 self.from = self.from.take().filter(|from| at(&from.server).is_some());
                 let known = self.from.as_ref().and_then(|from| at(&from.server)).or_else(|| at(&self.server));
                 let Some(server) = known.or(servers.first()) else { return };
+                self.moved = match message {
+                    Browsing::Choose(name) => Some(Moved { name, kept: self.from.is_some() }),
+                    _ => None,
+                };
                 (self.open, (self.now, self.zone)) = (true, clock);
                 self.look(server.address.clone(), requests);
             }
             Browsing::Close => self.close(),
             Browsing::Server(server) => {
-                if server != self.server && servers.iter().any(|known| known.address == server) {
+                // A document a server keeps is moved among that server's folders.
+                let stays = self.moved.as_ref().is_some_and(|moved| moved.kept);
+                if server != self.server && !stays && servers.iter().any(|known| known.address == server) {
                     self.look(server, requests);
+                }
+            }
+            Browsing::MoveHere => {
+                if let Some((space, path)) = self.target() {
+                    let (server, space, path) = (self.server.clone(), space.to_owned(), path.to_owned());
+                    requests.push(Request::MoveTo { server, space, path });
+                    self.close();
                 }
             }
             Browsing::Go(place) => self.go(place, requests),
@@ -317,9 +348,14 @@ impl Browser {
                 self.close();
             }
             Browsing::Device => {
-                requests.push(Request::OpenDialog);
+                match &self.moved {
+                    None => requests.push(Request::OpenDialog),
+                    Some(Moved { kept: false, .. }) => requests.push(Request::MoveElsewhere),
+                    Some(Moved { kept: true, .. }) => return,
+                }
                 self.close();
             }
+            Browsing::New | Browsing::Import if self.moved.is_some() => {}
             Browsing::New | Browsing::Import => {
                 if let Some((space, path)) = self.written() {
                     let (server, space, path) = (self.server.clone(), space.to_owned(), path.to_owned());
@@ -415,6 +451,20 @@ impl Browser {
         (known.role >= Grade::Editor).then_some((space.as_str(), path.as_str()))
     }
 
+    /// The folder the document that is moved would go to, by its space and its path there: the one that is
+    /// looked at, if the person may write in it and the document is not in it already.
+    fn target(&self) -> Option<(&str, &str)> {
+        self.moved.as_ref()?;
+        self.written().filter(|_| !self.holds())
+    }
+
+    /// Whether the folder that is looked at is the one the server keeps the moved document in.
+    fn holds(&self) -> bool {
+        let (Some(from), Some(Place::Folder { space, path })) = (&self.from, &self.place) else { return false };
+        let folder = from.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        from.server == self.server && from.space.as_ref() == Some(space) && folder == path
+    }
+
     /// Whether something is searched for.
     fn seeking(&self) -> bool {
         !self.binned && !Query::parse(&self.sought).is_empty()
@@ -477,11 +527,20 @@ impl Browser {
         }
         let width = WIDTH.min(window - 2.0 * MARGIN);
         let room = Room::of(width);
+        let title = match &self.moved {
+            Some(moved) => format!("Move \u{201c}{}\u{201d}", moved.name),
+            None => "Open".to_owned(),
+        };
         let head = Element::row()
             .align(Align::Center)
             .justify(Justify::Between)
-            .child(Element::text("Open", TextStyle::title().size(tokens::TEXT_XL)))
+            .gap(tokens::SPACE_MD)
+            .child(Element::text(title, TextStyle::title().size(tokens::TEXT_XL)).shrink())
             .child(Button::icon_only(icon::X, "Close").subtle().small().on_press(send(Browsing::Close)));
+        // A document a server keeps is moved at that server, which is then the only one there is.
+        let kept = self.moved.as_ref().is_some_and(|moved| moved.kept);
+        let own: Vec<Server> = servers.iter().filter(|server| kept && server.address == self.server).cloned().collect();
+        let servers = if kept { own.as_slice() } else { servers };
         // One server is named. Of several, one is chosen.
         let from: Element<Message> = match servers {
             [only] => Element::row()
@@ -522,11 +581,13 @@ impl Browser {
             .padding(Edges { top: tokens::SPACE_LG, ..Edges::all(tokens::SPACE_XL) })
             .child(head)
             .child(sources)
-            .child(self.field())
-            .child(body);
+            // A folder to move to is walked to: a search finds documents.
+            .children(self.moved.is_none().then(|| self.field()))
+            .child(body)
+            .children(self.foot());
         let dialog = Popover::new(content)
             .flush()
-            .label("Open")
+            .label(if self.moved.is_some() { "Choose a folder" } else { "Open" })
             .max_width(width)
             .modal()
             .open(true)
@@ -568,7 +629,9 @@ impl Browser {
             let mark = if space.kind == SpaceKind::Personal { icon::FOLDER } else { icon::USERS };
             (mark, space.name.as_str(), within(space, ""))
         });
+        // A document is moved to a folder of a space, and to no other place.
         let others = [(icon::LINK, "Shared with me", Place::Shared), (icon::HISTORY, "Recent", Place::Recent)];
+        let others = others.into_iter().filter(|_| self.moved.is_none());
         let rows = spaces.chain(others).map(|(mark, name, place)| {
             // A folder of a space is in that space.
             let here = match (&self.place, &place) {
@@ -579,6 +642,7 @@ impl Browser {
             option(mark, name, here).selected(here).on_press(send(Browsing::Go(place)))
         });
         let trash = option(icon::TRASH_2, "Trash", self.binned).selected(self.binned).on_press(send(Browsing::Trash));
+        let trash = self.moved.is_none().then_some(trash);
         let places = Element::column()
             .grow(1.0)
             .shrink()
@@ -589,24 +653,58 @@ impl Browser {
             .one_stop()
             .scroll()
             .children(rows)
-            .child(trash);
+            .children(trash);
         // Not a place of the server: it leaves the card for the system's own dialog, so it stands under
-        // the places and stays there while they scroll.
-        let device = option(icon::MONITOR, "This device", false)
-            .role(Role::Button)
-            .description("Open a file from this device")
-            .on_press(send(Browsing::Device));
+        // the places and stays there while they scroll. A document a server keeps does not move to it.
+        let about = match &self.moved {
+            None => Some("Open a file from this device"),
+            Some(Moved { kept: false, .. }) => Some("Choose a folder on this device"),
+            Some(Moved { kept: true, .. }) => None,
+        };
+        let device = about.map(|about| {
+            let device = option(icon::MONITOR, "This device", false)
+                .role(Role::Button)
+                .description(about)
+                .on_press(send(Browsing::Device));
+            [
+                Element::row().height(1.0).bg(tokens::LINE).decorative(),
+                Element::column().padding(Edges::all(tokens::SPACE_XS)).child(device),
+            ]
+        });
         Element::column()
             .width(if room == Room::Tight { NARROW } else { PLACES })
             .child(places)
-            .child(Element::row().height(1.0).bg(tokens::LINE).decorative())
-            .child(Element::column().padding(Edges::all(tokens::SPACE_XS)).child(device))
+            .children(device.into_iter().flatten())
+    }
+
+    /// Under the list while a document is moved: the button that moves it to the folder that is looked at,
+    /// and why it does not go there where it does not.
+    fn foot(&self) -> Option<Element<Message>> {
+        self.moved.as_ref()?;
+        let Some(Place::Folder { space, path }) = self.place.as_ref().filter(|_| !self.binned) else { return None };
+        let named = self.spaces.as_deref()?.iter().find(|known| known.id == *space)?.name.as_str();
+        let here = path.rsplit('/').next().filter(|folder| !folder.is_empty()).unwrap_or(named);
+        let why = match self.target() {
+            Some(_) => None,
+            None if self.holds() => Some("The document is already in this folder."),
+            None => Some("You can read this space, but not add to it."),
+        };
+        let moving = Button::new(format!("Move to {here}")).primary().disabled(why.is_some());
+        // The sentence has the room the button leaves, and the button is under the list's own edge.
+        let why =
+            why.map(|why| Element::text(why, quiet()).fg(tokens::FG_MUTED).role(Role::Status).label(why).shrink());
+        let foot = Element::row()
+            .align(Align::Center)
+            .gap(tokens::SPACE_MD)
+            .child(Element::row().width(0.0).grow(1.0).clip().children(why))
+            .child(moving.on_press(send(Browsing::MoveHere)));
+        Some(foot)
     }
 
     /// What is made in the folder that is looked at, where the person may write: a document started there,
     /// or one made out of a file of this device.
     fn made(&self, brief: bool) -> Option<Element<Message>> {
-        let (space, path) = self.written().filter(|_| !self.binned)?;
+        let (space, path) = self.written().filter(|_| !self.binned && self.moved.is_none())?;
         let named = self.spaces.as_deref()?.iter().find(|known| known.id == space)?.name.as_str();
         let here = path.rsplit('/').next().filter(|folder| !folder.is_empty()).unwrap_or(named);
         let made = Element::row()
@@ -874,7 +972,9 @@ impl Browser {
                 .child(Element::text(format!("+{}", also.len()), small()))
                 .tooltip(kept, Side::Top)
         });
-        let merges = copy(entry).filter(|_| entry.role >= Grade::Editor);
+        // While a document is moved the list is there for its folders: nothing in it is opened or merged.
+        let moving = self.moved.is_some();
+        let merges = copy(entry).filter(|_| entry.role >= Grade::Editor && !moving);
         let waits = merges.is_some_and(|(_, id)| self.busy.iter().any(|row| row == id));
         let merge = merges.map(|(of, id)| {
             let original = of.rsplit_once('/').map_or(of, |(_, name)| name);
@@ -886,7 +986,7 @@ impl Browser {
             }
         });
         let merged = merge.is_some();
-        let does = does(entry);
+        let does = does(entry).filter(|does| !moving || matches!(does, Browsing::Go(_)));
         // Where it is comes first, and the button says what the note would.
         let folders = entry.path.rsplit_once('/').filter(|_| found).map(|(folders, _)| folders.replace('/', " / "));
         let noted = [folders.map(|folders| format!("In {folders}")), notes(&entry.tags, !merged)];
@@ -966,7 +1066,7 @@ impl Browser {
     fn file(&self, entry: &Entry, nested: bool, today: Option<i64>, room: Room) -> Element<Message> {
         let word = entry.name.to_lowercase().ends_with(".docx");
         let kind = if word { "Word file" } else { "Markdown file" };
-        let brings = !nested && entry.role >= Grade::Editor && self.written().is_some();
+        let brings = !nested && entry.role >= Grade::Editor && self.written().is_some() && self.moved.is_none();
         let bring = brings.then(|| {
             let does = Some(Browsing::Bring(entry.path.clone()));
             act("Import", icon::FILE_INPUT, does, "As a new document", room == Room::Tight)

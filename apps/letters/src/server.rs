@@ -206,6 +206,19 @@ impl Client {
         self.call(Verb::Put, &paths::file(id), Some(token), body, CARRYING, ANSWER).map(drop)
     }
 
+    /// Hands the server a `.let` file to keep as a document in `folder` of a space, called `name`.
+    pub fn keep_document(
+        &self,
+        token: &str,
+        space: &str,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<letters_api::Entry, Refused> {
+        let body = Some((letters_format::MIMETYPE, bytes));
+        read(&self.call(Verb::Post, &paths::keep_document(space, folder, name), Some(token), body, CARRYING, ANSWER)?)
+    }
+
     fn send<T: DeserializeOwned>(
         &self,
         verb: Verb,

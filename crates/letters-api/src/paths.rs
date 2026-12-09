@@ -169,6 +169,16 @@ pub fn import_changed(space: &str, folder: &str, name: &str, modified: u64) -> S
     format!("{}&modified={modified}", import(space, folder, name))
 }
 
+/// `POST`: a `.let` file that a device kept, to keep as a document in the folder at `folder` from now on:
+/// with its history, its notes and its pictures, and under an id of its own, so that the file it came
+/// from is no copy of it. `name` names the document, or the next name after it that is free: nothing is
+/// replaced. An empty one leaves it "Untitled" until its first heading names it. It may be as large as
+/// [`Limits::document`](crate::Limits::document). Answers the document's [`Entry`](crate::Entry). A file
+/// that is no document, or whose history cannot be read, is [`Code::Invalid`](crate::Code::Invalid).
+pub fn keep_document(space: &str, folder: &str, name: &str) -> String {
+    format!("{SPACES}/{}/documents/file?path={}&name={}", segment(space), segment(folder), segment(name))
+}
+
 /// `POST`: makes a document of the Markdown or Word file at `path` in the space, a row tagged
 /// [`Tag::Unimported`](crate::Tag::Unimported), in the folder the file is in. The file is left as it is, and
 /// a Markdown file's pictures are read from its folder and the folders in it. Answers as [`import`] does.
