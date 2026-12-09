@@ -801,7 +801,8 @@ fn a_dollar_in_a_callout_title_is_not_maths_with_one_below() {
 
 #[test]
 fn every_note_sits_on_a_block() {
-    let cases = ["![]()", "![]()\n\ntext", "> ![]()", "- ![]()", "![](a:b)", "![]() $$x$$"];
+    let cases =
+        ["![]()", "![]()\n\ntext", "> ![]()", "- ![]()", "![](a:b)", "![]() $$x$$", "$$x$$ ![]()", "- $$x$$\n  ![]()"];
     for markdown in cases {
         let (doc, notes) = read(markdown);
         assert!(notes.iter().all(|note| doc.block(&BlockId::new(&note.block)).is_some()), "{markdown:?}: {notes:?}");

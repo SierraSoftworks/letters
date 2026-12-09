@@ -624,7 +624,10 @@ impl<'a> Reader<'a, '_> {
             self.inline(&after, &mut text, true);
             let mut runs = mem::take(&mut text.runs);
             trim(&mut runs);
-            if !runs.is_empty() {
+            if runs.is_empty() {
+                // As for a paragraph of its own: a picture with no address leaves no text, and so no block to note.
+                self.notes.retain(|note| note.block != after.id.as_str());
+            } else {
                 after.body = Body::Text(runs);
                 rest.push(after);
             }
