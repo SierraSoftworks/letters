@@ -1773,15 +1773,35 @@ impl EditorApp {
     }
 
     /// What the name field and its flyout ask for.
-    fn rename(&mut self, message: Rename) {
+    fn rename(&mut self, message: Rename, platform: &mut dyn Platform) {
         let Some(mut renaming) = self.renaming.take() else {
             self.renaming = (message == Rename::Open).then(|| Renaming::open(&self.location));
             return;
         };
+        // The folders the tree does not list are a server's while the person is signed in to one, and
+        // the card lists them. The shell's own dialog is asked from there, for a folder of the device.
+        let listed = message == Rename::Elsewhere && self.elsewhere() == Some(Elsewhere::Listed);
         match renaming.update(message, &self.location, &mut self.requests) {
             Outcome::Open => self.renaming = Some(renaming),
+            // Kept for the answer to what the card then asks, too.
             Outcome::Asked => self.asked = Some(renaming),
             Outcome::Closed => {}
+        }
+        if listed {
+            self.requests.retain(|request| *request != Request::MoveElsewhere);
+            self.browse(Browsing::Choose(self.name().0), platform);
+        }
+    }
+
+    /// Where the folders are that the tree under the name does not list, if there are any.
+    fn elsewhere(&self) -> Option<Elsewhere> {
+        let signed_in = self.servers.signed_in();
+        match &self.stored {
+            // A server's document moves among the places of its server, while the person is signed in.
+            Some(stored) => signed_in.iter().any(|server| server.address == stored.server).then_some(Elsewhere::Listed),
+            None if self.location.closed => None,
+            None if signed_in.is_empty() => Some(Elsewhere::Device),
+            None => Some(Elsewhere::Listed),
         }
     }
 
@@ -3135,7 +3155,7 @@ impl EditorApp {
 
     /// Does what the card that opens a server's documents asked.
     fn browse(&mut self, asked: Browsing, platform: &mut dyn Platform) {
-        if asked == Browsing::Show {
+        if matches!(asked, Browsing::Show | Browsing::Choose(_)) {
             self.undialog();
             self.browser.beside(self.stored.clone());
         }
@@ -5224,7 +5244,8 @@ impl EditorApp {
         let (name, own) = self.name();
         let page = Element::icon(icon::FILE_TEXT, 18.0).fg(tokens::FG_MUTED);
         if let Some(renaming) = self.renaming.as_ref().filter(|_| shown) {
-            return vec![page, renaming.field(&name, room, &self.location).min_width(NAME_WIDTH.0)];
+            let elsewhere = self.elsewhere().is_some();
+            return vec![page, renaming.field(&name, room, &self.location, elsewhere).min_width(NAME_WIDTH.0)];
         }
         let style = TextStyle::control().weight(if own { 600 } else { 400 });
         // The name gives way to the controls after it, down to a few letters.
@@ -5974,7 +5995,7 @@ impl EditorApp {
             Message::Browse(asked) => self.browse(asked, platform),
             Message::NewDocument => self.requests.push(Request::New),
             Message::Start => self.start(),
-            Message::Rename(message) => self.rename(message),
+            Message::Rename(message) => self.rename(message, platform),
             Message::Import(message) => {
                 let stays = self.importing.as_mut().is_some_and(|card| card.update(message, &mut self.requests));
                 self.importing = self.importing.take().filter(|_| stays);
@@ -6751,3 +6772,12 @@ pub(crate) const FAMILIES: [(&str, Family); 3] = [
 /// The weights offered for a type. The bundled faces are variable, so every family has them all.
 pub(crate) const WEIGHTS: [(u16, &str); 5] =
     [(300, "Light"), (400, "Regular"), (500, "Medium"), (600, "Semibold"), (700, "Bold")];
+
+/// Where the folders are that the tree under a document's name does not list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Elsewhere {
+    /// On this device, where the shell's own dialog shows them.
+    Device,
+    /// At a server, or there and on this device: the card that lists a server's places shows them.
+    Listed,
+}

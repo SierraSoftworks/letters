@@ -4,7 +4,7 @@
 use letters_api::{Entry, EntryKind, Role as Grade, Space, SpaceKind, Tag, Trashed};
 use letters_render::{Item, Point};
 use letters_test::{Found, Harness, Role};
-use letters_ui::{Browsed, Landing, Place, Request, Server, Stored};
+use letters_ui::{Browsed, Folder, Landing, Location, Place, Request, Server, Stored};
 
 const HOME: &str = "https://letters.example.org";
 const WORK: &str = "https://docs.example.net";
@@ -1411,4 +1411,148 @@ fn the_card_opened_from_a_servers_document_starts_at_that_document() {
     show(&mut window);
     window.ui().set_listing(spaces(HOME));
     assert_eq!(window.ui().take_requests(), [browse(HOME, Place::Spaces), browse(HOME, within("sam", ""))]);
+}
+
+/// Where the document is kept as the bar is told: in a folder of this device, or at a server, whose
+/// folders are then all the tree lists.
+fn located(at_server: bool) -> Location {
+    let folder = |path: &str, depth| Folder { path: path.into(), name: path.rsplit('/').next().unwrap().into(), depth };
+    Location {
+        name: Some("Roof plan".into()),
+        folder: "/Family/House".into(),
+        folders: vec![folder("/Family", 0), folder("/Family/House", 1)],
+        closed: at_server,
+    }
+}
+
+fn at(server: &str, space: Option<&str>, path: &str) -> Stored {
+    Stored { server: server.into(), space: space.map(str::to_owned), path: path.into(), id: "d7".into() }
+}
+
+/// Opens the name in the bar and presses the row under its folders, where a window offers it.
+fn other_location(window: &mut Harness) -> bool {
+    window.click(Role::Button, "Roof plan");
+    let offered = has(window, Role::Button, "Other location\u{2026}");
+    if offered {
+        window.click(Role::Button, "Other location\u{2026}");
+    }
+    offered
+}
+
+/// Answers what the card first asks, as [`open`] does, for a card that finds a folder.
+fn answer(window: &mut Harness, place: Place, held: Vec<Entry>) {
+    let spaces = Browsed { server: HOME.into(), place: Place::Spaces, spaces: spaces(), entries: Vec::new() };
+    window.ui().set_listing(spaces);
+    window.ui().set_listing(listing(HOME, place, held));
+    window.ui().take_requests();
+}
+
+fn move_to(space: &str, path: &str) -> Request {
+    Request::MoveTo { server: HOME.into(), space: space.into(), path: path.into() }
+}
+
+#[test]
+fn other_location_is_the_systems_dialog_only_while_no_server_is_signed_in_to() {
+    // Where the person is signed in, where the document is kept, and what the row under the folders does:
+    // nothing where there is none, else what it asks of the shell at once.
+    let on_device = (false, None);
+    let cases = [
+        ("a file with no server", &[][..], on_device.clone(), Some(vec![Request::MoveElsewhere])),
+        ("a file with a server", &[HOME][..], on_device, Some(vec![browse(HOME, Place::Spaces)])),
+        (
+            "a document of the server",
+            &[HOME, WORK][..],
+            (true, Some(at(HOME, Some("sam"), "House/Roof plan.let"))),
+            Some(vec![browse(HOME, Place::Spaces)]),
+        ),
+        (
+            "a document of a server that is signed out of",
+            &[WORK][..],
+            (true, Some(at(HOME, Some("sam"), "a.let"))),
+            None,
+        ),
+        ("a document whose server the shell did not name", &[HOME][..], (true, None), None),
+    ];
+    for (case, servers, (at_server, stored), asked) in cases {
+        let mut window = signed_in(servers);
+        window.ui().set_location(located(at_server));
+        window.ui().set_stored(stored);
+        let offered = other_location(&mut window);
+        assert_eq!(offered.then(|| window.ui().take_requests()), asked, "{case}");
+        let listed = asked.is_some_and(|asked| asked != [Request::MoveElsewhere]);
+        assert_eq!(has(&mut window, Role::Dialog, "Choose a folder"), listed, "{case}");
+    }
+}
+
+#[test]
+fn a_file_of_this_device_is_moved_to_a_folder_of_a_server_or_to_another_of_the_device() {
+    let mut window = signed_in(&[HOME]);
+    window.ui().set_location(located(false));
+    assert!(other_location(&mut window));
+    answer(&mut window, within("sam", ""), own());
+    // The card is there for the folders: it lists the spaces alone, and opens and starts nothing.
+    assert_eq!(listed(&mut window, "Places").0, ["Family", "Sam Okafor"]);
+    for button in ["New document", "Import"] {
+        assert!(!has(&mut window, Role::Button, button), "{button}");
+    }
+    assert!(!has(&mut window, Role::TextInput, "Search"));
+    assert!(window.find(Role::ListBoxOption, "Roof plan").is_some_and(|row| row.disabled), "documents are only listed");
+
+    // It goes to the folder that is looked at, which is walked to.
+    window.assert_open(Role::Button, "Move to Sam Okafor").click(Role::ListBoxOption, "House");
+    assert_eq!(window.ui().take_requests(), [browse(HOME, within("sam", "House"))]);
+    window.ui().set_listing(listing(HOME, within("sam", "House"), Vec::new()));
+    window.click(Role::Button, "Move to House");
+    assert_eq!(window.ui().take_requests(), [move_to("sam", "House")]);
+    window.assert_closed(Role::Dialog, "Choose a folder");
+
+    // Why the server did not take it is said where the move was asked, under the name.
+    let why = "You can read this space, but not add to it.";
+    window.ui().set_notice(Some(why));
+    window.assert_open(Role::TextInput, "Document name").assert_open(Role::Alert, why);
+
+    // A folder of the device is still chosen in the system's dialog, from the card.
+    let mut window = signed_in(&[HOME]);
+    window.ui().set_location(located(false));
+    assert!(other_location(&mut window));
+    answer(&mut window, within("sam", ""), own());
+    window.click(Role::Button, "This device");
+    assert_eq!(window.ui().take_requests(), [Request::MoveElsewhere]);
+    window.assert_closed(Role::Dialog, "Choose a folder");
+}
+
+#[test]
+fn a_document_of_a_server_is_moved_to_any_folder_there_the_person_may_write_in() {
+    let mut window = signed_in(&[HOME, WORK]);
+    window.ui().set_location(located(true));
+    window.ui().set_stored(Some(at(HOME, Some("sam"), "House/Roof plan.let")));
+    assert!(other_location(&mut window));
+    // It starts where the document is, which is nowhere to move it to.
+    assert_eq!(window.ui().take_requests(), [browse(HOME, Place::Spaces)]);
+    let read_only = Space { role: Grade::Reader, ..space("club", "Club", SpaceKind::Shared) };
+    let spaces = spaces().into_iter().chain([read_only]).collect();
+    window.ui().set_listing(Browsed { server: HOME.into(), place: Place::Spaces, spaces, entries: Vec::new() });
+    assert_eq!(window.ui().take_requests(), [browse(HOME, within("sam", "House"))]);
+    window.ui().set_listing(listing(
+        HOME,
+        within("sam", "House"),
+        vec![document("sam", "House/Roof plan.let", "d7", 0)],
+    ));
+    let stays =
+        |window: &mut Harness, button: &str| window.find(Role::Button, button).is_some_and(|found| found.disabled);
+    assert!(stays(&mut window, "Move to House"));
+    window.assert_open(Role::Status, "The document is already in this folder.");
+    // It stays with its server, and does not leave for the device from here.
+    assert!(!has(&mut window, Role::Button, "This device"));
+    assert!(!has(&mut window, Role::RadioGroup, "Server") && !has(&mut window, Role::Button, "docs.example.net"));
+
+    // A space the person only reads takes nothing, and any other folder does.
+    window.click(Role::ListBoxOption, "Club");
+    window.ui().set_listing(listing(HOME, within("club", ""), Vec::new()));
+    assert!(stays(&mut window, "Move to Club"));
+    window.click(Role::ListBoxOption, "Family");
+    window.ui().set_listing(listing(HOME, within("family", ""), Vec::new()));
+    window.ui().take_requests();
+    window.click(Role::Button, "Move to Family");
+    assert_eq!(window.ui().take_requests(), [move_to("family", "")]);
 }

@@ -30,8 +30,19 @@ pub enum Request {
     Rename(String),
     /// Move the document to the folder with this path. Answered as a rename is.
     Move(String),
-    /// Let the person choose a folder that is not in the tree, and move the document there.
+    /// Let the person choose a folder of the device that is not in the tree, and move the document there.
+    /// Asked by the row under the tree while the person is signed in to no server, and by "This device" on
+    /// the card that finds a folder at a server.
     MoveElsewhere,
+    /// Move the document to this folder of a server, which the person chose on the card that lists the
+    /// server's places: `space` is the space's id and `path` the folder's path in it, empty for the space
+    /// itself. A document the server keeps moves there. One the device keeps is handed to the server,
+    /// which keeps it from then on. Answered as a rename is.
+    MoveTo {
+        server: String,
+        space: String,
+        path: String,
+    },
     /// Make a folder called `name` in the folder with the path `parent`, and list it with
     /// `Window::set_location`. One the card that saves a copy asked for, while copies have a place of their
     /// own, is listed with `Window::set_copy_location`, or refused with `Window::refuse_copy_folder`.
@@ -342,8 +353,9 @@ pub struct Location {
     pub folder: String,
     /// The folders it can move to, in tree order.
     pub folders: Vec<Folder>,
-    /// Whether `folders` are all the places there are for it, as for a document a server keeps. Nothing
-    /// then offers "Other location", which asks for a folder of the device.
+    /// Whether `folders` are all the places there are for it on the device, as for a document a server
+    /// keeps. Nothing then asks for a folder of the device. "Other location" is still offered for a
+    /// document whose server the shell named with `Window::set_stored`: it lists that server's places.
     pub closed: bool,
 }
 
