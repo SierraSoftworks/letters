@@ -221,6 +221,55 @@ pub fn bring(
     handed.map(|()| reached)
 }
 
+/// Hands the server the document in `file` on this device to keep in `folder` of a space from now on, and
+/// brings the server's copy here to open: a move to the server, which leaves the file for whoever asked
+/// to put away. The server keeps all of it, the history, the notes and the pictures too, under an id of
+/// its own: called `name` or by the next name after it that is free, or left for its first heading to
+/// name with none. This waits on the network.
+///
+/// The server holds all of it when this returns: the file is the only other place the document is, so
+/// whatever keeps the server from taking it leaves no document behind there.
+pub fn carry(
+    session: &Arc<Session>,
+    space: &str,
+    folder: &str,
+    name: Option<&str>,
+    file: &Path,
+    home: &Path,
+) -> Result<Reached, Unreached> {
+    let bytes = fs::read(file).map_err(Unreached::Unkept)?;
+    let kept = session.keep_document(space, folder, name.unwrap_or_default(), &bytes).map_err(|refused| {
+        // A server from before it took documents whole has no such address.
+        match refused {
+            Refused::Status(404 | 405) => Refused::Said(letters_api::Error::new(
+                Code::Invalid,
+                "This server cannot take a document from a device yet. It needs a newer version of Letters.",
+            )),
+            refused => refused,
+        }
+    });
+    let unnamed = || letters_api::Error::new(Code::Internal, "The server did not say which document it kept.");
+    let id = kept.map_err(Unreached::Refused)?.id.ok_or_else(|| Unreached::Refused(Refused::Said(unnamed())))?;
+    reach(session, &id, home).inspect_err(|_| {
+        let _ = session.ask(|server, token| server.act(token, &paths::trash(&id)));
+    })
+}
+
+/// Merges the document in `file` into the copy of the document the server made of it, for what was
+/// written in the file after the server was handed it: the copy then owes the server that, as it would
+/// work done offline, and the line sends it when the document is opened.
+pub fn merge_onto(reached: &Reached, file: &Path) -> io::Result<()> {
+    let other = |error: &dyn fmt::Display| io::Error::other(error.to_string());
+    let opened = files::open(&reached.path, Default::default).map_err(|error| other(&error))?;
+    let home = opened.home.ok_or_else(|| other(&"the copy has no file"))?;
+    let replica = ReplicaId::new(&crate::platform::block_id());
+    // The server made the copy of this person's own file a moment ago: its history is no stranger's.
+    let Working { mut copy, .. } = opened.rest.read(replica, None, |_| false).map_err(|error| other(&error))?;
+    let mut theirs = Archive::open(io::BufReader::new(fs::File::open(file)?)).map_err(|error| other(&error))?;
+    copy.merge_from(&mut theirs).map_err(|error| other(&error))?;
+    home.save(&mut copy).map(drop).map_err(|error| other(&error))
+}
+
 /// Writes what was imported onto the copy of the document a server started for it, as one change to
 /// what the server wrote: the copy then owes the server that change, as it would work done offline.
 fn write_onto(reached: &Reached, imported: &Imported) -> io::Result<()> {

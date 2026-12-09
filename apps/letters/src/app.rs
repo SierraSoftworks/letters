@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
 use letters_format::WorkingCopy;
@@ -186,6 +186,9 @@ pub enum Event {
     /// a server and its copy is here to open, or it was not, with the file's plan for another try and a
     /// sentence on why.
     MadeThere(WindowId, (String, u64), Result<Entered, (Box<Plan>, String)>),
+    /// The document a window kept in this file, as it was written at this time, was handed to a server to
+    /// keep from now on and the server's copy is here to open, or it was not, with a sentence on why.
+    Carried(WindowId, (PathBuf, Option<SystemTime>), Result<Entered, String>),
     /// The socket of this number, to the server of a window's document, has something to say.
     Heard(WindowId, Said),
     /// A picture of this name, which the copy of a window's document lacked, was asked of the document's
@@ -2670,9 +2673,17 @@ impl App {
                     }
                 }
                 // What was asked along with something refused is left for the person to ask again.
-                Request::Rename(_) | Request::Move(_) | Request::MoveElsewhere | Request::NewFolder { .. }
+                Request::Rename(_)
+                | Request::Move(_)
+                | Request::MoveElsewhere
+                | Request::MoveTo { .. }
+                | Request::NewFolder { .. }
                     if refused => {}
-                Request::Rename(_) | Request::Move(_) | Request::MoveElsewhere | Request::NewFolder { .. }
+                Request::Rename(_)
+                | Request::Move(_)
+                | Request::MoveElsewhere
+                | Request::MoveTo { .. }
+                | Request::NewFolder { .. }
                     if self.windows.get(&id).is_some_and(|window| window.remote.is_some()) =>
                 {
                     let Some(window) = self.windows.get_mut(&id) else { continue };
@@ -2681,6 +2692,9 @@ impl App {
                     let ask = match request {
                         Request::Rename(name) => Some(Placing::Rename(name)),
                         Request::Move(key) => remote.shelf(&key).map(|(space, folder)| Placing::Move { space, folder }),
+                        // The card lists the places of the document's own server, in whatever space.
+                        Request::MoveTo { server, space, path } => (server == remote.line.session().server().origin())
+                            .then_some(Placing::Move { space, folder: path }),
                         Request::NewFolder { parent, name } => match remote.shelf(&parent) {
                             Some((space, parent)) => Some(Placing::NewFolder { space, parent, name }),
                             // The card that saves a copy asked, for a folder of this device. The person's
@@ -2715,6 +2729,10 @@ impl App {
                     if let Some(folder) = dialog.set_parent(&*window.window).pick_folder() {
                         refused = !self.replace(id, now, |place, _| place.move_to(&folder));
                     }
+                }
+                Request::MoveTo { server, space, path } => {
+                    // A rename asked with it is done first, and names the document at the server too.
+                    refused = !self.carry(id, &server, space, path, now);
                 }
                 Request::NewFolder { parent, name } => {
                     let make = |library: &Library| library.new_folder(Path::new(&parent), &name).map(drop);
@@ -3339,6 +3357,105 @@ impl App {
             let entered = reached.map(|reached| Box::new((session, reached))).map_err(Some);
             let _ = proxy.send_event(Event::Reached(Some(id), entered));
         });
+    }
+
+    /// Hands the document a window keeps on this device to the server at `server`, to keep in a folder
+    /// of a space from now on, on another thread. What came of it arrives as an event. A window with
+    /// nothing written starts its document there instead. Returns whether the server is asked: the bar
+    /// is told why if it is not.
+    fn carry(&mut self, id: WindowId, server: &str, space: String, folder: String, now: Instant) -> bool {
+        let Some(window) = self.windows.get_mut(&id) else { return false };
+        // Everything is in the file first: the server is handed the file.
+        if let Err(why) = window.save_now(false, &self.library, &mut self.journals) {
+            window.view.set_notice(Some(&why));
+            return false;
+        }
+        let Some(file) = window.file().map(Path::to_owned) else {
+            self.start_at(id, server, space, folder, false);
+            return true;
+        };
+        let Some(session) = self.sessions.get(server).filter(|session| !session.ended()).cloned() else {
+            window.view.set_notice(Some("Sign in to the server again to move the document there."));
+            window.sync(now);
+            return false;
+        };
+        // A document that still goes by its first heading takes its name at the server as it would here.
+        let name = (!window.place.naming()).then(|| window.name());
+        let written = fs::metadata(&file).and_then(|file| file.modified()).ok();
+        let (proxy, home) = (self.proxy.clone(), self.home.clone());
+        thread::spawn(move || {
+            let carried = connected::carry(&session, &space, &folder, name.as_deref(), &file, &home);
+            let carried = match carried {
+                Ok(reached) => Ok(Box::new((session, reached))),
+                Err(connected::Unreached::Refused(refused)) => Err(connected::sentence(&refused)),
+                Err(other) => Err(format!("The document could not be moved to the server: {other}.")),
+            };
+            let _ = proxy.send_event(Event::Carried(id, (file, written), carried));
+        });
+        true
+    }
+
+    /// Opens the server's document that a window's file was handed over as, in place of that window, and
+    /// moves the file to the system's trash: the document is the server's now. What was written in the
+    /// window meanwhile goes into the server's copy first. If the server did not take the document, the
+    /// bar says why and nothing has changed.
+    fn carried(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        (file, written): (PathBuf, Option<SystemTime>),
+        carried: Result<Entered, String>,
+        now: Instant,
+    ) {
+        let shows = |window: &DocWindow| window.file() == Some(file.as_path());
+        let entered = match carried {
+            Ok(entered) => entered,
+            Err(why) => {
+                match self.windows.get_mut(&id) {
+                    Some(window) => {
+                        window.view.set_notice(Some(&why));
+                        window.sync(now);
+                    }
+                    None => alert(None, &format!("The document was not moved to the server.\n\n{why}")),
+                }
+                return;
+            }
+        };
+        // The window was written in while the server took the file: its copy here takes the rest, and
+        // the line hands that on. If it cannot, the file stays, and holds what the server lacks.
+        let (library, journals) = (&self.library, &mut self.journals);
+        let window = self.windows.get_mut(&id).filter(|window| shows(window));
+        let mut whole = window.is_none_or(|window| window.save_now(false, library, journals).is_ok());
+        if whole && fs::metadata(&file).and_then(|file| file.modified()).ok() != written {
+            whole = connected::merge_onto(&entered.1, &file)
+                .inspect_err(|error| eprintln!("letters: later edits did not reach the server's copy: {error}"))
+                .is_ok();
+        }
+        let (origin, document) = (entered.0.server().origin().to_owned(), entered.1.opened.id.clone());
+        self.reached(event_loop, Some(id), Ok(entered), now);
+        let opened = |window: &DocWindow| {
+            window
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.opened.id == document && remote.line.session().server().origin() == origin)
+        };
+        let Some(there) = self.windows.values_mut().find(|window| opened(window)) else { return };
+        if !whole {
+            let said =
+                "The document is on the server now, but your latest changes are only in its file on this device.";
+            return there.alert(&format!("{said}\n\n{}", file.display()));
+        }
+        there.view.set_saved_in(&there.remote.as_ref().map(Remote::shown).unwrap_or_default());
+        there.sync(now);
+        // The window that kept the file gives way, and the file with it: the server's copy is the document.
+        if self.windows.get(&id).is_some_and(shows) {
+            self.close(event_loop, id);
+        }
+        if !self.windows.values().any(shows)
+            && let Err(error) = conflicts::discard(&file)
+        {
+            eprintln!("letters: {} could not be moved to the trash: {error}", file.display());
+        }
     }
 
     /// Tells a window's Open card what a place holds, or why it could not be read.
@@ -4560,6 +4677,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::MadeThere(id, source, brought) => self.made_there(event_loop, id, source, brought, now),
+            Event::Carried(id, file, carried) => self.carried(event_loop, id, file, carried, now),
             Event::Heard(id, said) => {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.heard(said, now);

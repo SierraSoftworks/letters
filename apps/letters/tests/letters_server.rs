@@ -23,7 +23,7 @@ use letters::server::Client;
 use letters::session::Session;
 use letters::signin::SignIn;
 use letters_api::{Entry, EntryKind, NewDocument, Opened, Person, Role, SpaceKind, Tag, Trust, paths};
-use letters_model::{Block, BlockKind, Notes, Style};
+use letters_model::{Block, BlockKind, Document, Notes, Style};
 use letters_server::config::Config;
 use letters_server::session::{COOKIE_NAME, Carrier};
 use letters_server::store::Store;
@@ -854,6 +854,69 @@ fn a_file_brought_in_on_this_device_is_made_a_document_at_the_server_with_its_pi
     assert!(matches!(bring("nobodys"), Err(connected::Unreached::Refused(_))));
     let listed = ours.entries(&space.id, "").expect("the space is listed").entries;
     assert_eq!(listed.iter().filter(|entry| entry.name.starts_with("Rates")).count(), 2);
+}
+
+/// A document of `texts`, a paragraph each.
+fn paragraphs(texts: &[&str]) -> Document {
+    let block = |(at, text): (usize, &&str)| Block::text(format!("p{at}").as_str(), BlockKind::Paragraph, *text);
+    Document { blocks: texts.iter().enumerate().map(block).collect(), ..Document::default() }
+}
+
+#[test]
+fn a_document_of_this_device_is_moved_to_the_server_with_its_history_and_its_notes() {
+    let server = Server::start("carry");
+    let (ours, theirs) = (server.session(ada()), server.session(ada()));
+    let spaces = ours.spaces().expect("the spaces are listed");
+    let space = spaces.iter().find(|space| space.kind == SpaceKind::Personal).expect("a space of their own");
+    ours.new_folder(&space.id, "", "Plans").expect("the folder is made");
+    // Written on this device in two sittings, with a comment and a picture.
+    let (files, home) = (Scratch::new("carry-files"), Scratch::new("carry-home"));
+    let file = Home::new(files.0.join("Rates.let"));
+    let mut style = Style::default();
+    style.types.get_mut("body").expect("a style sets its body text").size = 13.5;
+    let mut writer = Writer::new(&paragraphs(&["Rates rise."]), style.clone());
+    let (file, _) = writer.save(&file, &paragraphs(&["Rates rise."]));
+    let first = writer.model.revision();
+    writer.copy.add_note(common::comment("n1", "p0", "Which rates?"));
+    let picture = pictures::from_rgba(4, 2, &[7; 32]).unwrap().bytes;
+    let hash: String = Sha256::digest(&picture).iter().map(|byte| format!("{byte:02x}")).collect();
+    let roof = format!("assets/{hash}.png");
+    writer.copy.entries.insert(roof.clone(), picture.clone());
+    writer.save(&file, &paragraphs(&["Rates rise in January.", "Fees stay."]));
+    let carry = |space: &str, folder: &str| connected::carry(&ours, space, folder, Some("Rates"), file.path(), &home.0);
+
+    let carried = carry(&space.id, "Plans").expect("the server takes it");
+    assert_eq!((carried.opened.name.as_str(), carried.opened.path.as_str()), ("Rates", "Plans/Rates.let"));
+    // Whoever opens it on another device reads all of it, with nothing more said by this one.
+    let mut there = Desk::open(&server, theirs.clone(), &carried.opened.id, "carry-there");
+    assert_eq!(there.reads(), ["Rates rise in January.", "Fees stay."]);
+    assert_eq!(there.writer.model.style(), &style, "the style it was written in");
+    assert_eq!(common::comments(&there.notes), ["n1"]);
+    assert_eq!(connected::picture(&theirs, &carried.opened.id, &roof), Some(picture));
+    let (before, _) = there.writer.model.document_at(&first).expect("its history came along");
+    assert_eq!(before.walk().map(Block::plain_text).collect::<Vec<_>>(), ["Rates rise."]);
+
+    // What was written in the file while the server took it goes into the copy on this device, which
+    // opens as the server's document and sends the server the rest.
+    writer.save(&file, &paragraphs(&["Rates rise in January.", "Fees stay.", "So do terms."]));
+    connected::merge_onto(&carried, file.path()).expect("the copy takes what the file has more");
+    let mut here = Desk::open_in(&server, ours.clone(), &carried.opened.id, home);
+    assert_eq!(here.reads().last().map(String::as_str), Some("So do terms."));
+    here.start();
+    there.start();
+    let level = |desks: &[&mut Desk]| desks[0].reads() == desks[1].reads();
+    assert!(settle(&mut [&mut here, &mut there], level), "{:?}", there.reads());
+
+    // A space that is not theirs gets no document, and neither does a server that fails as it is asked.
+    let home = Scratch::new("carry-home-again");
+    let carry = |space: &str| connected::carry(&ours, space, "", Some("Rates"), file.path(), &home.0);
+    assert!(matches!(carry("nobodys"), Err(connected::Unreached::Refused(_))));
+    *server.front.broken.lock().unwrap() = Some("/documents/file".into());
+    assert!(matches!(carry(&space.id), Err(connected::Unreached::Refused(_))));
+    *server.front.broken.lock().unwrap() = None;
+    let listed = ours.entries(&space.id, "").expect("the space is listed").entries;
+    assert!(listed.iter().all(|entry| entry.kind == EntryKind::Folder), "{listed:?}");
+    assert!(file.path().exists(), "the file is whoever asked's to put away");
 }
 
 #[test]
