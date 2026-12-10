@@ -54,6 +54,23 @@ pub fn unify_title_bar(window: &impl HasWindowHandle) -> Option<f32> {
     Some(if BELIEVED.contains(&height) { height as f32 } else { 52.0 })
 }
 
+/// Shows or hides the toolbar [`unify_title_bar`] gave a window. A full screen window's toolbar moves to
+/// a window of the system's own that lies over the top of the content and is not see-through, so it
+/// would cover the app's bar: hidden, the title bar leaves with the menu bar and comes back with it.
+/// `false` off the main thread, or when the window is not AppKit's or has no toolbar.
+pub fn show_title_bar(window: &impl HasWindowHandle, shown: bool) -> bool {
+    let Some((_, window)) = appkit(window) else { return false };
+    // SAFETY: a getter and a property setter of `NSWindow` and `NSToolbar`, on the main thread, with
+    // objects that are alive.
+    unsafe {
+        let Some(toolbar) = window.toolbar() else { return false };
+        if toolbar.isVisible() != shown {
+            toolbar.setVisible(shown);
+        }
+    }
+    true
+}
+
 /// Where the system stands the window's lights now. No release of macOS promises where that is, and the
 /// title bar's height does not tell it: on one Mac the bar came out some 64 pt tall with the lights on a
 /// line 26 pt down. It holds once the window was laid out. `None` while the lights are not all in the

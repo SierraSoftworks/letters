@@ -30,7 +30,7 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub use cloud::fetch_cloud_files;
 #[cfg(target_os = "macos")]
-pub use macos::{lights, name_process, set_dock_icon, unify_title_bar};
+pub use macos::{lights, name_process, set_dock_icon, show_title_bar, unify_title_bar};
 pub use map::{Mapped, map_font};
 #[cfg(target_os = "macos")]
 pub use print::print_pdf;
@@ -61,6 +61,12 @@ pub fn name_process(_name: &str) {}
 #[cfg(not(target_os = "macos"))]
 pub fn unify_title_bar(_window: &impl raw_window_handle::HasWindowHandle) -> Option<f32> {
     None
+}
+
+/// Only macOS has the title bar this shows and hides. Nothing changes, and `false` says so.
+#[cfg(not(target_os = "macos"))]
+pub fn show_title_bar(_window: &impl raw_window_handle::HasWindowHandle, _shown: bool) -> bool {
+    false
 }
 
 /// Where macOS stands a window's three lights, in points.
