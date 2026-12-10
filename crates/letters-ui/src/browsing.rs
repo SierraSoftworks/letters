@@ -20,8 +20,9 @@ use crate::icon::{self, Icon};
 use crate::layout::MARGIN;
 use crate::opening::{Request, day, day_called, seconds};
 use crate::servers::{Server, host};
-use crate::style::{Align, Dir, Edges, Justify, Look, Ring};
+use crate::style::{Align, Dir, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
+use crate::theme::accent;
 use crate::threads::{FACE, face, lettered};
 use crate::tokens::{self, Color as Ink};
 use crate::widgets::{Button, Popover, Segmented, Side, TextField};
@@ -35,6 +36,8 @@ const PLACES: f32 = 200.0;
 const NARROW: f32 = 120.0;
 const HEIGHT: f32 = 340.0;
 const ROW: f32 = 36.0;
+/// The corner of the frame round the places and the list, inside its line.
+const INNER: f32 = tokens::RADIUS_CONTROL - 1.0;
 /// How many of a document's writers a row shows the faces of, and how wide its columns after the name are:
 /// those faces, the day it was made and the day it was last written.
 const FACES: usize = 3;
@@ -632,21 +635,24 @@ impl Browser {
         // A document is moved to a folder of a space, and to no other place.
         let others = [(icon::LINK, "Shared with me", Place::Shared), (icon::HISTORY, "Recent", Place::Recent)];
         let others = others.into_iter().filter(|_| self.moved.is_none());
-        let rows = spaces.chain(others).map(|(mark, name, place)| {
+        let rows = spaces.chain(others).enumerate().map(|(at, (mark, name, place))| {
             // A folder of a space is in that space.
             let here = match (&self.place, &place) {
                 _ if self.binned => false,
                 (Some(Place::Folder { space: at, .. }), Place::Folder { space, .. }) => at == space,
                 (at, place) => at.as_ref() == Some(place),
             };
-            option(mark, name, here).selected(here).on_press(send(Browsing::Go(place)))
+            // The first place stands against the top of the frame.
+            let meets = if at == 0 { Meets::Top } else { Meets::Nothing };
+            beside(mark, name, here, meets).selected(here).on_press(send(Browsing::Go(place)))
         });
-        let trash = option(icon::TRASH_2, "Trash", self.binned).selected(self.binned).on_press(send(Browsing::Trash));
+        let trash = beside(icon::TRASH_2, "Trash", self.binned, Meets::Nothing)
+            .selected(self.binned)
+            .on_press(send(Browsing::Trash));
         let trash = self.moved.is_none().then_some(trash);
         let places = Element::column()
             .grow(1.0)
             .shrink()
-            .padding(Edges::all(tokens::SPACE_XS))
             .role(Role::ListBox)
             .label("Places")
             .arrows(Dir::Column)
@@ -662,17 +668,18 @@ impl Browser {
             Some(Moved { kept: true, .. }) => None,
         };
         let device = about.map(|about| {
-            let device = option(icon::MONITOR, "This device", false)
+            let device = beside(icon::MONITOR, "This device", false, Meets::Bottom)
                 .role(Role::Button)
                 .description(about)
                 .on_press(send(Browsing::Device));
-            [
-                Element::row().height(1.0).bg(tokens::LINE).decorative(),
-                Element::column().padding(Edges::all(tokens::SPACE_XS)).child(device),
-            ]
+            [Element::row().height(1.0).bg(tokens::LINE).decorative(), device]
         });
         Element::column()
             .width(if room == Room::Tight { NARROW } else { PLACES })
+            // Places scrolled part of the way under the frame's corner do not show over it.
+            .radius(INNER)
+            .square(Sides::RIGHT)
+            .clip()
             .child(places)
             .children(device.into_iter().flatten())
     }
@@ -888,7 +895,7 @@ impl Browser {
                 Room::Tight => (None, None, Element::row()),
                 _ => (was, Some(Element::row().width(DAY).child(muted(when))), Element::row().width(end(room))),
             };
-            let row = option(if folder { icon::FOLDER } else { icon::FILE_TEXT }, &gone.name, false)
+            let row = option(if folder { icon::FOLDER } else { icon::FILE_TEXT }, &gone.name)
                 .key(binned(gone).as_str())
                 .description(about.join(", "))
                 .child(Element::row().width(0.0).grow(1.0).clip().children(was.map(|was| muted(was).shrink())))
@@ -1015,7 +1022,7 @@ impl Browser {
         let on = |said: Option<String>| {
             Element::row().width(DAY).children(said.map(|said| Element::text(said, quiet()).fg(tokens::FG_MUTED)))
         };
-        let row = option(mark, &entry.name, false)
+        let row = option(mark, &entry.name)
             .key(key.as_str())
             .description(about.join(", "))
             .children(formats)
@@ -1079,7 +1086,7 @@ impl Browser {
         let key = format!("{}/{}", entry.space.as_deref().unwrap_or_default(), entry.path);
         let muted = |said: &str| Element::text(said, quiet()).fg(tokens::FG_MUTED);
         let ends = [Element::row().width(WRITERS), Element::row().width(DAY)];
-        let row = option(icon::FILE, &entry.name, false)
+        let row = option(icon::FILE, &entry.name)
             .key(key.as_str())
             .description(about.join(", "))
             .children(bring)
@@ -1143,16 +1150,67 @@ fn act(name: &str, mark: Icon, does: Option<Browsing>, to: impl Into<String>, br
     }
 }
 
-/// A row of any list: an icon and a name, lit under the pointer and ringed while it has the keyboard.
-fn option(mark: Icon, name: &str, chosen: bool) -> Element<Message> {
+/// A row of the card's side: an icon and a name, lit under the pointer, barred while it is the place looked
+/// at, and ringed while it has the keyboard.
+fn beside(mark: Icon, name: &str, chosen: bool, meets: Meets) -> Element<Message> {
     let weight = if chosen { 600 } else { 500 };
+    // The row under the pointer is fainter than the chosen one, so the two side by side are told apart.
+    let (over, down) = match chosen {
+        true => (tokens::NEUTRAL_SOFT, tokens::NEUTRAL_SOFT),
+        false => (fade(tokens::NEUTRAL_SOFT, 0.5), fade(tokens::NEUTRAL_SOFT, 0.9)),
+    };
+    let (radius, square) = match meets {
+        Meets::Nothing => (0.0, Sides::NONE),
+        Meets::Top => (INNER, Sides { right: true, bottom: true, ..Sides::NONE }),
+        Meets::Bottom => (INNER, Sides { right: true, top: true, ..Sides::NONE }),
+    };
+    let bar = Element::row()
+        .width(3.0)
+        .height(16.0)
+        .radius(2.0)
+        .square(Sides::LEFT)
+        .bg(fade(accent().base, if chosen { 1.0 } else { 0.0 }))
+        .decorative();
+    Element::row()
+        .align(Align::Center)
+        .gap(tokens::SPACE_SM)
+        .height(ROW)
+        .padding(Edges { right: tokens::SPACE_MD, ..Edges::all(0.0) })
+        .radius(radius)
+        .square(square)
+        .bg(if chosen { tokens::NEUTRAL_SOFT } else { fade(tokens::NEUTRAL_SOFT, 0.0) })
+        .hover(Look::bg(over))
+        .focused(Look::bg(over))
+        .active(Look::bg(down))
+        // Inside the row, where the list that scrolls does not cut it off.
+        .ring(Ring::Outline(-2.0))
+        .role(Role::ListBoxOption)
+        .label(name)
+        .focusable()
+        // The bar's box is as wide as the list's old margin, which keeps the icons where they were.
+        .child(Element::row().width(tokens::SPACE_XS).child(bar))
+        .child(Element::icon(mark, 16.0).fg(if chosen { tokens::FG } else { tokens::FG_MUTED }))
+        .child(Element::text(name, TextStyle::control().weight(weight)).shrink())
+}
+
+/// Where a row of the card's side stands against the rounded frame, whose corners it then takes.
+#[derive(Clone, Copy)]
+enum Meets {
+    Nothing,
+    Top,
+    Bottom,
+}
+
+/// A row of the list beside the places: an icon and a name, lit under the pointer and ringed while it has
+/// the keyboard.
+fn option(mark: Icon, name: &str) -> Element<Message> {
     Element::row()
         .align(Align::Center)
         .gap(tokens::SPACE_SM)
         .height(ROW)
         .padding(Edges::xy(tokens::SPACE_SM, 0.0))
         .radius(tokens::RADIUS_CONTROL)
-        .bg(if chosen { tokens::NEUTRAL_SOFT } else { fade(tokens::NEUTRAL_SOFT, 0.0) })
+        .bg(fade(tokens::NEUTRAL_SOFT, 0.0))
         .hover(Look::bg(tokens::NEUTRAL_SOFT))
         .focused(Look::bg(tokens::NEUTRAL_SOFT))
         // Inside the row, where the list that scrolls does not cut it off.
@@ -1161,7 +1219,7 @@ fn option(mark: Icon, name: &str, chosen: bool) -> Element<Message> {
         .label(name)
         .focusable()
         .child(Element::icon(mark, 16.0).fg(tokens::FG_MUTED))
-        .child(Element::text(name, TextStyle::control().weight(weight)).shrink())
+        .child(Element::text(name, TextStyle::control().weight(500)).shrink())
 }
 
 /// What a file table marks an entry with, in a few words: who writes in it now, who else reaches it, and

@@ -1556,3 +1556,24 @@ fn a_document_of_a_server_is_moved_to_any_folder_there_the_person_may_write_in()
     window.click(Role::Button, "Move to Family");
     assert_eq!(window.ui().take_requests(), [move_to("family", "")]);
 }
+
+#[test]
+fn the_rows_down_the_side_reach_its_edges() {
+    let mut window = signed_in(&[HOME]);
+    open(&mut window, own());
+    let mut bounds = |role: Role, name: &str| window.find(role, name).expect("a part of the side").bounds;
+    let places = bounds(Role::ListBox, "Places");
+    let (first, own, device) = (
+        bounds(Role::ListBoxOption, "Family"),
+        bounds(Role::ListBoxOption, "Sam Okafor"),
+        bounds(Role::Button, "This device"),
+    );
+    // Nothing is left between a row and the side's edge for a lit row to float in.
+    for row in [first, own, device] {
+        assert_eq!((row.x, row.width), (places.x, places.width));
+    }
+    assert_eq!(first.y, places.y);
+    assert_eq!(own.y, first.y + first.height);
+    // Only the line stands between the places and the way to the device.
+    assert!(device.y - (places.y + places.height) <= 1.0);
+}
