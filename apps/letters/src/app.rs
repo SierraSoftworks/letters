@@ -735,6 +735,8 @@ struct DocWindow {
     bar: Option<f32>,
     /// Where the system last stood the window's lights, which the bar is then centred on.
     lights: Option<Lights>,
+    /// Whether the window was full screen when it was last framed.
+    full_screen: bool,
     /// When the view next wants a frame without being asked, on the editor's clock.
     wake_ms: Option<u64>,
 
@@ -1548,6 +1550,9 @@ impl DocWindow {
     /// buttons, and whether it floats or fills its place.
     fn reframe(&mut self, buttons: &Buttons) {
         let (maximized, full_screen) = (self.window.is_maximized(), self.window.fullscreen().is_some());
+        // The system's title bar is not see-through in full screen, where it would cover the bar.
+        letters_frame::show_title_bar(&self.window, !full_screen);
+        self.full_screen = full_screen;
         // The lights are read while they stand in the window, and remembered while they do not.
         if let Some(lights) = letters_frame::lights(&self.window) {
             self.lights = Some(lights);
@@ -2513,6 +2518,7 @@ impl App {
             appearance: Appearance::System,
             bar,
             lights: None,
+            full_screen: false,
             wake_ms: None,
             place,
             keeps: self.typing.is_none() && !self.report_launch,
@@ -4942,6 +4948,11 @@ impl ApplicationHandler<Event> for App {
         }
         let mut next: Option<Instant> = None;
         for window in self.windows.values_mut() {
+            // A window may leave full screen without changing size or focus after it has.
+            if window.full_screen != window.window.fullscreen().is_some() {
+                window.reframe(&self.buttons);
+                window.sync(now);
+            }
             if window.wake_ms.is_some_and(|wake| wake <= now_ms) {
                 window.wake_ms = window.view.animate(now_ms);
                 window.sync(now);
