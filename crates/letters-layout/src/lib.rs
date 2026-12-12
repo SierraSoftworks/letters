@@ -185,6 +185,8 @@ pub fn figure_label(style: &Style, number: u32) -> String {
 /// further down can shift as estimates above them are replaced.
 pub struct DocLayout {
     state: RefCell<State>,
+    /// How many times its size the document shows. See [`DocLayout::set_zoom`].
+    zoom: f32,
 }
 
 impl Default for DocLayout {
@@ -240,13 +242,47 @@ impl DocLayout {
             cards: Cards::default(),
             scratch: Laid::default(),
         };
-        Self { state: RefCell::new(state) }
+        Self { state: RefCell::new(state), zoom: 1.0 }
+    }
+
+    /// Shows the document `zoom` times its size, 1 until set. Every length this layout takes and gives is
+    /// then as shown: the width of [`DocLayout::update`], a viewport, a point, and each rectangle
+    /// answered or painted. The document is laid out as before at that width divided by `zoom`, so its
+    /// lines break where they did, and nothing is laid out again.
+    ///
+    /// Sheets are paper and never zoom: what takes or gives [`Pages`] counts in the page's own pixels.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    }
+
+    /// How many times its size the document shows.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// A rectangle and a point as given, in the document's own pixels.
+    fn within(&self, rect: Rect) -> Rect {
+        Rect::new(rect.x / self.zoom, rect.y / self.zoom, rect.width / self.zoom, rect.height / self.zoom)
+    }
+
+    fn at(&self, point: Point) -> Point {
+        Point { x: point.x / self.zoom, y: point.y / self.zoom }
+    }
+
+    /// A rectangle of the document as it shows.
+    fn shown(&self, rect: Rect) -> Rect {
+        Rect::new(rect.x * self.zoom, rect.y * self.zoom, rect.width * self.zoom, rect.height * self.zoom)
+    }
+
+    fn all_shown(&self, mut boxes: Vec<(BlockId, Rect)>) -> Vec<(BlockId, Rect)> {
+        boxes.iter_mut().for_each(|(_, rect)| *rect = self.shown(*rect));
+        boxes
     }
 
     /// Brings the layout up to date with `doc`. `change` is `None` for a first layout or a change of width or
     /// style, and otherwise names what an edit touched.
     pub fn update(&mut self, doc: &Document, style: &Style, width: f32, change: Option<&Change>) {
-        self.state.get_mut().update(doc, style, width, change);
+        self.state.get_mut().update(doc, style, width / self.zoom, change);
     }
 
     /// Sets the colours to paint with, [`Palette::LIGHT`] until then. Nothing is laid out again, so a change
@@ -298,7 +334,7 @@ impl DocLayout {
     /// until set. A marker that does not fit has the heading's first line make room, as in a quote. Nothing
     /// is laid out again.
     pub fn set_margin(&mut self, margin: f32) {
-        self.state.get_mut().margin = margin.max(0.0);
+        self.state.get_mut().margin = (margin / self.zoom).max(0.0);
     }
 
     /// Adds faces to the fonts given at the start, for a shell whose fonts arrive one after another. Until a
@@ -466,29 +502,35 @@ impl DocLayout {
     pub fn height(&self) -> f32 {
         let state = &mut *self.state.borrow_mut();
         state.place_all();
-        state.height
+        state.height * self.zoom
     }
 
-    /// The width the document is laid out at.
+    /// The width the document is laid out at, as it shows.
     pub(crate) fn width(&self) -> f32 {
-        self.state.borrow().width
+        self.state.borrow().width * self.zoom
     }
 
     /// The stretch of the column that a block takes up with the space above it, from the column's top. A
     /// block inside another, as a cell is in a table, answers for the whole top-level block around it.
     pub fn band(&self, block: &BlockId) -> Option<(f32, f32)> {
-        self.state.borrow_mut().band(block)
+        let (top, bottom) = self.state.borrow_mut().band(block)?;
+        Some((top * self.zoom, bottom * self.zoom))
     }
 
     /// The position at a point, or the nearest to it, among what a stretch of the column holds.
     pub(crate) fn hit_in(&self, point: Point, band: (f32, f32)) -> Option<Pos> {
         let mut state = self.state.borrow_mut();
-        state.hit(point, Some(band)).map(|stop| state.unsided(stop))
+        let band = (band.0 / self.zoom, band.1 / self.zoom);
+        state.hit(self.at(point), Some(band)).map(|stop| state.unsided(stop))
     }
 
     /// Emits the part of the document that falls inside `viewport`.
     pub fn paint(&self, viewport: Rect, out: &mut DisplayList) {
-        self.state.borrow_mut().paint(viewport, None, out);
+        let from = out.items.len();
+        self.state.borrow_mut().paint(self.within(viewport), None, out);
+        if self.zoom != 1.0 {
+            out.scale(from, self.zoom);
+        }
     }
 
     /// Splits the document into pages of `page`'s size, for Print view and export. Lay the document out at
@@ -565,7 +607,7 @@ impl DocLayout {
     /// [`DocLayout::hit_sided`].
     pub fn hit(&self, point: Point) -> Option<Pos> {
         let mut state = self.state.borrow_mut();
-        state.hit(point, None).map(|stop| state.unsided(stop))
+        state.hit(self.at(point), None).map(|stop| state.unsided(stop))
     }
 
     /// [`DocLayout::hit`] for a caret, which can be at the end of any line.
@@ -577,68 +619,89 @@ impl DocLayout {
     /// set for it. [`DocLayout::caret_sided`], [`DocLayout::line_step_sided`] and
     /// [`DocLayout::line_edge_sided`] take the flag with the position.
     pub fn hit_sided(&self, point: Point) -> Option<(Pos, bool)> {
-        self.state.borrow_mut().hit(point, None)
+        self.state.borrow_mut().hit(self.at(point), None)
     }
 
     /// Where a caret at `pos` is drawn. An offset where a line wraps belongs to the start of the next line.
     pub fn caret(&self, pos: &Pos) -> Option<Rect> {
-        self.state.borrow_mut().caret(pos, false)
+        self.state.borrow_mut().caret(pos, false).map(|rect| self.shown(rect))
     }
 
     /// Where a caret at `pos` is drawn that has the side [`DocLayout::hit_sided`] tells of: with
     /// `before_wrap`, at the end of the line that wraps at `pos`. The flag changes nothing at a place where
     /// no line wraps, or where one wraps at a space, so one left over from before an edit does no harm.
     pub fn caret_sided(&self, pos: &Pos, before_wrap: bool) -> Option<Rect> {
-        self.state.borrow_mut().caret(pos, before_wrap)
+        self.state.borrow_mut().caret(pos, before_wrap).map(|rect| self.shown(rect))
     }
 
     /// Where the formula at `pos` is drawn: the one `pos` is in or beside, in a line of text or as a block of
     /// its own. `None` when `pos` is at no formula. One that shows as its source, because the caret is in it
     /// or it cannot be typeset, has the place of that text.
     pub fn formula_rect(&self, pos: &Pos) -> Option<Rect> {
-        self.state.borrow_mut().formula_rect(pos)
+        self.state.borrow_mut().formula_rect(pos).map(|rect| self.shown(rect))
     }
 
     /// Where a figure or gallery is drawn: its picture and its caption. `None` for any other block.
     ///
     /// A figure inside a gallery has the gallery's caption, since a gallery has one for all its pictures.
     pub fn figure(&self, block: &BlockId) -> Option<FigureBox> {
-        self.state.borrow_mut().figure(block)
+        let figure = self.state.borrow_mut().figure(block)?;
+        Some(FigureBox {
+            image: self.shown(figure.image),
+            caption: self.shown(figure.caption),
+            badge: figure.badge.map(|badge| self.shown(badge)),
+        })
     }
 
     /// The pictures `viewport` shows that are still links, in order, each with where its cloud sits. One
     /// with no room for a cloud is left out.
     pub fn linked(&self, viewport: Rect) -> Vec<(BlockId, Rect)> {
-        self.state.borrow_mut().linked(viewport)
+        self.all_shown(self.state.borrow_mut().linked(self.within(viewport)))
     }
 
     /// The callouts whose tops `viewport` shows, in order, each with the box around its icon and title. One
     /// that shows neither is left out.
     pub fn callouts(&self, viewport: Rect) -> Vec<(BlockId, Rect)> {
-        self.state.borrow_mut().callouts(viewport)
+        self.all_shown(self.state.borrow_mut().callouts(self.within(viewport)))
     }
 
     /// The code blocks that `viewport` shows, in order, each with the box drawn behind its text.
     pub fn code_boxes(&self, viewport: Rect) -> Vec<(BlockId, Rect)> {
-        self.state.borrow_mut().code_boxes(viewport)
+        self.all_shown(self.state.borrow_mut().code_boxes(self.within(viewport)))
     }
 
     /// The tables that `viewport` shows any row of, in order, each with all its rows. A row out of view
     /// may still have a height that is an estimate.
     pub fn tables(&self, viewport: Rect) -> Vec<TableBox> {
-        self.state.borrow_mut().tables(viewport)
+        let mut tables = self.state.borrow_mut().tables(self.within(viewport));
+        for table in &mut tables {
+            table.rect = self.shown(table.rect);
+            table.columns.iter_mut().for_each(|(x, width)| (*x, *width) = (*x * self.zoom, *width * self.zoom));
+            table.rows.iter_mut().for_each(|row| (row.y, row.height) = (row.y * self.zoom, row.height * self.zoom));
+        }
+        tables
     }
 
     /// The tables of contents that `viewport` shows, in order, each with all its lines and the heading
     /// each line leads to. The lines are those of [`Document::contents`], set in from the shallowest
     /// level among them, and follow the headings as they are edited.
     pub fn contents(&self, viewport: Rect) -> Vec<ContentsBox> {
-        self.state.borrow_mut().contents(viewport)
+        let mut contents = self.state.borrow_mut().contents(self.within(viewport));
+        for table in &mut contents {
+            table.rect = self.shown(table.rect);
+            table.lines.iter_mut().for_each(|(_, line)| *line = self.shown(*line));
+        }
+        contents
     }
 
     /// The link previews that `viewport` shows, in order, each with its card.
     pub fn previews(&self, viewport: Rect) -> Vec<PreviewBox> {
-        self.state.borrow_mut().previews(viewport)
+        let mut previews = self.state.borrow_mut().previews(self.within(viewport));
+        for preview in &mut previews {
+            preview.rect = self.shown(preview.rect);
+            preview.control = preview.control.map(|control| self.shown(control));
+        }
+        previews
     }
 
     /// Writes a line under the address of a link preview that has only its address: what a window has to
@@ -669,27 +732,28 @@ impl DocLayout {
     ///
     /// This lays out every block the selection covers. To paint, use [`DocLayout::selection_in`].
     pub fn selection(&self, selection: &Selection) -> Vec<Rect> {
-        self.state.borrow_mut().selection(selection, None)
+        self.state.borrow_mut().selection(selection, None).into_iter().map(|rect| self.shown(rect)).collect()
     }
 
     /// The rectangles that highlight the part of a selection that `viewport` shows, so that a selection of the
     /// whole document costs no more than one screen of it.
     pub fn selection_in(&self, selection: &Selection, viewport: Rect) -> Vec<Rect> {
-        self.state.borrow_mut().selection(selection, Some(viewport))
+        let rects = self.state.borrow_mut().selection(selection, Some(self.within(viewport)));
+        rects.into_iter().map(|rect| self.shown(rect)).collect()
     }
 
     /// The position one visual line above or below `pos`, keeping to the horizontal position `x`. `None` on
     /// the document's first or last line. For a caret, see [`DocLayout::line_step_sided`].
     pub fn line_step(&self, pos: &Pos, x: f32, down: bool) -> Option<Pos> {
         let mut state = self.state.borrow_mut();
-        state.line_step(pos, false, x, down).map(|stop| state.unsided(stop))
+        state.line_step(pos, false, x / self.zoom, down).map(|stop| state.unsided(stop))
     }
 
     /// [`DocLayout::line_step`] for a caret with the side [`DocLayout::hit_sided`] tells of. The line stepped
     /// from is the one that wraps at `pos` if `before_wrap`, and the answer has its side: an `x` past the end
     /// of a line that wraps with no space leads to that line's end.
     pub fn line_step_sided(&self, pos: &Pos, before_wrap: bool, x: f32, down: bool) -> Option<(Pos, bool)> {
-        self.state.borrow_mut().line_step(pos, before_wrap, x, down)
+        self.state.borrow_mut().line_step(pos, before_wrap, x / self.zoom, down)
     }
 
     /// The start or the end of the visual line that holds `pos`, which for a line read from the right are at
@@ -715,6 +779,7 @@ impl DocLayout {
     /// Blocks above the viewport can change height. To hold the page still, take [`DocLayout::caret`] of a
     /// visible position before and after, and scroll by the difference.
     pub fn settle(&mut self, viewport: Rect, budget: usize) -> bool {
+        let viewport = self.within(viewport);
         self.state.get_mut().settle(viewport, budget)
     }
 }
