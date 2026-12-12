@@ -98,7 +98,7 @@ struct Open {
     doc: Document,
     first: DocLayout,
     /// What that layout was last made for.
-    laid: Option<(f32, Style, Palette)>,
+    laid: Option<((f32, f32), Style, Palette)>,
     /// The version the window is pinned to where it cannot show both whole.
     active: Side,
     /// How far the pair has slid to the active version's end, and when it set off.
@@ -214,7 +214,7 @@ impl Review {
         note: Option<&Note>,
         doc: &Document,
         selection: Option<&Selection>,
-        (width, style, palette): (f32, &Style, Palette),
+        (width, zoom, style, palette): (f32, f32, &Style, Palette),
     ) {
         let conflict = note.and_then(|note| match &note.kind {
             NoteKind::Conflict { versions } => Some((note, &**versions)),
@@ -247,14 +247,16 @@ impl Review {
             let held = open.doc.block(&open.block);
             open.words = held.map(|held| differing(held, page)).unwrap_or_default();
         }
-        if !open.laid.as_ref().is_some_and(|laid| (laid.0, &laid.1, laid.2) == (width, style, palette)) {
+        if !open.laid.as_ref().is_some_and(|laid| (laid.0, &laid.1, laid.2) == ((width, zoom), style, palette)) {
             // A formula is typeset in both versions: only the page's has a caret to show its source for.
             open.first.set_formula_source(false);
             // Nor is anything fetched for the version that is only read: its preview has no control.
             open.first.set_preview_control(false);
             open.first.set_palette(palette);
+            // It shows as large as the page does.
+            open.first.set_zoom(zoom);
             open.first.update(&open.doc, style, width, None);
-            open.laid = Some((width, style.clone(), palette));
+            open.laid = Some(((width, zoom), style.clone(), palette));
         }
         // The version that holds the caret is the active one, and the caret is only ever in the page's.
         if open.seen.as_ref() != selection {
@@ -417,7 +419,7 @@ impl Review {
             pointer.is_some_and(|at| rect.contains(at)) && down.is_none_or(|down| down == press)
         };
         let ink = |ink: Ink| resolve(ink, scheme, 1.0);
-        let measure = open.laid.as_ref().map_or(0.0, |laid| laid.0);
+        let measure = open.laid.as_ref().map_or(0.0, |laid| laid.0.0);
         let view = Rect::new(-shift.x, -shift.y, room.width, room.height);
         for piece in split.pieces.iter().filter(|piece| piece.block.is_some()) {
             let frame = frame(piece, measure, shift, room.width);

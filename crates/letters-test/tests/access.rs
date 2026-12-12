@@ -735,8 +735,15 @@ fn saying_the_same_again_asks_for_no_frame() {
 /// A point on the copy button the page draws on its code block, when it draws one.
 fn code_button(window: &mut Harness) -> Option<Point> {
     let page = page(window);
+    // The zoom control's buttons float over the page, and draw icons of their own.
+    let buttons: Vec<Rect> =
+        window.controls().into_iter().filter(|found| found.role == Role::Button).map(|found| found.bounds).collect();
     let icon = |item: &Item| match item {
-        Item::Path { origin, stroke: Some(_), .. } if page.contains(*origin) => Some(*origin),
+        Item::Path { origin, stroke: Some(_), .. }
+            if page.contains(*origin) && !buttons.iter().any(|button| button.contains(*origin)) =>
+        {
+            Some(*origin)
+        }
         _ => None,
     };
     let at = window.paint().items.iter().find_map(icon)?;

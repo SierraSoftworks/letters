@@ -16,6 +16,7 @@ use crate::text::TextStyle;
 use crate::tokens;
 use crate::widgets::{Choice, Options, Popover, TextField};
 use crate::window::{Message, Panel};
+use crate::zooming::Step;
 
 /// How wide the card is, where the window has the room.
 const WIDTH: f32 = 520.0;
@@ -119,6 +120,8 @@ pub(crate) enum Act {
     MergeInto,
     /// Shows the document on the sheets it prints on.
     Print,
+    /// Shows the page larger or smaller, or at its own size.
+    Zoom(Step),
     /// Shows the document's earlier versions.
     History,
     /// Shows the versions that changed what is selected.
@@ -186,7 +189,7 @@ const fn callout(name: &'static str, also: &'static str, edit: CalloutEdit) -> E
 
 /// Every command, in the order the palette lists them: what belongs to the thing the caret is on comes
 /// first. Names are told apart by the list, so no two are the same.
-pub(crate) static ENTRIES: [Entry; 110] = [
+pub(crate) static ENTRIES: [Entry; 113] = [
     entry("Conflict", "Keep this version", "choose page later settle resolve", Act::Review(Reviewing::Keep)),
     entry("Conflict", "Use the other version", "choose held back earlier trade swap", Act::Review(Reviewing::Use)),
     entry("Conflict", "Close conflict", "leave undecided later", Act::Review(Reviewing::Close)),
@@ -274,6 +277,9 @@ pub(crate) static ENTRIES: [Entry; 110] = [
     entry("View", "History of selection", "passage versions changed who restore", Act::SelectionHistory),
     entry("View", "Changes since last visit", "history others wrote edited new seen", Act::SinceVisit),
     entry("View", "Print view", "pages paper sheets preview", Act::Print),
+    entry("View", "Zoom in", "larger bigger magnify scale size", Act::Zoom(Step::In)),
+    entry("View", "Zoom out", "smaller shrink scale size", Act::Zoom(Step::Out)),
+    entry("View", "Actual size", "zoom reset 100% scale own", Act::Zoom(Step::Own)),
     entry("View", "Next note", "comment margin marker import", Act::Note { back: false }),
     entry("View", "Previous note", "comment margin marker import", Act::Note { back: true }),
     entry("View", "Next conflict", "changed two places choice", Act::Review(Reviewing::Step { back: false })),
@@ -305,7 +311,7 @@ const PRIMARY_ALT: Modifiers = Modifiers { primary: true, shift: false, alt: tru
 
 /// The keys the window binds itself, for what is no command of the editor's. Where a command has two, the
 /// second is the one a Mac's menus write: there the system keeps Cmd with H to hide the application.
-static KEYS: [(KeyEvent, Act); 24] = [
+static KEYS: [(KeyEvent, Act); 27] = [
     (
         KeyEvent { key: Key::F(7), mods: Modifiers { primary: false, shift: false, alt: false } },
         Act::Misspelling { back: false },
@@ -328,6 +334,9 @@ static KEYS: [(KeyEvent, Act); 24] = [
     (KeyEvent { key: Key::Char('q'), mods: PRIMARY }, Act::Quit),
     (KeyEvent { key: Key::Char('p'), mods: PRIMARY_SHIFT }, Act::Palette),
     (KeyEvent { key: Key::Char('p'), mods: PRIMARY }, Act::Print),
+    (KeyEvent { key: Key::Char('='), mods: PRIMARY }, Act::Zoom(Step::In)),
+    (KeyEvent { key: Key::Char('-'), mods: PRIMARY }, Act::Zoom(Step::Out)),
+    (KeyEvent { key: Key::Char('0'), mods: PRIMARY }, Act::Zoom(Step::Own)),
     (KeyEvent { key: Key::Char('/'), mods: PRIMARY }, Act::Shortcuts),
     (KeyEvent { key: Key::Char('.'), mods: PRIMARY }, Act::Menu),
     (KeyEvent { key: Key::Char('k'), mods: PRIMARY }, Act::Link),
@@ -356,6 +365,9 @@ pub(crate) fn group(group: &'static str) -> impl Iterator<Item = &'static Entry>
 
 /// What a key does that the editor's keymap leaves to the window.
 pub(crate) fn bound(event: &KeyEvent) -> Option<&'static Act> {
+    // The plus is on the key of the equals sign, with Shift on most keyboards: either zooms in.
+    let plus = KeyEvent { key: Key::Char('='), mods: PRIMARY };
+    let event = if event.key == plus.key && event.mods == PRIMARY_SHIFT { &plus } else { event };
     KEYS.iter().find(|(key, _)| key == event).map(|(_, act)| act)
 }
 

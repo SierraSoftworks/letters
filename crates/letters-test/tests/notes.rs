@@ -74,7 +74,10 @@ fn noted(notes: Vec<Note>) -> Harness {
 
 /// The markers in the margin: the buttons that count the notes of a block.
 fn markers(window: &mut Harness) -> Vec<Found> {
-    let counts = |found: &Found| found.role == Role::Button && found.name.starts_with(|c: char| c.is_ascii_digit());
+    // The zoom control's percent starts with a digit too.
+    let counts = |found: &Found| {
+        found.role == Role::Button && found.name.starts_with(|c: char| c.is_ascii_digit()) && !found.name.ends_with('%')
+    };
     window.controls().into_iter().filter(counts).collect()
 }
 

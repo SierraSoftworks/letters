@@ -30,8 +30,14 @@ fn page(window: &mut Harness) -> Rect {
 /// The icons a frame draws on the page: where each is, and its shape.
 fn icons(window: &mut Harness) -> Vec<(Point, Arc<[PathEl]>)> {
     let (frame, page): (DisplayList, Rect) = (window.paint(), page(window));
+    // The zoom control's buttons float over the page, and draw icons of their own.
+    let buttons: Vec<Rect> =
+        window.controls().into_iter().filter(|found| found.role == Role::Button).map(|found| found.bounds).collect();
+    let over = |at: Point| buttons.iter().any(|button| button.contains(at));
     let on_page = frame.items.into_iter().filter_map(|item| match item {
-        Item::Path { origin, path, stroke: Some(_), .. } if page.contains(origin) => Some((origin, path)),
+        Item::Path { origin, path, stroke: Some(_), .. } if page.contains(origin) && !over(origin) => {
+            Some((origin, path))
+        }
         _ => None,
     });
     on_page.collect()

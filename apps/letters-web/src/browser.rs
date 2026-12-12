@@ -8,7 +8,7 @@ use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
 use letters_editor::{Clip, Picture, Platform, block_id};
 use letters_model::Style;
 use letters_render::image::Image;
-use letters_ui::{Appearance, Settings};
+use letters_ui::{Appearance, PageWidth, Settings};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -179,6 +179,8 @@ const THEME: &str = "letters.theme";
 const ACCENT: &str = "letters.accent";
 const NAME: &str = "letters.name";
 const LANGUAGE: &str = "letters.language";
+const ZOOM: &str = "letters.zoom";
+const PAGE_WIDTH: &str = "letters.page-width";
 
 pub struct Browser {
     performance: Performance,
@@ -400,6 +402,13 @@ impl Browser {
             accent: kept(ACCENT).and_then(|accent| colour(&accent)),
             name: kept(NAME),
             language: kept(LANGUAGE),
+            // The page's own size is nothing set.
+            zoom: kept(ZOOM).and_then(|zoom| zoom.parse().ok()).filter(|zoom| *zoom > 0 && *zoom != 100),
+            page_width: match kept(PAGE_WIDTH).as_deref() {
+                Some("wide") => PageWidth::Wide,
+                Some("full") => PageWidth::Full,
+                _ => PageWidth::Standard,
+            },
         }
     }
 
@@ -413,8 +422,19 @@ impl Browser {
             Appearance::Dark => Some("dark".to_owned()),
         };
         let accent = settings.accent.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
-        let keys =
-            [(THEME, theme), (ACCENT, accent), (NAME, settings.name.clone()), (LANGUAGE, settings.language.clone())];
+        let page_width = match settings.page_width {
+            PageWidth::Standard => None,
+            PageWidth::Wide => Some("wide".to_owned()),
+            PageWidth::Full => Some("full".to_owned()),
+        };
+        let keys = [
+            (THEME, theme),
+            (ACCENT, accent),
+            (NAME, settings.name.clone()),
+            (LANGUAGE, settings.language.clone()),
+            (ZOOM, settings.zoom.map(|zoom| zoom.to_string())),
+            (PAGE_WIDTH, page_width),
+        ];
         for (key, set) in keys {
             let _ = match set {
                 Some(set) => storage.set_item(key, &set),

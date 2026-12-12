@@ -46,6 +46,58 @@ pub enum Appearance {
     Dark,
 }
 
+/// How wide the page may grow while it is edited. The paper a document prints on is the document's own, in
+/// its page setup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageWidth {
+    /// As wide as the text is on the document's paper.
+    #[default]
+    Standard,
+    /// With the window, up to [`PageWidth::WIDE`] pixels.
+    Wide,
+    /// [`PageWidth::FULL`] of the window.
+    Full,
+}
+
+impl PageWidth {
+    pub const ALL: [PageWidth; 3] = [PageWidth::Standard, PageWidth::Wide, PageWidth::Full];
+    /// The most a wide page takes across, in the document's own pixels, and the share of the window a
+    /// full one takes.
+    pub const WIDE: f32 = 1200.0;
+    pub const FULL: f32 = 0.9;
+
+    /// What the choice is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            PageWidth::Standard => "Default",
+            PageWidth::Wide => "Wide",
+            PageWidth::Full => "Full width",
+        }
+    }
+
+    /// How wide the page shows in a window with `room` across, zoomed `zoom` times, where `text` is the
+    /// width of the text on the document's paper. A zoom makes a default or a wide page larger without
+    /// moving its line breaks, until it would pass the window's edge. A full page keeps to the window.
+    pub fn across(self, text: f32, zoom: f32, room: f32) -> f32 {
+        match self {
+            PageWidth::Standard => text * zoom,
+            PageWidth::Wide => Self::WIDE * zoom,
+            PageWidth::Full => room * Self::FULL,
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            PageWidth::Standard => "The page keeps the width its document sets.",
+            PageWidth::Wide => "The page grows with the window, up to 1200 px.",
+            PageWidth::Full => "The page fills 90% of the window.",
+        }
+    }
+}
+
+/// The zooms the page steps through, in percent.
+pub const ZOOMS: [u16; 14] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+
 /// What a person sets for themselves. Everything is optional: a default `Settings` is a person who has set
 /// nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,6 +110,30 @@ pub struct Settings {
     /// The language new documents are written in, as a BCP 47 tag such as `en-GB`. `None` is English as
     /// the United States spell it.
     pub language: Option<String>,
+    /// How large the page shows while it is edited, in percent. `None` is its own size.
+    pub zoom: Option<u16>,
+    pub page_width: PageWidth,
+}
+
+impl Settings {
+    /// How many times its size the page shows: one of [`ZOOMS`], whatever was kept.
+    pub fn zoom(&self) -> f32 {
+        f32::from(ZOOMS[self.zoom_stop()]) / 100.0
+    }
+
+    /// Which of [`ZOOMS`] the page shows at: the nearest to what was kept.
+    pub fn zoom_stop(&self) -> usize {
+        let kept = self.zoom.unwrap_or(100);
+        let nearest = ZOOMS.iter().enumerate().min_by_key(|(_, zoom)| zoom.abs_diff(kept));
+        nearest.map_or(0, |(stop, _)| stop)
+    }
+
+    /// Sets the zoom to one of [`ZOOMS`], the last if `stop` is past them.
+    pub fn set_zoom_stop(&mut self, stop: usize) {
+        let zoom = ZOOMS[stop.min(ZOOMS.len() - 1)];
+        // The page's own size is nothing set.
+        self.zoom = Some(zoom).filter(|zoom| *zoom != 100);
+    }
 }
 
 /// What the dialog sends.
@@ -67,6 +143,9 @@ pub enum Setting {
     Close,
     Appearance(Appearance),
     Accent(Option<[u8; 3]>),
+    PageWidth(PageWidth),
+    /// Shows the page at this one of [`ZOOMS`].
+    Zoom(usize),
     /// What is typed into the accent's field, before it is taken.
     Hex(String),
     /// Takes the colour that was typed, or drops it if it is none.
@@ -133,6 +212,8 @@ impl Dialog {
             Setting::Close => (self.open, self.name, self.hex) = (false, None, None),
             Setting::Appearance(appearance) => settings.appearance = appearance,
             Setting::Accent(accent) => (settings.accent, self.hex) = (accent, None),
+            Setting::PageWidth(width) => settings.page_width = width,
+            Setting::Zoom(stop) => settings.set_zoom_stop(stop),
             Setting::Hex(typed) => self.hex = Some(typed),
             Setting::TakeHex => {
                 if let Some(rgb) = self.hex.take().and_then(|typed| read_hex(&typed)) {
@@ -180,7 +261,13 @@ impl Dialog {
         let set = Element::column()
             .padding(Edges { bottom: tokens::SPACE_XL, ..side })
             .child(SidePanel::section("Appearance"))
-            .child(Element::column().gap(tokens::SPACE_MD).child(appearance(settings)).child(self.accent(settings)))
+            .child(
+                Element::column()
+                    .gap(tokens::SPACE_MD)
+                    .child(appearance(settings))
+                    .child(self.accent(settings))
+                    .child(page_width(settings)),
+            )
             .child(SidePanel::section("Writing"))
             .child(Element::column().gap(tokens::SPACE_MD).child(self.name(settings)).child(self.language(settings)))
             .children(self.usage.map(|_| SidePanel::section("Privacy")))
@@ -314,6 +401,16 @@ fn appearance(settings: &Settings) -> Element<Message> {
         Element::from(button.on_press(Message::Settings(Setting::Appearance(appearance)))).min_width(76.0)
     });
     row("Theme", Element::row().gap(tokens::SPACE_XS).children(buttons), None)
+}
+
+/// How wide the page may grow: three buttons of which one is down, and what the one that is down does.
+fn page_width(settings: &Settings) -> Element<Message> {
+    let buttons = PageWidth::ALL.map(|width| {
+        let button = Button::new(width.name()).pressed(settings.page_width == width);
+        Element::from(button.on_press(Message::Settings(Setting::PageWidth(width)))).min_width(76.0)
+    });
+    let buttons = Element::row().gap(tokens::SPACE_XS).children(buttons);
+    row("Page width", buttons, Some(settings.page_width.note()))
 }
 
 /// The switch for the shell's usage reports, with what they hold under it.
@@ -556,6 +653,10 @@ mod tests {
             (Setting::Appearance(Appearance::Dark), true),
             (Setting::Language("en-GB".into()), true),
             (Setting::Language("en-GB".into()), false),
+            (Setting::PageWidth(PageWidth::Wide), true),
+            (Setting::PageWidth(PageWidth::Wide), false),
+            (Setting::Zoom(8), true),
+            (Setting::Zoom(8), false),
             (Setting::Close, false),
         ];
         for (step, changes) in steps {
@@ -566,8 +667,42 @@ mod tests {
             accent: Some([0x15, 0x6a, 0x4f]),
             name: Some("Ben".into()),
             language: Some("en-GB".into()),
+            zoom: Some(150),
+            page_width: PageWidth::Wide,
         };
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn the_zoom_keeps_to_its_stops_and_the_page_s_own_size_is_nothing_set() {
+        // What was kept, the zoom the page shows at, and what is kept once a stop is set from there.
+        let cases =
+            [(None, 1.0, 5), (Some(100), 1.0, 5), (Some(150), 1.5, 8), (Some(140), 1.5, 8), (Some(9000), 4.0, 13)];
+        for (kept, zoom, stop) in cases {
+            let settings = Settings { zoom: kept, ..Settings::default() };
+            assert_eq!((settings.zoom(), settings.zoom_stop()), (zoom, stop), "{kept:?}");
+        }
+        let mut settings = Settings::default();
+        for (stop, kept) in [(8, Some(150)), (5, None), (99, Some(400)), (0, Some(50))] {
+            settings.set_zoom_stop(stop);
+            assert_eq!(settings.zoom, kept, "stop {stop}");
+        }
+    }
+
+    #[test]
+    fn a_zoom_widens_a_page_and_never_a_full_one() {
+        // The choice, the zoom, and how wide the page shows in a window 3840 across whose paper has 604.
+        let cases = [
+            (PageWidth::Standard, 1.0, 604.0),
+            (PageWidth::Standard, 2.5, 1510.0),
+            (PageWidth::Wide, 1.0, 1200.0),
+            (PageWidth::Wide, 1.5, 1800.0),
+            (PageWidth::Full, 1.0, 3456.0),
+            (PageWidth::Full, 3.0, 3456.0),
+        ];
+        for (width, zoom, across) in cases {
+            assert_eq!(width.across(604.0, zoom, 3840.0), across, "{width:?} at {zoom}");
+        }
     }
 
     #[test]

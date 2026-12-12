@@ -2343,6 +2343,8 @@ impl Shell {
             accent: theirs.accent,
             name: theirs.name.clone(),
             language: theirs.language.clone(),
+            // How large and how wide the page shows suits a screen, and stays this browser's.
+            ..self.view.settings().clone()
         };
         self.platform.keep_settings(&settings);
         // The account's words are all there are, so that one taken out elsewhere is not brought back here.

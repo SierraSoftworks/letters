@@ -73,6 +73,7 @@ pub mod widgets;
 mod window;
 mod words;
 mod written;
+mod zooming;
 
 pub use accesskit::Role;
 pub use browsing::{Browsed, Place, Stored};
@@ -99,7 +100,7 @@ pub use previews::{LinkPreviewFound, Previewing};
 pub use restyle::StyleEdit;
 pub use safe::SafeMode;
 pub use servers::{Server, SignIn};
-pub use settings::{Appearance, Settings};
+pub use settings::{Appearance, PageWidth, Settings, ZOOMS};
 pub use sharing::{Shared, Sharing, Tab, Take};
 pub use style::{Align, Dir, Edges, Justify, Look, Ring, Sides, Style};
 pub use text::{Family, FixedShaper, FontShaper, GlyphRun, Shaped, Stop, TextShaper, TextStyle};

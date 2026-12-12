@@ -215,7 +215,12 @@ impl Laid<'_> {
             gather(&nodes, tree.root, &mut controls);
         }
         let document = nodes.values().find(|node| node.role() == Role::Document);
-        if let Some(bounds) = document.and_then(|document| document.bounds()).filter(|_| width == *WIDTHS.end()) {
+        let page = document.and_then(|document| document.bounds());
+        // What floats over the page, as the zoom control does, is not the bar's.
+        if let Some(top) = page.map(|bounds| bounds.y0 as f32) {
+            controls.retain(|(_, place)| place[1] < top);
+        }
+        if let Some(bounds) = page.filter(|_| width == *WIDTHS.end()) {
             self.bar = bounds.y0 as f32;
         }
         // The bar starts with the document's name and then how saving stands, the one label it has.
