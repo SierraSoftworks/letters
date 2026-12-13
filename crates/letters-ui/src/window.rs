@@ -86,6 +86,7 @@ use crate::widgets::{
 };
 use crate::words::WordLists;
 use crate::written::{self, Writing};
+use crate::zooming::{self, Step};
 
 /// Space kept beside the text column.
 pub(crate) const GUTTER: f32 = 24.0;
@@ -1971,7 +1972,7 @@ impl EditorApp {
     fn sync(&mut self) {
         // Before the page was first shown there is no width to lay a version out at.
         let open = self.margin.reviewing().filter(|_| self.column.1 > 0.0);
-        let made = (self.column.1, self.editor.model().style(), self.palette);
+        let made = (self.column.1, self.layout.zoom(), self.editor.model().style(), self.palette);
         self.review.follow(open, self.editor.doc(), self.editor.selection(), made);
     }
 
@@ -2075,7 +2076,7 @@ impl EditorApp {
     /// The size captions are written at and how they are aligned, as the document's style has them.
     fn caption_text(&self) -> (f32, TextAlign) {
         let style = self.editor.model().style().types.get("caption");
-        style.map_or((tokens::TEXT_SM, TextAlign::Start), |style| (style.size * PT, style.align))
+        style.map_or((tokens::TEXT_SM, TextAlign::Start), |style| (style.size * PT * self.layout.zoom(), style.align))
     }
 
     /// The line under the selected picture while nothing is written or numbered there, and where on it
@@ -2535,7 +2536,7 @@ impl EditorApp {
             Act::CloseWindow | Act::Quit => true,
             Act::Settings | Act::Servers | Act::TrustDocument | Act::TrustFolder | Act::Print => true,
             Act::Find | Act::FindStep { .. } | Act::Palette | Act::Shortcuts | Act::Note { .. } => true,
-            Act::Menu => true,
+            Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
             Act::MoveRow { .. } | Act::MoveColumn { .. } | Act::Link | Act::Pictures | Act::Preview => false,
             Act::CardAsLink => false,
@@ -2628,6 +2629,7 @@ impl EditorApp {
             // Only where the shell signs in to servers.
             Act::Servers => self.servers.offered().then_some(Message::Servers(Signing::Show))?,
             Act::Settings => Message::Settings(Setting::Show),
+            Act::Zoom(step) => Message::Settings(Setting::Zoom(step.from(&self.settings)?)),
             Act::PageSetup => Message::Styles(Styling::PageSetup),
             Act::Language => Message::Written(Writing::Show),
             Act::TrustDocument => self.safe.on().then_some(Message::Safe(Safely::TrustDocument))?,
@@ -3051,7 +3053,9 @@ impl EditorApp {
         // A sheet's text is as wide as its paper leaves between the margins, whatever the window has.
         let page = &self.editor.model().style().page;
         let text = ((page.width - page.margin_left - page.margin_right) * PT).max(1.0);
-        if text != self.column.1 {
+        // Paper never zooms.
+        if text != self.column.1 || self.layout.zoom() != 1.0 {
+            self.layout.set_zoom(1.0);
             self.layout.update(self.editor.doc(), self.editor.model().style(), text, None);
             self.column.1 = text;
             self.highlight(None);
@@ -4248,7 +4252,9 @@ impl EditorApp {
                 let resized =
                     self.grip.resizing.take().filter(|resizing| self.editor.picture() == Some(&resizing.figure));
                 if let Some((width, height)) = resized.and_then(|resizing| resizing.size()) {
-                    let size = Command::ResizeFigure { width: width / PT, height: height / PT };
+                    // The corner was dragged on the page as it shows, and the picture is kept at its own size.
+                    let shown = PT * self.layout.zoom();
+                    let size = Command::ResizeFigure { width: width / shown, height: height / shown };
                     self.edit(platform, |editor, platform| editor.run(size, platform));
                 }
             }
@@ -4492,7 +4498,11 @@ impl EditorApp {
     /// Lays the document out for the room it has and paints the part in view.
     fn page(&mut self, room: Size) -> Element<Message> {
         let page = &self.editor.model().style().page;
+        // The page is as wide as the person set and as large as they zoomed it, and never wider than the
+        // window. A zoom lays nothing out narrower: the lines break where they did.
+        let zoom = self.settings.zoom();
         let text = (page.width - page.margin_left - page.margin_right) * PT;
+        let text = self.settings.page_width.across(text, zoom, room.width);
         let width = text.min(room.width - 2.0 * GUTTER).max(1.0);
         // The notes have their cards beside the page where the window has the room, unless a conflict
         // is open: its two versions take the width.
@@ -4500,7 +4510,16 @@ impl EditorApp {
         let fit = if carded { cards::fit(text, room.width) } else { Fit::Under };
         let beside = self.cards.left(fit, (width, room.width));
         let left = beside.unwrap_or(((room.width - width) / 2.0).max(0.0)).round();
-        if width != self.column.1 {
+        if zoom != self.layout.zoom() {
+            // What is read at the top of the view stays there while the page grows or shrinks.
+            self.held(|page| {
+                page.layout.set_zoom(zoom);
+                page.layout.update(page.editor.doc(), page.editor.model().style(), width, None);
+                page.column.1 = width;
+            });
+            self.highlight(None);
+            self.tell_links(None);
+        } else if width != self.column.1 {
             self.layout.update(self.editor.doc(), self.editor.model().style(), width, None);
             self.highlight(None);
             self.tell_links(None);
@@ -6218,6 +6237,12 @@ impl App for EditorApp {
             let end = room.width - if chapters.is_some() { chapters_width() } else { 0.0 };
             self.find.view(self.find.current(self.editor.selection()), bar, end, room.width)
         });
+        // The zoom floats over the bottom end of the page, and what is said at the foot stands over it.
+        let zoom = (!away && !printing).then(|| {
+            let key = |step| commands::shortcut(&Act::Zoom(step), self.editor.keymap(), self.mac);
+            zooming::control(&self.settings, foot, [key(Step::Out), key(Step::In), key(Step::Own)])
+        });
+        let foot = Size { height: foot.height - if zoom.is_some() { zooming::CLEAR } else { 0.0 }, ..foot };
         // What the shell had the window say lies over the foot of the page, and is the first stop after it.
         let told = self.notices.first().filter(|_| !away && !self.carded());
         let told = told.map(|notice| notices::toast(notice, foot));
@@ -6233,6 +6258,7 @@ impl App for EditorApp {
         // A toast is the first stop after the page, so the cards come after it.
         let page =
             Element::row().grow(1.0).child(page).children(toast).children(beside).children(drawer).children(chapters);
+        let page = page.children(zoom);
         let body = Element::row().grow(1.0).child(page).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
         let over = self.dialog.view(&self.settings, self.spelling.mine(), window.height);

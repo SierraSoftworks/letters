@@ -2,7 +2,7 @@ mod common;
 
 use common::Scratch;
 use letters::settings;
-use letters_ui::{Appearance, Settings};
+use letters_ui::{Appearance, PageWidth, Settings};
 
 /// Everything a person can set, set.
 fn chosen() -> Settings {
@@ -11,6 +11,8 @@ fn chosen() -> Settings {
         accent: Some([0x1f, 0x8a, 0x5b]),
         name: Some("Ada Lovelace".into()),
         language: Some("en-GB".into()),
+        zoom: Some(150),
+        page_width: PageWidth::Wide,
     }
 }
 
@@ -24,10 +26,18 @@ fn a_settings_file_says_what_was_set() {
         ("[appearance]\ntheme = \"light\"\n", Settings { appearance: Appearance::Light, ..nothing.clone() }),
         ("[appearance]\naccent = \"#1F8A5B\"\n", Settings { accent: Some([0x1f, 0x8a, 0x5b]), ..nothing.clone() }),
         (
-            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n",
+            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\nzoom = 150\npage_width = \"wide\"\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n",
             chosen(),
         ),
+        (
+            "[appearance]\nzoom = 150\npage_width = \"wide\"\n",
+            Settings { zoom: Some(150), page_width: PageWidth::Wide, ..nothing.clone() },
+        ),
+        ("[appearance]\npage_width = \"full\"\n", Settings { page_width: PageWidth::Full, ..nothing.clone() }),
         // What makes no sense is as if it had never been set.
+        ("[appearance]\nzoom = \"large\"\npage_width = 3\n", nothing.clone()),
+        ("[appearance]\nzoom = -20\npage_width = \"narrow\"\n", nothing.clone()),
+        ("[appearance]\nzoom = 100\n", nothing.clone()),
         ("[appearance]\ntheme = \"sepia\"\naccent = \"green\"\n", nothing.clone()),
         ("[appearance]\ntheme = 7\naccent = \"#1f8a\"\n", nothing.clone()),
         ("[writer]\nname = \"\"\nlanguage = 7\n", nothing.clone()),

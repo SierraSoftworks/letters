@@ -4,6 +4,8 @@
 //! [appearance]
 //! theme = "dark"       # or "light". Left out, the window follows the system.
 //! accent = "#1f8a5b"
+//! zoom = 150           # The page's size while it is edited, in percent.
+//! page_width = "wide"  # or "full". Left out, the page is as wide as its paper's text.
 //!
 //! [writer]
 //! name = "Ada Lovelace"
@@ -16,7 +18,7 @@ use std::io;
 use std::path::Path;
 
 use letters_trust::Store;
-use letters_ui::{Appearance, Settings};
+use letters_ui::{Appearance, PageWidth, Settings};
 use toml_edit::{DocumentMut, Item, Table, TomlError, value};
 
 use crate::trust::Settings as File;
@@ -36,6 +38,12 @@ pub fn read(text: &str) -> Settings {
             _ => Appearance::System,
         },
         accent: said("appearance", "accent").and_then(|accent| colour(&accent)),
+        zoom: file.get("appearance").and_then(|table| table.get("zoom")?.as_integer()).and_then(zoom),
+        page_width: match said("appearance", "page_width").as_deref() {
+            Some("wide") => PageWidth::Wide,
+            Some("full") => PageWidth::Full,
+            _ => PageWidth::Standard,
+        },
         name: said("writer", "name"),
         language: said("writer", "language"),
     }
@@ -51,11 +59,18 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         Appearance::Dark => Some("dark".to_owned()),
     };
     let accent = settings.accent.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
+    let page_width = match settings.page_width {
+        PageWidth::Standard => None,
+        PageWidth::Wide => Some("wide".to_owned()),
+        PageWidth::Full => Some("full".to_owned()),
+    };
     let keys = [
-        ("appearance", "theme", theme),
-        ("appearance", "accent", accent),
-        ("writer", "name", settings.name.clone()),
-        ("writer", "language", settings.language.clone()),
+        ("appearance", "theme", theme.map(value)),
+        ("appearance", "accent", accent.map(value)),
+        ("appearance", "zoom", settings.zoom.map(|zoom| value(i64::from(zoom)))),
+        ("appearance", "page_width", page_width.map(value)),
+        ("writer", "name", settings.name.clone().map(value)),
+        ("writer", "language", settings.language.clone().map(value)),
     ];
     for (table, key, set) in keys {
         match set {
@@ -63,7 +78,7 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
                 let table = file.entry(table).or_insert_with(|| Item::Table(Table::new()));
                 // Something else under the table's name is not ours to write over.
                 if let Some(table) = table.as_table_like_mut() {
-                    table.insert(key, value(set));
+                    table.insert(key, set);
                 }
             }
             // What is no longer set goes from the file. Its table stays, with whatever else it holds.
@@ -71,6 +86,11 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         }
     }
     Ok(file.to_string())
+}
+
+/// A zoom in percent that is one, and not the page's own size, which is nothing set.
+fn zoom(percent: i64) -> Option<u16> {
+    u16::try_from(percent).ok().filter(|zoom| *zoom > 0 && *zoom != 100)
 }
 
 /// Reads `#rrggbb`.
