@@ -27,7 +27,7 @@ pub use documents::{
     SpaceKind, Tag, Trashed, Trust,
 };
 pub use error::{Code, Error};
-pub use search::Query;
+pub use search::{FILTERS, Query, fold};
 pub use session::{Appearance, Exchange, Limits, Person, Renewal, Server, Settings, Token};
 pub use sharing::{Access, Action, Allows, CreatedLink, Grant, Grantee, Link, NewLink, Role, Shares, Via, Who};
 

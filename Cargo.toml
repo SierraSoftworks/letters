@@ -30,6 +30,8 @@ letters-frame = { path = "platform/letters-frame" }
 
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
+# Accents taken off letters, where a search does not tell them apart.
+unicode-normalization = "0.1"
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 proptest = "1"
@@ -168,6 +170,8 @@ brotli = "8"
 # For the browser that asks for a file of the editor and does not read brotli.
 brotli-decompressor = "5"
 http-body-util = "0.1"
+# A page that goes on being written: the rows a search finds, as it finds them.
+tokio-stream = "0.1"
 
 # The browser shell. The command-line `wasm-bindgen` must be the version the lock file names.
 wasm-bindgen = "0.2"

@@ -7,10 +7,21 @@
 //! - `author:sam` (or `by:`): someone whose name holds "sam" edited it.
 //! - `is:folder`, `is:document`, `is:shared`, `is:conflict`, `is:editing`.
 //! - `before:2026-11-01` and `after:2026-11-01`: when it was last written, in UTC.
+//! - `in:Family/House`: it is in that folder of that space, or under it. A folder's name alone finds
+//!   that folder wherever it is, and a space is named by its id or by its name.
+//!
+//! `name:plan` is a word that only an entry's path answers, and `text:boiler` one that only what a document
+//! says answers. This module looks at paths alone: whoever reads the documents asks [`Query::said`] what to
+//! look for in them, and where there is nobody to read them a `text:` word finds everything.
+//!
+//! Case and accents are not told apart, in words and in what filters name.
 //!
 //! A value with a space in it is quoted: `author:"Sam Okafor"`. What reads like a filter and is not one is
 //! a word, so a name with a colon in it is still found. Server and shells rank by this one module, so a
 //! search answers alike wherever it is asked.
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::{Entry, EntryKind, Tag};
 
@@ -36,16 +47,22 @@ enum Filter {
     Before(u64),
     /// Last written at this time or after it.
     After(u64),
+    /// In the folder these names lead to, or under it. Each name is as [`plain`] leaves it.
+    In(Vec<String>),
 }
 
 impl Filter {
     fn read(key: &str, value: &str) -> Option<Self> {
-        let value = value.to_lowercase();
+        let value: String = value.chars().map(lower).collect();
         if value.is_empty() {
             return None;
         }
-        match key.to_lowercase().as_str() {
+        match key {
             "author" | "by" => Some(Self::Author(value)),
+            "in" => {
+                let names: Vec<String> = value.split('/').map(plain).filter(|name| !name.is_empty()).collect();
+                (!names.is_empty()).then_some(Self::In(names))
+            }
             "is" => match value.as_str() {
                 "folder" => Some(Self::Kind(EntryKind::Folder)),
                 "document" | "doc" => Some(Self::Kind(EntryKind::Document)),
@@ -63,7 +80,16 @@ impl Filter {
     fn passes(&self, entry: &Entry) -> bool {
         let tagged = |wanted: fn(&Tag) -> bool| entry.tags.iter().any(wanted);
         match self {
-            Self::Author(name) => entry.contributors.iter().any(|by| by.to_lowercase().contains(name)),
+            Self::Author(name) => {
+                entry.contributors.iter().any(|by| by.chars().map(lower).collect::<String>().contains(name))
+            }
+            Self::In(names) => {
+                // Where the entry is: its space, then the folders down to the one that holds it.
+                let folders = entry.path.rsplit_once('/').map_or("", |(folders, _)| folders);
+                let held = folders.split('/').filter(|name| !name.is_empty());
+                let at: Vec<String> = entry.space.as_deref().into_iter().chain(held).map(plain).collect();
+                at.windows(names.len()).any(|run| run == names.as_slice())
+            }
             Self::Kind(kind) => entry.kind == *kind,
             Self::Shared => tagged(|tag| matches!(tag, Tag::Shared { with: 1.. } | Tag::Links { count: 1.. })),
             Self::Conflict => tagged(|tag| matches!(tag, Tag::ConflictCopy { .. })),
@@ -89,26 +115,52 @@ fn day(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400).ok()
 }
 
+/// The filters a query knows, as they are typed before the colon.
+pub const FILTERS: [&str; 7] = ["in", "author", "is", "after", "before", "name", "text"];
+
+/// Where a word is looked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sought {
+    /// In an entry's path, and in what a document says.
+    Anywhere,
+    /// In the path alone.
+    Name,
+    /// In what a document says alone.
+    Text,
+}
+
 /// What a person typed to find entries by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
-    /// Each word's letters, in lower case.
-    words: Vec<Vec<char>>,
+    /// Each word's letters, in lower case and without accents, and where it is looked for.
+    words: Vec<(Vec<char>, Sought)>,
     filters: Vec<Filter>,
+    /// What named a filter and gave it a value it cannot have. Each is a word as well.
+    unread: Vec<String>,
 }
 
 impl Query {
     pub fn parse(text: &str) -> Self {
         let mut query = Self::default();
         for token in tokens(text) {
-            let plain = || token.replace('"', "");
-            let filter = token.split_once(':').and_then(|(key, value)| Filter::read(key, &value.replace('"', "")));
-            match filter {
-                Some(filter) => query.filters.push(filter),
-                None => query.words.push(plain().chars().map(lower).collect()),
+            let word = |text: &str, sought| (text.replace('"', "").chars().filter_map(folded).collect(), sought);
+            let keyed = token.split_once(':').map(|(key, value)| (key.to_lowercase(), value.replace('"', "")));
+            match keyed.as_ref().map(|(key, value)| (key.as_str(), value.as_str())) {
+                Some(("name", value)) => query.words.push(word(value, Sought::Name)),
+                Some(("text", value)) => query.words.push(word(value, Sought::Text)),
+                Some((key, value)) => match Filter::read(key, value) {
+                    Some(filter) => query.filters.push(filter),
+                    None => {
+                        if !value.is_empty() && FILTERS.contains(&key) {
+                            query.unread.push(token.clone());
+                        }
+                        query.words.push(word(&token, Sought::Anywhere));
+                    }
+                },
+                None => query.words.push(word(&token, Sought::Anywhere)),
             }
         }
-        query.words.retain(|word| !word.is_empty());
+        query.words.retain(|(word, _)| !word.is_empty());
         query
     }
 
@@ -124,7 +176,43 @@ impl Query {
         }
         let path: Vec<char> = shown(entry).chars().collect();
         let name = path.iter().rposition(|&letter| letter == '/').map_or(0, |slash| slash + 1);
-        self.words.iter().try_fold(0, |sum, word| Some(sum + stands(word, &path, name)?))
+        let named = self.words.iter().filter(|(_, sought)| *sought != Sought::Text);
+        named.into_iter().try_fold(0, |sum, (word, _)| Some(sum + stands(word, &path, name)?))
+    }
+
+    /// Whether the entry is one to read for what it says: every filter passes it, and its path answers
+    /// the words that only a path answers.
+    pub fn admits(&self, entry: &Entry) -> bool {
+        let only_named = Self {
+            words: self.words.iter().filter(|(_, sought)| *sought == Sought::Name).cloned().collect(),
+            filters: self.filters.clone(),
+            unread: Vec::new(),
+        };
+        only_named.score(entry).is_some()
+    }
+
+    /// The words to look for in what a document says, in lower case and without accents. A document
+    /// answers when it holds them all. None, and nothing is asked of what documents say.
+    pub fn said(&self) -> Vec<String> {
+        let said = self.words.iter().filter(|(_, sought)| *sought != Sought::Name);
+        said.map(|(word, _)| word.iter().collect()).collect()
+    }
+
+    /// The words to look for in an entry's path, in lower case and without accents.
+    pub fn named(&self) -> Vec<String> {
+        let named = self.words.iter().filter(|(_, sought)| *sought != Sought::Text);
+        named.map(|(word, _)| word.iter().collect()).collect()
+    }
+
+    /// Whether paths can answer by themselves: no word is one that only what a document says answers.
+    pub fn names(&self) -> bool {
+        self.words.iter().all(|(_, sought)| *sought != Sought::Text)
+    }
+
+    /// What was typed as a filter with a value the filter cannot have, such as a day that is none. Each
+    /// was looked for as a word.
+    pub fn unread(&self) -> &[String] {
+        &self.unread
     }
 
     /// The entries that answer, the best first. Of those that answer as well, the one with the least else
@@ -160,9 +248,29 @@ fn tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-/// One letter for one letter, so that a place in the lowered path is the same place in the path.
+/// One letter for one letter, so that a place in the lowered path is the same place in the path: in lower
+/// case, and without the accent it carries.
 fn lower(letter: char) -> char {
-    letter.to_lowercase().next().unwrap_or(letter)
+    if letter.is_ascii() {
+        return letter.to_ascii_lowercase();
+    }
+    let bare = letter.nfd().next().unwrap_or(letter);
+    bare.to_lowercase().next().unwrap_or(bare)
+}
+
+/// A typed letter as it is looked for. An accent typed by itself, after its letter, is looked for nowhere.
+fn folded(letter: char) -> Option<char> {
+    (!is_combining_mark(letter)).then(|| lower(letter))
+}
+
+/// `text` as what it holds is looked for: in lower case, without accents.
+pub fn fold(text: &str) -> String {
+    text.chars().filter_map(folded).collect()
+}
+
+/// A name with only its letters and digits, so that a space's id and its name read alike.
+fn plain(name: &str) -> String {
+    name.chars().filter(|letter| letter.is_alphanumeric()).filter_map(folded).collect()
 }
 
 /// How well the letters of `word` stand in `path`, in order: the best of every way they do. `name` is

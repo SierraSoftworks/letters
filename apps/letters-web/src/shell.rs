@@ -587,6 +587,16 @@ impl Shell {
         input.focus()?;
         shell.borrow_mut().rest();
         shell.borrow_mut().show();
+        // A search on the server's pages sends the word it found here along (`?q=`).
+        let sought = window.location().href().ok().and_then(|page| Url::new(&page).ok());
+        if let Some(word) = sought.and_then(|page| page.search_params().get("q")).filter(|word| !word.is_empty()) {
+            let mut shell = shell.borrow_mut();
+            if shell.server.is_some() {
+                shell.view.find(&word);
+                shell.changed();
+                shell.sync();
+            }
+        }
         shell.borrow_mut().fetch_fonts();
         shell.borrow_mut().go_online();
         shell.borrow_mut().ask_settings();

@@ -82,6 +82,7 @@ web-sys = { workspace = true, features = [
   "Response",
   "Storage",
   "Url",
+  "UrlSearchParams",
   "WebSocket",
   "WheelEvent",
   "Window",

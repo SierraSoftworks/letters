@@ -42,6 +42,7 @@ pub mod logs;
 pub mod oidc;
 pub mod pages;
 pub mod rooms;
+pub mod search;
 pub mod seen;
 pub mod session;
 pub mod shares;
@@ -94,6 +95,7 @@ pub struct App {
     pub telemetry: Telemetry,
     pub(crate) dictionaries: Dictionaries,
     homes: Homes,
+    pub(crate) searches: search::Searches,
     clock: Clock,
 }
 
@@ -121,6 +123,7 @@ impl App {
             telemetry,
             dictionaries,
             homes,
+            searches: search::Searches::default(),
             clock,
         }
     }
