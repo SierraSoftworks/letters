@@ -307,7 +307,7 @@
   const rows = page.querySelector("tbody");
   const count = form.querySelector(".lt-search__count");
   const many = (n) => n.toLocaleString();
-  let looked = 0, of = 0, reading, ended = false;
+  let looked = 0, of = 0, found = 0, reading, ended = false;
   const bar = (how) => {
     form.classList.toggle("lt-search--busy", how === "busy");
     form.classList.toggle("lt-search--held", how === "held");
@@ -331,6 +331,7 @@
       if (row) {
         row.classList.add("lt-arrived");
         rows.append(row);
+        found += 1;
         page.querySelector(".lt-found__list").hidden = false;
       }
     }
@@ -349,8 +350,7 @@
     ended = true;
     if (line.end === "done") {
       bar("idle");
-      if (line.said) status.textContent = line.said;
-      else status.textContent = `Looked inside ${many(of)} documents.`;
+      status.textContent = line.said ?? `Looked inside ${many(of)} documents.`;
       if (line.none) page.querySelector(".lt-found__none").innerHTML = line.none;
     } else {
       // The server looks for a while at a time.
@@ -363,7 +363,7 @@
     bar("busy");
     far();
     try {
-      const answer = await fetch(`${page.dataset.inside}&from=${from}`, { signal: reading.signal });
+      const answer = await fetch(`${page.dataset.inside}&from=${from}&found=${found}`, { signal: reading.signal });
       if (!answer.ok || !answer.body) throw new Error(String(answer.status));
       const lines = answer.body.pipeThrough(new TextDecoderStream()).getReader();
       let kept = "";

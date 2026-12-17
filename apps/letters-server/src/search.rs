@@ -105,13 +105,11 @@ pub struct Passage {
 #[derive(Debug)]
 pub enum Told {
     /// How many documents there are to read, and how many of them were read before this look.
-    Started {
-        of: usize,
-        from: usize,
-    },
+    Started { of: usize, from: usize },
     /// How many have been read so far.
     Looked(usize),
-    Found(Box<Reached>, Passage),
+    /// What said the words, and how many documents were read by then.
+    Found(Box<Reached>, Passage, usize),
 }
 
 /// How a look through documents ended.
@@ -159,7 +157,10 @@ impl App {
         let words = query.said();
         let mut read: Vec<&Reached> =
             all.iter().filter(|reached| reads(&reached.entry) && query.admits(&reached.entry)).collect();
-        read.sort_by(|a, b| b.entry.modified.cmp(&a.entry.modified).then_with(|| a.key().cmp(&b.key())));
+        // Documents before files nobody has imported, and the latest first: where an answer is likeliest.
+        read.sort_by(|a, b| {
+            (a.entry.id.is_none(), b.entry.modified, a.key()).cmp(&(b.entry.id.is_none(), a.entry.modified, b.key()))
+        });
         let of = read.len();
         if words.is_empty() || !tell(Told::Started { of, from: from.min(of) }) {
             return Ended::Done { of };
@@ -187,7 +188,7 @@ impl App {
                 bytes += file.len() as u64;
                 let found = passages(&reached.entry.name, &file).and_then(|passages| answer(&passages, &words));
                 if let Some(passage) = found
-                    && !tell(Told::Found(Box::new(reached.clone()), passage))
+                    && !tell(Told::Found(Box::new(reached.clone()), passage, at))
                 {
                     break Ended::Paused { at, of };
                 }

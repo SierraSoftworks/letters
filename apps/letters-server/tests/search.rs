@@ -105,6 +105,8 @@ async fn what_documents_say_is_found_after_the_page() {
     assert!(row.contains("<mark class=\"lt-hit\">thermostat</mark>"), "the word is marked in its passage: {row}");
     assert!(row.contains("March visit"), "the passage says the heading it is under");
     assert!(row.contains(&format!("?{FIND}=thermostat\"")), "the row opens the document at the word");
+    let row = lines.iter().filter_map(|line| line["row"].as_str()).find(|row| row.contains("Kitchen")).unwrap();
+    assert!(row.contains(&format!("?{FIND}=th%C3%A9rmostat\"")), "the word goes as the document writes it: {row}");
     let end = lines.last().unwrap();
     assert_eq!((end["end"].as_str(), end["looked"].as_u64(), end["of"].as_u64()), (Some("done"), Some(4), Some(4)));
     assert!(end["said"].as_str().unwrap().contains("2 documents mention"), "{end}");
@@ -135,8 +137,12 @@ async fn what_documents_say_is_found_after_the_page() {
     let end = inside(&mut ben, "xylophone", "").await.pop().unwrap();
     assert!(end["none"].as_str().is_some_and(|none| none.contains("Nothing matches")), "{end}");
     // A look that goes on from where another stopped reads the rest alone.
-    let rest = inside(&mut ben, "boiler", "&from=3").await;
+    let rest = inside(&mut ben, "boiler", "&from=3&found=1").await;
     assert_eq!(rest.first().unwrap()["looked"].as_u64(), Some(3));
+    let said = rest.last().unwrap()["said"].as_str().unwrap_or_default().to_owned();
+    assert!(said.contains("2 more documents mention"), "what the earlier look found is counted: {said}");
+    let told = rest.iter().find(|line| !line["row"].is_null() || !line["also"].is_null()).unwrap();
+    assert_eq!(told["looked"].as_u64(), Some(4), "what is found says how far the look is: {told}");
     assert_eq!(found(&rest).len() + rest.iter().filter(|line| !line["also"].is_null()).count(), 1, "{rest:?}");
 }
 

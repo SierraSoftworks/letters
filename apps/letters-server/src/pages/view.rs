@@ -446,7 +446,12 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
     // A document found by what it says opens at what it says.
     let find = hit.filter(|hit| hit.passage.is_some() && !hit.find.is_empty());
     let opened = |id: &str| match find {
-        Some(hit) => format!("{}?{FIND}={}", paths::editor_page(id), paths::segment(&hit.find)),
+        // The word as the document has it, which is what its own Find can go to.
+        Some(hit) => {
+            let said = hit.passage.iter().flat_map(|passage| &passage.text).find(|(_, marked)| *marked);
+            let word = said.map_or(hit.find.as_str(), |(word, _)| word.as_str());
+            format!("{}?{FIND}={}", paths::editor_page(id), paths::segment(word))
+        }
         None => paths::editor_page(id),
     };
     let (icon, href) = match (&entry.kind, &entry.id) {

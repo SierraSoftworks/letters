@@ -47,6 +47,9 @@ pub struct Sought {
     /// How many documents an earlier look read, which this one goes on from.
     #[serde(default)]
     from: usize,
+    /// How many documents that look found, so the last sentence counts them all.
+    #[serde(default)]
+    found: usize,
 }
 
 /// The address of a search for `typed`, with more asked of it.
@@ -55,7 +58,20 @@ fn address(page: &str, typed: &str, more: &str) -> String {
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", thousands(n)) }
+}
+
+/// A count as it is read: 3,006.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut said = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
 }
 
 /// How a search stands, in a sentence or two. `names` is how many names answered, where names were
@@ -78,7 +94,7 @@ fn standing(words: &str, names: Option<usize>, inside: Option<(usize, usize, usi
     };
     let looked = match at == of {
         true => format!("Looked inside {}.", count(of, "document", "documents")),
-        false => format!("Looked inside {at} of {} so far.", count(of, "document", "documents")),
+        false => format!("Looked inside {} of {} so far.", thousands(at), count(of, "document", "documents")),
     };
     match by_name {
         Some(by_name) if names == Some(0) && found > 0 => format!("{by_name}, but {said}. {looked}"),
@@ -132,7 +148,7 @@ pub async fn search(State(app): State<Shared>, Visitor(who): Visitor, Query(aske
                     let ended = app.look(&who, &query, &all, asked.from, (A_WHILE, &turn.stop), |told| {
                         match told {
                             Told::Started { .. } | Told::Looked(_) => {}
-                            Told::Found(reached, passage) => {
+                            Told::Found(reached, passage, _) => {
                                 let key = reached.key();
                                 let hit = Hit {
                                     key: key.clone(),
@@ -238,27 +254,28 @@ pub async fn inside(State(app): State<Shared>, Visitor(who): Visitor, Query(aske
         let (all, now) = (app.everything(&who), app.now());
         let (query, rows, keys) = by_name(asked.q.trim(), &all, now);
         let (words, names) = (query.said().join(" "), query.names().then_some(rows.len()));
-        let (mut found, mut drawn) = (0, 0);
+        let mut found = 0;
         let ended = app.look(&who, &query, &all, asked.from, (A_WHILE, stop), |told| match told {
             Told::Started { of, from } => said(json!({ "of": of, "looked": from })),
             Told::Looked(looked) => said(json!({ "looked": looked })),
-            Told::Found(reached, passage) => {
+            Told::Found(reached, passage, looked) => {
                 let key = reached.key();
-                drawn += 1;
                 if keys.contains(&key) {
-                    return said(json!({ "also": key, "tag": piece(Shown::Mentions(passage.mentions), drawn) }));
+                    let tag = piece(Shown::Mentions(passage.mentions), looked);
+                    return said(json!({ "also": key, "tag": tag, "looked": looked }));
                 }
                 found += 1;
                 let hit = Hit { key, find: words.clone(), passage: Some(passage), ..Hit::default() };
-                said(json!({ "row": piece(Shown::Row(Box::new(self::found(&reached, hit, now))), drawn) }))
+                let row = piece(Shown::Row(Box::new(self::found(&reached, hit, now))), looked);
+                said(json!({ "row": row, "looked": looked }))
             }
         });
         let (at, of, how) = match ended {
             Ended::Done { of } => (of, of, "done"),
             Ended::Paused { at, of } => (at, of, "paused"),
         };
-        // Only a look that started over knows everything that was found.
-        let whole = asked.from == 0 && at == of;
+        // A look that goes on from an earlier one is told what that one found.
+        let (whole, found) = (at == of, asked.found + found);
         let none = (whole && found == 0 && names.unwrap_or(0) == 0).then(|| piece(Shown::Nothing(words.clone()), 0));
         let standing = whole.then(|| standing(&words, names, Some((found, at, of))));
         said(json!({ "end": how, "looked": at, "of": of, "said": standing, "none": none }));
