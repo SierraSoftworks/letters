@@ -413,6 +413,17 @@ impl Ui<EditorApp> {
         self.app_mut().listed = listed;
     }
 
+    /// Opens the bar that finds with `words` in it and goes to the first place they are at, as for a
+    /// document opened from a search that found them in it. For once the window has its size.
+    pub fn find(&mut self, words: &str) {
+        let app = self.app_mut();
+        for asked in [Finding::Open { replace: false }, Finding::Type(words.to_owned())] {
+            if let Some(finding::Does::Go(to)) = app.find.update(asked, &app.editor) {
+                app.go(to);
+            }
+        }
+    }
+
     /// Says how far the person's clock is ahead of UTC, in minutes: the history tells its days and times
     /// by it, and by UTC until a shell says. One figure serves every date, so a time from the other side
     /// of a change to summer time reads an hour off.

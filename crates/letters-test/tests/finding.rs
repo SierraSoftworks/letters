@@ -223,3 +223,18 @@ fn there_is_nothing_to_find_while_the_page_does_not_show() {
     window.assert_closed(Role::Dialog, BAR);
     window.key("Mod+F").assert_closed(Role::Dialog, BAR);
 }
+
+#[test]
+fn a_shell_opens_the_bar_at_a_word_wherever_the_caret_was() {
+    // The word a search found, and what is selected once the document opens. None where it stands nowhere.
+    for (word, lands) in [("rooftop", Some("rooftop")), ("ROOF", Some("Roof")), ("chimney", None)] {
+        let mut window = page();
+        let end = window.editor().doc().blocks.last().map(|block| Pos::new(block.id.clone(), usize::MAX));
+        window.ui().select(Selection::caret(end.expect("a last block")));
+        window.ui().find(word);
+        window.paint();
+        window.assert_open(Role::Dialog, BAR);
+        let held = window.editor().selection().is_some_and(|selection| !selection.is_caret());
+        assert_eq!(held.then(|| selected(&window)).as_deref(), lands, "{word}");
+    }
+}
