@@ -161,7 +161,8 @@ fn a_place_finds_what_is_in_it_and_under_it() {
     for (typed, wanted) in cases {
         let mut got = found(typed, &papers);
         let mut wanted: Vec<String> = wanted.into_iter().map(str::to_owned).collect();
-        (got.sort(), wanted.sort());
+        got.sort();
+        wanted.sort();
         assert_eq!(got, wanted, "{typed}");
     }
 }
