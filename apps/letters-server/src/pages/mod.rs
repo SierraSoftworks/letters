@@ -13,6 +13,7 @@ mod activity;
 mod acts;
 mod door;
 pub mod editor;
+mod find;
 mod read;
 mod statics;
 pub mod view;
@@ -43,6 +44,7 @@ use crate::shares::may_share;
 use crate::spaces::{Place, shown};
 use crate::{App, Shared};
 
+pub use self::find::{FIND, INSIDE, SEARCH_PAGE, SUGGEST};
 use self::statics::{MANIFEST, TAB_ICON, TOUCH_ICON, statics};
 use self::view::{Ask, At, Body, Browse, By, Card, Folder, Linked, Order, Page, Root, RootProps, Row, Trashed};
 
@@ -75,6 +77,9 @@ pub fn routes() -> Router<Shared> {
         .route(RECENT_PAGE, get(recent))
         .route(SHARED_PAGE, get(shared))
         .route(TRASH_PAGE, get(trash))
+        .route(SEARCH_PAGE, get(find::search))
+        .route(INSIDE, get(find::inside))
+        .route(SUGGEST, get(find::suggest))
         .route("/d/{id}", get(editor::page))
         .route("/d/{id}/read", get(read::page))
         .route("/l/{token}", get(door::follow).post(door::tried))
@@ -150,7 +155,8 @@ async fn send(status: StatusCode, title: &str, page: Page, beyond: Option<&str>)
     );
     let policy = format!(
         "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; \
-         img-src 'self' data:; manifest-src 'self'; form-action 'self'{}{}; base-uri 'none'; frame-ancestors 'none'",
+         img-src 'self' data:; manifest-src 'self'; connect-src 'self'; form-action 'self'{}{}; base-uri 'none'; \
+         frame-ancestors 'none'",
         if beyond.is_some() { " " } else { "" },
         beyond.unwrap_or_default()
     );
@@ -197,6 +203,8 @@ fn page(app: &App, who: Option<&Signed>, at: At, body: Body) -> Page {
         spaces: spaces.unwrap_or_default(),
         at,
         refused: None,
+        sought: String::new(),
+        within: None,
         body,
     }
 }
@@ -493,10 +501,12 @@ async fn folder(
             let title = listing.path.rsplit('/').next().filter(|name| !name.is_empty());
             let title = title.unwrap_or(&listing.space.name).to_owned();
             let rows = listing.entries.into_iter().map(|entry| row(entry, None, now)).collect();
+            let within = find::within(&listing.space.name, &listing.path);
             let folder = Folder { space: listing.space, path: listing.path, rows, shares, ask, order };
             let body = Body::Folder(Box::new(folder));
             let mut page = page(&app, Some(&who), at, body);
             page.refused = asked.error.as_deref().map(refusal);
+            page.within = Some(within);
             Ok((title, page))
         }
     });
@@ -624,7 +634,7 @@ fn row(entry: Entry, space: Option<String>, now: u64) -> Row {
     let made = entry.created.as_deref().and_then(|made| made.parse::<Timestamp>().ok());
     let created = made.map(|made| when(made.as_second().max(0) as u64, now)).unwrap_or_default();
     let modified = when(entry.modified, now);
-    Row { entry, created, modified, space }
+    Row { entry, created, modified, space, found: None }
 }
 
 /// When something happened, as a file table says it: how long ago while that is short, and then the day,

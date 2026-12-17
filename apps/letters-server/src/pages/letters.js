@@ -130,3 +130,263 @@
     surface.style.left = surface.style.top = "";
   }, true);
 })();
+
+// The search box. Filters are typed (`in:Family`, `author:sam`), and the box offers them and their values
+// under itself: nothing is highlighted until asked for, so Enter still runs the search. On a page of what
+// a search found, the rows that a look inside documents finds are read as they are found and put under
+// the last row, and the box shows how far the look is and stops it.
+(() => {
+  const form = document.querySelector("form.lt-search");
+  const input = form?.querySelector("input[name=q]");
+  if (!form || !input) return;
+  const list = form.querySelector(".lt-suggest");
+  const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const day = (ago) => new Date(Date.now() - ago * 864e5).toISOString().slice(0, 10);
+  const KEYS = [
+    ["in:", "A space or a folder"],
+    ["author:", "Someone who wrote in it"],
+    ["is:", "A kind: folder, document, shared, editing"],
+    ["after:", "Changed on or after a day"],
+    ["before:", "Changed before a day"],
+    ["name:", "A word in the name only"],
+    ["text:", "A word in the text only"],
+  ];
+  const KINDS = [
+    ["document", "Documents only"], ["folder", "Folders only"], ["shared", "Shared with others"],
+    ["editing", "Open by someone now"], ["conflict", "Conflicted copies"],
+  ];
+  const days = () => [
+    [day(7), "A week ago"], [day(30), "A month ago"], [`${new Date().getFullYear()}-01-01`, "The start of this year"],
+  ];
+
+  // The word the caret is in: from the last space that no quotes hold.
+  const word = () => {
+    const before = input.value.slice(0, input.selectionStart ?? input.value.length);
+    let start = 0, quoted = false;
+    [...before].forEach((letter, at) => {
+      if (letter === '"') quoted = !quoted;
+      else if (/\s/.test(letter) && !quoted) start = at + 1;
+    });
+    // Counted in UTF-16 units, as the caret is.
+    start = [...before].slice(0, start).join("").length;
+    return { start, end: before.length, text: before.slice(start) };
+  };
+  let offers = [], chosen = -1, at = { start: 0, end: 0 }, asked;
+  const draw = () => {
+    list.hidden = offers.length === 0;
+    input.setAttribute("aria-expanded", String(offers.length > 0));
+    list.replaceChildren();
+    if (!offers.length) return input.removeAttribute("aria-activedescendant");
+    const rows = document.createElement("div");
+    rows.className = "yi-query-input__list";
+    rows.setAttribute("role", "listbox");
+    rows.setAttribute("aria-label", "Filters");
+    rows.id = "lt-offers";
+    offers.forEach((offer, nth) => {
+      const row = document.createElement("div");
+      row.className = "yi-query-input__option" + (nth === chosen ? " yi-query-input__option--active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(nth === chosen));
+      row.id = `lt-offer-${nth}`;
+      row.dataset.offer = String(nth);
+      const token = document.createElement("span");
+      token.className = "yi-query-input__token";
+      token.textContent = offer.shown;
+      const says = document.createElement("span");
+      says.className = "yi-query-input__description";
+      says.textContent = offer.says;
+      row.append(token, says);
+      rows.append(row);
+    });
+    const keys = document.createElement("p");
+    keys.className = "lt-suggest__keys";
+    for (const [key, does] of [["↓", ""], ["↑", "choose"], ["Tab", "take"], ["Enter", chosen < 0 ? "search" : "take"]]) {
+      const cap = document.createElement("kbd");
+      cap.textContent = key;
+      keys.append(cap);
+      if (does) keys.append(Object.assign(document.createElement("span"), { textContent: does }));
+    }
+    list.append(rows, keys);
+    if (chosen < 0) input.removeAttribute("aria-activedescendant");
+    else input.setAttribute("aria-activedescendant", `lt-offer-${chosen}`);
+  };
+  const close = () => { asked?.abort(); offers = []; chosen = -1; draw(); };
+  const value = (key, text) => ({ shown: `${key}:${text}`, put: `${key}:${/\s/.test(text) ? `"${text}"` : text} ` });
+  const show = (found) => { offers = found.slice(0, 8); chosen = -1; draw(); };
+  const refresh = () => {
+    asked?.abort();
+    const typed = word();
+    at = typed;
+    const colon = typed.text.indexOf(":");
+    if (colon < 0) {
+      const keys = KEYS.filter(([key]) => key.startsWith(typed.text.toLowerCase()))
+        .map(([key, says]) => ({ shown: key, says, put: key, more: true }));
+      const here = form.dataset.within;
+      const narrowed = /(^|\s)in:/i.test(input.value);
+      return show(here && !typed.text && !narrowed ? [{ shown: here, says: "Only this folder", put: `${here} ` }, ...keys] : keys);
+    }
+    const key = typed.text.slice(0, colon).toLowerCase();
+    const part = typed.text.slice(colon + 1).replaceAll('"', "");
+    const starts = ([text]) => fold(text).startsWith(fold(part));
+    if (key === "is") return show(KINDS.filter(starts).map(([text, says]) => ({ ...value(key, text), says })));
+    if (key === "after" || key === "before") return show(days().filter(starts).map(([text, says]) => ({ ...value(key, text), says })));
+    if (key !== "in" && key !== "author" && key !== "by") return show([]);
+    // Places and people are the server's to tell: what this person can open.
+    asked = new AbortController();
+    const from = `${form.dataset.offers}?key=${encodeURIComponent(key)}&q=${encodeURIComponent(part)}`;
+    fetch(from, { signal: asked.signal, headers: { accept: "application/json" } })
+      .then((answer) => (answer.ok ? answer.json() : []))
+      .then((found) => {
+        const told = found.map((offer) => ({ ...value(key, offer.value), says: offer.says }));
+        const here = form.dataset.within;
+        const first = key === "in" && !part && here ? [{ shown: here, says: "Only this folder", put: `${here} ` }] : [];
+        show([...first, ...told.filter((offer) => offer.put.trim() !== here)]);
+      })
+      .catch(() => {});
+    return undefined;
+  };
+  const take = (nth = chosen < 0 ? 0 : chosen) => {
+    const offer = offers[nth];
+    if (!offer) return false;
+    // In place of the word being typed, and of what is left of it after the caret.
+    const rest = input.value.slice(at.end).replace(/^\S*\s?/, "");
+    input.value = input.value.slice(0, at.start) + offer.put + rest;
+    const caret = at.start + offer.put.length;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    if (offer.more) refresh();
+    else close();
+    return true;
+  };
+  const move = (by) => {
+    if (!offers.length) return refresh();
+    chosen = chosen < 0 ? (by > 0 ? 0 : offers.length - 1) : (chosen + by + offers.length) % offers.length;
+    return draw();
+  };
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", "lt-offers");
+  input.setAttribute("aria-expanded", "false");
+  for (const kind of ["input", "focus", "click"]) input.addEventListener(kind, refresh);
+  input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) close(); }, 150));
+  input.addEventListener("keydown", (event) => {
+    const open = offers.length > 0;
+    let done = true;
+    if (event.key === "ArrowDown") move(1);
+    else if (event.key === "ArrowUp" && open) move(-1);
+    else if (event.key === "Tab" && open && !event.shiftKey) take();
+    else if (event.key === "Enter" && chosen >= 0) take();
+    else if (event.key === "Escape" && open) close();
+    else done = false;
+    if (done) { event.preventDefault(); event.stopPropagation(); }
+  }, true);
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const row = event.target instanceof Element && event.target.closest("[data-offer]");
+    if (row) take(Number(row.dataset.offer));
+  });
+  form.addEventListener("submit", close);
+  form.querySelector(".yi-search-input__clear button")?.addEventListener("click", () => {
+    input.value = "";
+    input.focus();
+    refresh();
+  });
+  document.addEventListener("keydown", (event) => {
+    const typing = event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]");
+    if (event.key !== "/" || typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    input.focus();
+    input.select();
+  });
+
+  // The look inside documents, on a page of what a search found.
+  const page = document.querySelector(".lt-found[data-inside]");
+  if (!page) return;
+  const status = page.querySelector(".lt-found__status");
+  const rows = page.querySelector("tbody");
+  const count = form.querySelector(".lt-search__count");
+  const many = (n) => n.toLocaleString();
+  let looked = 0, of = 0, reading, ended = false;
+  const bar = (how) => {
+    form.classList.toggle("lt-search--busy", how === "busy");
+    form.classList.toggle("lt-search--held", how === "held");
+    form.querySelector(".yi-search-input")?.toggleAttribute("aria-busy", how === "busy");
+  };
+  const far = () => {
+    count.textContent = `${many(looked)} of ${many(of)}`;
+    form.style.setProperty("--lt-looked", of ? String(looked / of) : "0");
+  };
+  const held = (said) => {
+    bar("held");
+    status.textContent = said ?? `Stopped after ${many(looked)} of ${many(of)} documents. What was found stays.`;
+  };
+  const tell = (line) => {
+    if ("of" in line) of = line.of;
+    if ("looked" in line) looked = line.looked;
+    if (line.row) {
+      const holder = document.createElement("tbody");
+      holder.innerHTML = line.row;
+      const row = holder.firstElementChild;
+      if (row) {
+        row.classList.add("lt-arrived");
+        rows.append(row);
+        page.querySelector(".lt-found__list").hidden = false;
+      }
+    }
+    if (line.also) {
+      const name = [...rows.querySelectorAll("tr[data-found]")].find((row) => row.dataset.found === line.also);
+      const file = name?.querySelector(".lt-file");
+      if (file && !file.querySelector(".lt-file__also")) {
+        const also = document.createElement("span");
+        also.className = "lt-file__also";
+        also.innerHTML = line.tag;
+        file.append(also);
+      }
+    }
+    far();
+    if (!line.end) return;
+    ended = true;
+    if (line.end === "done") {
+      bar("idle");
+      if (line.said) status.textContent = line.said;
+      else status.textContent = `Looked inside ${many(of)} documents.`;
+      if (line.none) page.querySelector(".lt-found__none").innerHTML = line.none;
+    } else {
+      // The server looks for a while at a time.
+      held(`Paused after ${many(looked)} of ${many(of)} documents. Resume goes on from there.`);
+    }
+  };
+  const read = async (from) => {
+    reading = new AbortController();
+    ended = false;
+    bar("busy");
+    far();
+    try {
+      const answer = await fetch(`${page.dataset.inside}&from=${from}`, { signal: reading.signal });
+      if (!answer.ok || !answer.body) throw new Error(String(answer.status));
+      const lines = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+      let kept = "";
+      for (;;) {
+        const { value: text, done } = await lines.read();
+        if (done) break;
+        kept += text;
+        const whole = kept.split("\n");
+        kept = whole.pop();
+        for (const line of whole) if (line) tell(JSON.parse(line));
+      }
+      if (!ended) held();
+    } catch (error) {
+      if (error.name === "AbortError") held();
+      else { bar("idle"); status.textContent = "The look inside documents did not finish. Search again to retry."; }
+    }
+  };
+  const stop = () => { if (form.classList.contains("lt-search--busy")) reading?.abort(); };
+  form.querySelector(".lt-search__stop").addEventListener("click", stop);
+  form.querySelector(".lt-search__resume").addEventListener("click", () => read(looked));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], :popover-open")) stop();
+  });
+  addEventListener("pagehide", () => reading?.abort());
+  read(0);
+})();

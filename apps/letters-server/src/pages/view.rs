@@ -15,7 +15,9 @@ use super::{
 use super::{
     ACT_REVOKE, ACT_SHARE, ACT_UNSHARE, RECENT_PAGE, SHARED_PAGE, TRASH_PAGE, asking, asking_all, asking_folder,
 };
+use super::{FIND, SEARCH_PAGE, SUGGEST};
 use crate::export::Offer;
+use crate::search::{Marked, Passage};
 
 /// Everything one page shows. It is made where the request is answered and drawn on another thread, so it
 /// holds plain text.
@@ -32,6 +34,10 @@ pub struct Page {
     pub at: At,
     /// What the last thing asked for on this page could not do.
     pub refused: Option<String>,
+    /// What the search box holds: what was looked for, on a page of what was found.
+    pub sought: String,
+    /// The filter that keeps a search to the folder this page shows, which the box offers first.
+    pub within: Option<String>,
     pub body: Body,
 }
 
@@ -50,6 +56,7 @@ pub enum Body {
     Recent(Vec<Row>),
     Shared(Vec<Row>, Order),
     Trash(Vec<Trashed>),
+    Found(Box<Results>),
     /// The person is signed in, and none of the server's spaces is open to them.
     NoSpaces,
     /// One thing said in the middle of the page. With nobody signed in, the page has no frame.
@@ -65,6 +72,43 @@ pub struct Row {
     pub modified: String,
     /// Where it is from, in a table that mixes places: the name of its space, or whose it is.
     pub space: Option<String>,
+    /// What a search found it by, in a table of what one found.
+    pub found: Option<Hit>,
+}
+
+/// What a search found a row by.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Hit {
+    /// What tells the row from every other, for a script that marks it later.
+    pub key: String,
+    /// The row's name, with the letters that answered marked. Empty where none did.
+    pub name: Marked,
+    /// What the document says of the words, when it was read for them.
+    pub passage: Option<Passage>,
+    /// The words to open the document's Find with.
+    pub find: String,
+}
+
+/// What a search found, and how far it has looked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Results {
+    /// The words looked for, without the filters.
+    pub words: String,
+    pub rows: Vec<Row>,
+    /// How many of the rows were found by their names.
+    pub names: usize,
+    /// How the search stands, in a sentence.
+    pub status: String,
+    /// What was typed as a filter and could not be read as one.
+    pub unread: Vec<String>,
+    /// Where the rows that a look inside documents finds are read from, as it finds them. `None` when
+    /// nothing is left to read.
+    pub stream: Option<String>,
+    /// The page that looks inside documents before it is sent, for a browser that runs no script, or the
+    /// page that goes on from where this one stopped.
+    pub more: Option<(String, &'static str)>,
+    /// Whether everything has been looked at and nothing was found.
+    pub nothing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,7 +307,7 @@ fn framed(page: &Page, who: &Person, body: &Body) -> Html {
             <MenuItem icon={icons::LOG_OUT} form="sign-out">{ "Sign out" }</MenuItem>
         </UserMenu>
     };
-    let bar = html! { <AppBar brand={brand(page)} actions={account} /> };
+    let bar = html! { <AppBar brand={brand(page)} actions={account} wrap=true>{ search(page) }</AppBar> };
     let space = |space: &api::Space| {
         let icon = if space.kind == SpaceKind::Personal { icons::HOUSE } else { icons::USERS };
         let current = page.at == At::Space(space.id.clone());
@@ -292,6 +336,7 @@ fn framed(page: &Page, who: &Person, body: &Body) -> Html {
         Body::Recent(rows) => recent(rows),
         Body::Shared(rows, order) => shared(rows, *order),
         Body::Trash(trashed) => trash(trashed),
+        Body::Found(results) => found(results),
         Body::NoSpaces => html! {
             <EmptyState title="No space is open to you" icon={icons::FOLDER_OPEN}>
                 { "You are signed in, but none of this server's spaces lets you in. Ask whoever runs it." }
@@ -397,10 +442,17 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
         api::Tag::Unimported { beside } => Some(beside.is_some()),
         _ => None,
     });
+    let hit = row.found.as_ref();
+    // A document found by what it says opens at what it says.
+    let find = hit.filter(|hit| hit.passage.is_some() && !hit.find.is_empty());
+    let opened = |id: &str| match find {
+        Some(hit) => format!("{}?{FIND}={}", paths::editor_page(id), paths::segment(&hit.find)),
+        None => paths::editor_page(id),
+    };
     let (icon, href) = match (&entry.kind, &entry.id) {
         _ if loose.is_some() => (icons::FILE, None),
         (EntryKind::Folder, _) => (icons::FOLDER, Some(paths::folder_page(space, &entry.path))),
-        (EntryKind::Document, Some(id)) if !copy => (icons::FILE_TEXT, Some(paths::editor_page(id))),
+        (EntryKind::Document, Some(id)) if !copy => (icons::FILE_TEXT, Some(opened(id))),
         (EntryKind::Document, _) => (icons::FILE_TEXT, None),
     };
     let merge = entry.id.as_ref().zip(here).filter(|_| copy && entry.role.edits());
@@ -435,10 +487,31 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
             </Tooltip>
         }
     });
-    let name = match href {
-        Some(href) => html! { <a class="lt-file__name" {href}>{ entry.name.clone() }</a> },
-        None => html! { <span class="lt-file__name">{ entry.name.clone() }</span> },
+    let shown = match hit.filter(|hit| !hit.name.is_empty()) {
+        Some(hit) => marks(&hit.name),
+        None => html! { { entry.name.clone() } },
     };
+    let name = match href {
+        Some(href) => html! { <a class="lt-file__name" {href}>{ shown }</a> },
+        None => html! { <span class="lt-file__name">{ shown }</span> },
+    };
+    // Under the name: where the row is, on a page too narrow for the column that says it, and what the
+    // document says.
+    let said = hit.map(|hit| {
+        html! {
+            <>
+                <span class="lt-snippet lt-place">{ row.space.clone().unwrap_or_default() }</span>
+                if let Some(passage) = &hit.passage {
+                    <span class="lt-snippet">
+                        if let Some(under) = &passage.under {
+                            <span class="lt-snippet__under">{ format!("{under} · ") }</span>
+                        }
+                        { marks(&passage.text) }
+                    </span>
+                }
+            </>
+        }
+    });
     let contributors = if entry.contributors.is_empty() {
         Html::default()
     } else {
@@ -511,9 +584,10 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
         None => format!("folder={}", paths::segment(&entry.path)),
     });
     html! {
-        <tr class="yi-table__row" data-pick={pick}>
+        <tr class="yi-table__row" data-pick={pick} data-found={hit.map(|hit| hit.key.clone())}>
             <th scope="row">
                 <span class="lt-file"><Icon {icon} />{ name }{ for formats }{ for tags.map(tag) }{ for merge }{ for import }</span>
+                { for said }
             </th>
             if places {
                 <td class="lt-dim">{ row.space.clone().unwrap_or_default() }</td>
@@ -813,6 +887,140 @@ fn kept(entry: &api::Entry, strays: &[String], here: &str) -> Html {
                 </ul>
             </Stack>
         </Dialog>
+    }
+}
+
+/// A piece of a page of what a search found, drawn by itself once the page is with its browser.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    /// A row to put under the last.
+    Row(Box<Row>),
+    /// What a row already there says once its document says the words as well.
+    Mentions(usize),
+    /// What stands in place of rows when the words were found nowhere.
+    Nothing(String),
+}
+
+#[derive(Properties, PartialEq)]
+pub struct PieceProps {
+    pub shown: Rc<Shown>,
+}
+
+#[function_component]
+pub fn Piece(props: &PieceProps) -> Html {
+    let piece = match &*props.shown {
+        Shown::Row(row) => file(row, None, true, false, &[]),
+        Shown::Mentions(count) => mentions(*count),
+        Shown::Nothing(words) => nothing(words),
+    };
+    // Drawn as the page is, for a browser that runs no wasm. The script is named so that it is not
+    // written out in full: whoever puts the piece in a page drops the element that loads it.
+    html! { <ServerOnly script="yewi.js">{ piece }</ServerOnly> }
+}
+
+/// Text with what was looked for marked in it.
+fn marks(text: &Marked) -> Html {
+    let part = |(text, found): &(String, bool)| match found {
+        true => html! { <mark class="lt-hit">{ text.clone() }</mark> },
+        false => html! { { text.clone() } },
+    };
+    html! { <>{ for text.iter().map(part) }</> }
+}
+
+/// What a row found by its name says once its document was read and says the words too.
+fn mentions(count: usize) -> Html {
+    let said = if count == 1 { "1 mention inside".to_owned() } else { format!("{count} mentions inside") };
+    html! { <Tag icon={icons::TEXT_SEARCH}>{ said }</Tag> }
+}
+
+/// The message in place of rows, when neither names nor documents answered.
+fn nothing(words: &str) -> Html {
+    let title = if words.is_empty() {
+        "Nothing fits these filters".to_owned()
+    } else {
+        format!("Nothing matches “{words}”")
+    };
+    html! {
+        <EmptyState {title} icon={icons::SEARCH}>
+            { "Names answer to a few letters in order, so " }<b>{ "kit pl" }</b>
+            { " finds Kitchen renovation plan. Filters narrow a search: " }<b>{ "in:Family" }</b>{ ", " }
+            <b>{ "author:aoife" }</b>{ ", " }<b>{ "is:folder" }</b>{ ", " }<b>{ "after:2026-11-01" }</b>{ "." }
+        </EmptyState>
+    }
+}
+
+/// The search box in the bar. While a look inside documents runs, a script shows how far it is and the
+/// button that stops it here, and offers filters under the box as they are typed.
+fn search(page: &Page) -> Html {
+    let run = html! {
+        <>
+            <span class="lt-search__run">
+                <Spinner />
+                <span class="lt-search__count"></span>
+                <button type="button" class="yi-button yi-button--subtle yi-button--sm lt-search__stop"
+                    title="Stop looking inside documents">
+                    <Icon icon={icons::CIRCLE_STOP} /><span class="lt-search__word">{ "Stop" }</span>
+                </button>
+                <button type="button" class="yi-button yi-button--subtle yi-button--sm lt-search__resume"
+                    title="Go on looking inside documents">
+                    <Icon icon={icons::PLAY} /><span class="lt-search__word">{ "Resume" }</span>
+                </button>
+            </span>
+            <Kbd>{ "/" }</Kbd>
+        </>
+    };
+    let value = (!page.sought.is_empty()).then(|| AttrValue::from(page.sought.clone()));
+    html! {
+        <form class="lt-search" role="search" method="get" action={SEARCH_PAGE} data-within={page.within.clone()}
+            data-offers={SUGGEST}>
+            <SearchInput name={FIND} {value} label="Search documents" placeholder="Search, or narrow with in: author: is:"
+                suffix={run} />
+            <span class="lt-search__progress" aria-hidden="true"></span>
+            <div class="lt-suggest" hidden=true></div>
+        </form>
+    }
+}
+
+/// A page of what a search found: one list, the rows found by name first and those found by what a
+/// document says after them.
+fn found(results: &Results) -> Html {
+    let title = match results.words.is_empty() {
+        true => "Results".to_owned(),
+        false => format!("Results for “{}”", results.words),
+    };
+    let unread = |typed: &String| {
+        html! {
+            <p class="lt-found__unread">
+                { format!("“{typed}” was looked for as a word: it names a filter, with a value the filter cannot have.") }
+            </p>
+        }
+    };
+    html! {
+        <div class="lt-found" data-inside={results.stream.clone()} data-names={results.names.to_string()}>
+            <Stack gap={Space::Md}>
+                <PageHeader {title} />
+                <p class="lt-found__status" role="status">{ results.status.clone() }</p>
+                { for results.unread.iter().map(unread) }
+                if let Some((href, says)) = &results.more {
+                    if results.stream.is_some() {
+                        <noscript><a class="lt-found__more" href={href.clone()}>{ *says }</a></noscript>
+                    } else {
+                        <a class="lt-found__more" href={href.clone()}>{ *says }</a>
+                    }
+                }
+                <div class="lt-found__list" hidden={results.rows.is_empty()}>
+                    <SimpleTable label="What was found" variant={TableVariant::Ruled}>
+                        { headings(Some("In"), None) }
+                        <tbody>{ for results.rows.iter().map(|row| file(row, None, true, false, &[])) }</tbody>
+                    </SimpleTable>
+                </div>
+                <div class="lt-found__none">
+                    if results.nothing {
+                        { nothing(&results.words) }
+                    }
+                </div>
+            </Stack>
+        </div>
     }
 }
 

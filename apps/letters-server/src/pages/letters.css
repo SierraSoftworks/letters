@@ -159,3 +159,114 @@ tr.yi-table__row.yi-table__row--selected, tr.yi-table__row.yi-table__row--select
 
 /* A heading that orders its table is a link, drawn as yewi draws the button of one. */
 .lt-sort { text-decoration: none; }
+
+/* The search box in the bar. It runs the look inside documents: a count, Stop or Resume, and a line
+   along its foot that says how far the look is. */
+.lt-search { position: relative; inline-size: min(100%, 36rem); margin: 0 auto; }
+.lt-search__run { display: none; align-items: center; gap: var(--yi-space-xs); }
+.lt-search--busy .lt-search__run, .lt-search--held .lt-search__run { display: inline-flex; }
+.lt-search__run .yi-spinner { flex: none; inline-size: 1rem; block-size: 1rem; }
+.lt-search--held .yi-spinner, .lt-search--held .lt-search__stop, .lt-search--busy .lt-search__resume { display: none; }
+.lt-search--busy .yi-kbd, .lt-search--held .yi-kbd,
+.lt-search--busy .yi-search-input__clear, .lt-search--held .yi-search-input__clear { display: none; }
+.lt-search__count {
+  color: var(--yi-fg-muted);
+  font-size: var(--yi-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lt-search__progress {
+  position: absolute;
+  inset: auto 1px 1px 1px;
+  block-size: 2px;
+  overflow: hidden;
+  border-radius: 0 0 var(--yi-radius-control) var(--yi-radius-control);
+  pointer-events: none;
+}
+.lt-search__progress::before {
+  content: "";
+  display: block;
+  block-size: 100%;
+  inline-size: calc(var(--lt-looked, 0) * 100%);
+  background: var(--yi-accent);
+  transition: inline-size var(--yi-duration-fast) linear;
+}
+.lt-search--held .lt-search__progress::before { background: var(--yi-fg-subtle); }
+.lt-search:not(.lt-search--busy, .lt-search--held) .lt-search__progress { display: none; }
+
+/* What the box offers while a filter is typed: the rows of yewi's QueryInput, hung under the box. */
+.lt-suggest {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto 0;
+  z-index: var(--yi-z-overlay);
+  border: 1px solid var(--yi-line);
+  border-radius: var(--yi-radius-control);
+  background: var(--yi-surface-raised);
+  box-shadow: var(--yi-shadow-overlay);
+  text-align: start;
+}
+.lt-suggest__keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yi-space-xs);
+  margin: 0;
+  padding: var(--yi-space-xs) var(--yi-space-md);
+  border-block-start: 1px solid var(--yi-line);
+  color: var(--yi-fg-subtle);
+  font-size: var(--yi-text-xs);
+}
+.lt-suggest__keys kbd {
+  padding: 0 0.3em;
+  border: 1px solid var(--yi-line);
+  border-radius: 3px;
+  font: 600 0.95em var(--yi-font-body);
+}
+.lt-suggest__keys span { margin-inline-end: var(--yi-space-sm); }
+
+/* What a search found: a line that says how it stands, and one list. Its columns are set, so that a row
+   that arrives late changes no width. */
+.lt-found__status { min-block-size: 1.5rem; margin: 0; color: var(--yi-fg-muted); font-size: var(--yi-text-sm); }
+.lt-found__unread { margin: 0; color: var(--yi-warn); font-size: var(--yi-text-sm); }
+.lt-found__more { font-size: var(--yi-text-sm); }
+.lt-found .yi-table__grid { table-layout: fixed; }
+.lt-found thead th:nth-child(2) { inline-size: 20%; }
+.lt-found thead th:nth-child(3), .lt-found thead th:nth-child(4), .lt-found thead th:nth-child(5) { inline-size: 7.5rem; }
+.lt-found thead th.lt-file__more { inline-size: 3rem; }
+.lt-found td:nth-child(2) { white-space: normal; }
+.lt-found .lt-file { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.lt-found .lt-file > .yi-icon { margin-block-start: 0.15em; }
+.lt-found .lt-file__name { flex: 0 1 auto; max-inline-size: calc(100% - 2rem); white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 64rem) {
+  .lt-found .lt-wide { display: none; }
+}
+/* The letters that answered, in a name and in the passage under one. */
+.lt-hit { border-radius: 2px; background: var(--yi-accent-soft); color: inherit; font-weight: 600; }
+.lt-snippet {
+  display: block;
+  max-inline-size: 68ch;
+  margin-block-start: var(--yi-space-2xs);
+  padding-inline-start: calc(var(--yi-icon-size, 1rem) + var(--yi-space-sm));
+  color: var(--yi-fg-muted);
+  font-size: var(--yi-text-sm);
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lt-snippet__under { color: var(--yi-fg-subtle); }
+/* Where a row is, under its name once the page is too narrow for the column that says it. */
+.lt-place { display: none; }
+/* A row that has just arrived takes its place at once and only fades in: nothing slides. */
+@media (prefers-reduced-motion: no-preference) {
+  .lt-arrived { animation: lt-arrive 240ms var(--yi-ease); }
+  @keyframes lt-arrive { from { opacity: 0; background: var(--yi-accent-soft); } }
+}
+@media (max-width: 40rem) {
+  .lt-search__count, .lt-search__word { display: none; }
+  /* The list takes the width of the page, under the bar, and says nothing of keys. */
+  .lt-suggest { position: fixed; inset: auto var(--yi-space-sm) auto; }
+  .lt-suggest__keys { display: none; }
+  .lt-found thead th:nth-child(2), .lt-found td:nth-child(2) { display: none; }
+  .lt-found thead th:nth-child(5) { inline-size: 5.5rem; }
+  .lt-place { display: block; }
+}
