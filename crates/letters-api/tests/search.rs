@@ -139,3 +139,72 @@ fn nothing_typed_finds_everything_as_it_came() {
     }
     assert!(!Query::parse("author:sam").is_empty());
 }
+
+#[test]
+fn a_place_finds_what_is_in_it_and_under_it() {
+    let papers = papers();
+    let cases = [
+        // A folder by its name alone, wherever it is, with what its folders hold.
+        (
+            "in:House",
+            vec!["House/Roof", "House/Roof/Roof quote.let", "House/Roof/Scaffold plan.let", "House/Garden notes.let"],
+        ),
+        ("in:roof", vec!["House/Roof/Roof quote.let", "House/Roof/Scaffold plan.let"]),
+        ("in:House/Roof quote", vec!["House/Roof/Roof quote.let"]),
+        // A space, by its id.
+        ("in:Home bread", vec!["Recipes/Proof of bread.let"]),
+        ("in:home/recipes", vec!["Recipes/Proof of bread.let"]),
+        // Names on the way are whole names, and in their order.
+        ("in:Hou", vec![]),
+        ("in:Roof/House", vec![]),
+    ];
+    for (typed, wanted) in cases {
+        let mut got = found(typed, &papers);
+        let mut wanted: Vec<String> = wanted.into_iter().map(str::to_owned).collect();
+        (got.sort(), wanted.sort());
+        assert_eq!(got, wanted, "{typed}");
+    }
+}
+
+#[test]
+fn accents_are_not_told_apart() {
+    let entries = [document("Café/Crème brûlée.let"), document("Cafe/Creme brulee.let")];
+    for typed in ["creme brulee", "CRÈME", "in:cafe", "in:Café brûlée"] {
+        assert_eq!(found(typed, &entries).len(), 2, "{typed}");
+    }
+}
+
+#[test]
+fn a_word_can_be_kept_to_names_or_to_what_documents_say() {
+    let papers = papers();
+    // A `text:` word is not looked for in paths, and a `name:` word is not looked for in documents.
+    let cases = [
+        ("roof", true, vec!["roof"]),
+        ("name:roof", true, vec![]),
+        ("text:slate", false, vec!["slate"]),
+        ("name:roof text:Slate cost", false, vec!["slate", "cost"]),
+    ];
+    for (typed, names, said) in cases {
+        let query = Query::parse(typed);
+        assert_eq!(query.names(), names, "{typed}");
+        assert_eq!(query.said(), said, "{typed}");
+    }
+    assert_eq!(found("name:scaffold", &papers), ["House/Roof/Scaffold plan.let"]);
+    // What is read for its text is what the filters and the `name:` words leave.
+    let read = Query::parse("name:roof text:slate author:ada");
+    let admitted: Vec<&str> =
+        papers.iter().filter(|entry| read.admits(entry)).map(|entry| entry.path.as_str()).collect();
+    assert_eq!(admitted, ["House/Roof/Roof quote.let", "House/Roof/Scaffold plan.let"]);
+}
+
+#[test]
+fn a_filter_with_a_value_it_cannot_have_is_told_and_is_a_word() {
+    let cases = [("after:soon", vec!["after:soon"]), ("is:odd before:2026-13-01", vec!["is:odd", "before:2026-13-01"])];
+    for (typed, unread) in cases {
+        assert_eq!(Query::parse(typed).unread(), unread, "{typed}");
+    }
+    for typed in ["after:2026-11-01", "note:this", "in:House", "plain words", "after:"] {
+        assert!(Query::parse(typed).unread().is_empty(), "{typed}");
+    }
+    assert_eq!(found("after:soon", &[document("Notes/after: soon.let")]).len(), 1);
+}
