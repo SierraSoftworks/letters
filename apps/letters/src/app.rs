@@ -11,8 +11,8 @@ use std::error::Error;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -135,6 +135,8 @@ pub enum Event {
     Gpu(Option<Box<Gpu>>),
     /// The desktop has said whether it wants less motion.
     Motion(bool),
+    /// The desktop has said whether it asks its apps to be dark, or that it no longer minds.
+    Scheme(Option<bool>),
     /// The desktop has said which buttons its windows carry.
     Buttons(Buttons),
     /// What the person's account calls them has been found.
@@ -219,6 +221,12 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
     let document = file.clone().filter(|path| !import::offered(path));
     let reading = document.map(|path| thread::spawn(move || files::open(&path, new_style)));
     let report_launch = options.mode == Mode::LaunchReport;
+    // So is the desktop asked whether it is dark, which the first frame should already be.
+    let scheme = (Host::HERE == Host::Linux && options.mode == Mode::Edit).then(|| {
+        let (answer, scheme) = mpsc::channel();
+        thread::spawn(move || _ = answer.send(chrome::dark()));
+        scheme
+    });
     let event_loop = event_loop(report_launch)?;
     let home = std::env::home_dir().unwrap_or_default();
     launch.mark("event loop built");
@@ -259,6 +267,8 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         fetching: Workers::new(4),
         dictionaries: dictionaries::system_folders(&home).into(),
         reduced_motion: false,
+        desktop_dark: false,
+        scheme,
         offset: None,
         buttons: Buttons::guess(),
         settings,
@@ -342,6 +352,9 @@ pub(crate) fn window_attributes(event_loop: &ActiveEventLoop) -> WindowAttribute
     };
     attributes.with_decorations(!matches!(Host::HERE, Host::Linux | Host::Windows))
 }
+
+/// How long the first window waits to hear whether the desktop is dark.
+const SCHEME_PATIENCE: Duration = Duration::from_millis(25);
 
 /// What the app is called where a person reads its name.
 pub const NAME: &str = "Letters";
@@ -505,6 +518,10 @@ struct App {
     dictionaries: Arc<[PathBuf]>,
     /// Whether the desktop asked for less motion. Asked once, after the first frame.
     reduced_motion: bool,
+    /// Whether the desktop asks its apps to be dark, as far as it has said.
+    desktop_dark: bool,
+    /// Where the desktop's first answer to that arrives, until the first window has looked for it.
+    scheme: Option<mpsc::Receiver<Option<bool>>>,
     /// How far the person's clock is ahead of UTC, in minutes, once that has been looked up.
     offset: Option<i32>,
     /// The buttons the desktop's windows carry: a guess until it has been asked, after the first frame.
@@ -730,6 +747,8 @@ struct DocWindow {
     chrome: Chrome,
     /// Whether the person set the window light or dark, or left it to the system.
     appearance: Appearance,
+    /// Whether the desktop asks for dark, where the window itself is not told.
+    desktop_dark: bool,
     /// The height of the unified title bar the system gave the window, which the bar fills until the
     /// lights are seen.
     bar: Option<f32>,
@@ -1003,7 +1022,8 @@ impl DocWindow {
 
     fn dark(&self) -> bool {
         match self.appearance {
-            Appearance::System => self.window.theme() == Some(Theme::Dark),
+            // The system says through the window where winit hears it, and through the desktop elsewhere.
+            Appearance::System => self.window.theme().map_or(self.desktop_dark, |theme| theme == Theme::Dark),
             Appearance::Light => false,
             Appearance::Dark => true,
         }
@@ -1557,11 +1577,24 @@ impl DocWindow {
         if let Some(lights) = letters_frame::lights(&self.window) {
             self.lights = Some(lights);
         }
-        let chrome = Host::HERE.chrome(buttons, maximized, full_screen, self.bar, self.lights);
+        let mut chrome = Host::HERE.chrome(buttons, maximized, full_screen, self.bar, self.lights);
+        if self.framed_by_desktop() {
+            chrome = crate::chrome::framed_by_desktop(chrome);
+        }
         if self.chrome != chrome {
             self.chrome = chrome.clone();
             self.view.set_chrome(chrome);
         }
+    }
+
+    /// Whether the desktop draws this window's frame though it was asked not to. Hyprland and Sway say so
+    /// of every window they tile, and give it a border, corners and a shadow of their own.
+    fn framed_by_desktop(&self) -> bool {
+        // A Wayland window asked for no decorations has them only where the compositor insists on its
+        // own. On X11 the answer is what was asked for.
+        let wayland =
+            self.window.display_handle().is_ok_and(|display| matches!(display.as_raw(), RawDisplayHandle::Wayland(_)));
+        wayland && Host::HERE == Host::Linux && self.window.is_decorated()
     }
 
     /// Fits the view to the window, which may have changed size, display or theme.
@@ -2516,6 +2549,7 @@ impl App {
             access_whole: true,
             chrome: Chrome::default(),
             appearance: Appearance::System,
+            desktop_dark: false,
             bar,
             lights: None,
             full_screen: false,
@@ -2584,6 +2618,12 @@ impl App {
         };
         window.view.set_application(true);
         window.view.set_reduced_motion(self.reduced_motion);
+        // A window that showed light and then turned dark would flash. The answer is nearly always here
+        // by now, and a desktop slow to give it is not waited for: it is heard again later.
+        if let Some(Ok(dark)) = self.scheme.take().map(|scheme| scheme.recv_timeout(SCHEME_PATIENCE)) {
+            self.desktop_dark = dark == Some(true);
+        }
+        window.desktop_dark = self.desktop_dark;
         if let Some(minutes) = self.offset {
             window.view.set_utc_offset(minutes);
         }
@@ -4386,6 +4426,14 @@ impl ApplicationHandler<Event> for App {
                             let _ = proxy.send_event(Event::Motion(reduced));
                         }
                         let _ = proxy.send_event(Event::Offset(platform::utc_offset()));
+                        if Host::HERE == Host::Linux {
+                            let _ = proxy.send_event(Event::Scheme(chrome::dark()));
+                            // The desktop may go dark at dusk, long after it was asked.
+                            let changed = proxy.clone();
+                            thread::spawn(move || {
+                                chrome::watch_dark(|dark| drop(changed.send_event(Event::Scheme(dark))))
+                            });
+                        }
                         if let Some(buttons) = Buttons::ask().filter(|_| Host::HERE == Host::Linux) {
                             let _ = proxy.send_event(Event::Buttons(buttons));
                         }
@@ -4711,6 +4759,16 @@ impl ApplicationHandler<Event> for App {
                     window.view.add_dictionary(&name, *dictionary);
                     window.access_stale = true;
                     window.sync(now);
+                }
+            }
+            Event::Scheme(dark) => {
+                self.desktop_dark = dark == Some(true);
+                for window in self.windows.values_mut() {
+                    if window.desktop_dark != self.desktop_dark {
+                        window.desktop_dark = self.desktop_dark;
+                        window.fit();
+                        window.window.request_redraw();
+                    }
                 }
             }
             Event::Motion(reduced) => {

@@ -3,6 +3,7 @@
   <mime-type type="application/vnd.letters.document+zip">
     <comment>Letters document</comment>
     <sub-class-of type="application/zip"/>
+    <icon name="com.sierrasoftworks.Letters.document"/>
     <glob pattern="*.let"/>
   </mime-type>
 </mime-info>

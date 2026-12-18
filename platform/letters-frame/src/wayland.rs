@@ -205,6 +205,22 @@ impl<W: HasDisplayHandle + HasWindowHandle> Surface<W> {
         let _ = self.connection.flush();
     }
 
+    /// Tells the compositor whether the window covers all of its place, from its next frame on, so that
+    /// nothing behind it is drawn or blended for pixels that never show. winit says it does not after
+    /// every change of size, since the window's frames have alpha.
+    pub fn set_opaque(&mut self, opaque: bool) {
+        if opaque {
+            let whole = self.compositor.create_region(&self.events.handle(), ());
+            // A region is cut to the surface, whatever its size becomes.
+            whole.add(0, 0, i32::MAX, i32::MAX);
+            self.surface.set_opaque_region(Some(&whole));
+            whole.destroy();
+        } else {
+            self.surface.set_opaque_region(None);
+        }
+        let _ = self.connection.flush();
+    }
+
     /// Lays `strips` under the window in place of any before them, from the window's next frame on: they
     /// change size together with it. Says whether they will show. No strips, no shadow.
     pub fn set_shadow(&mut self, strips: &[Strip<'_>]) -> bool {

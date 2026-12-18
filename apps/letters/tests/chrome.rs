@@ -74,6 +74,7 @@ mod portal {
             let value = match (namespace, key) {
                 ("org.gnome.desktop.wm.preferences", "button-layout") => Value::from("close,minimize:appmenu"),
                 ("org.gnome.desktop.interface", "enable-animations") => Value::from(false),
+                ("org.freedesktop.appearance", "color-scheme") => Value::from(1u32),
                 _ => return Err(fdo::Error::Failed(format!("no setting {namespace} {key}"))),
             };
             value.try_into().map_err(|error: zbus::zvariant::Error| fdo::Error::Failed(error.to_string()))
@@ -84,7 +85,7 @@ mod portal {
 #[test]
 #[cfg(all(unix, not(target_os = "macos")))]
 #[ignore = "needs a session bus of its own: dbus-run-session -- cargo test -p letters --test chrome -- --ignored"]
-fn the_portal_is_asked_for_the_layout_and_for_less_motion() {
+fn the_portal_is_asked_for_the_layout_for_less_motion_and_for_dark() {
     let served = zbus::blocking::connection::Builder::session()
         .and_then(|bus| bus.name("org.freedesktop.portal.Desktop"))
         .and_then(|bus| bus.serve_at("/org/freedesktop/portal/desktop", portal::Settings))
@@ -94,6 +95,7 @@ fn the_portal_is_asked_for_the_layout_and_for_less_motion() {
     let buttons = Buttons::ask().expect("the portal knows the layout");
     assert_eq!((buttons.order.as_slice(), buttons.at_start), (&[Button::Close, Button::Minimise][..], true));
     assert_eq!(chrome::reduced_motion(), Some(true), "no animations is less motion");
+    assert_eq!(chrome::dark(), Some(true), "a desktop that prefers dark says so");
 }
 
 #[test]
@@ -119,6 +121,19 @@ fn a_window_is_framed_as_its_desktop_expects() {
         assert_eq!(chrome.buttons, shown[..count], "{case}");
         assert_eq!(chrome.buttons_at_start, count > 0, "{case}");
         assert_eq!(chrome.maximized, maximized && host != Host::Other, "{case}");
+    }
+}
+
+#[test]
+fn a_window_the_desktop_frames_gets_no_frame_of_its_own() {
+    let buttons = Buttons::parse(":close");
+    let floating = chrome::framed_by_desktop(Host::Linux.chrome(&buttons, false, false, None, None));
+    assert_eq!(floating.frame, Frame::Filled, "no border, corners or shadow under the desktop's own");
+    assert_eq!(floating.buttons, [WindowButton::Close], "the bar is still the title bar");
+    assert!(!floating.maximized, "and the window still floats");
+    for (maximized, full_screen) in [(true, false), (false, true)] {
+        let filled = Host::Linux.chrome(&buttons, maximized, full_screen, None, None);
+        assert_eq!(chrome::framed_by_desktop(filled.clone()), filled);
     }
 }
 

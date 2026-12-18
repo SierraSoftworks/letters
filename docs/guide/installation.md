@@ -26,22 +26,47 @@ Open `Letters.dmg` and drag Letters to Applications. The app is universal: Intel
 
 ## Linux
 
-- **Download.** `letters-x86_64-unknown-linux-gnu` or `letters-aarch64-unknown-linux-gnu`.
-- **Install.** Make it executable and put it on your `PATH` as `letters`:
+Pick whichever suits your system. Each is for x64 (`amd64`, `x86_64`) or ARM64 (`arm64`, `aarch64`).
+
+- **The program itself.** `letters-x86_64-unknown-linux-gnu` or `letters-aarch64-unknown-linux-gnu`.
+  Make it executable, put it on your `PATH` as `letters`, and run `letters install` to add it to your
+  desktop's launcher, with its icons, as what opens `.let` files. That writes under `~/.local/share`
+  and needs no root. Run it again if you move the program. This is the one that updates itself.
 
   ```sh
   chmod +x letters-x86_64-unknown-linux-gnu
   mv letters-x86_64-unknown-linux-gnu ~/.local/bin/letters
+  letters install
   ```
 
-- **Desktop entry.** From a checkout of the repository, `./scripts/install-desktop.sh` adds the
-  launcher entry, the icons and the `.let` file type.
+- **Debian and Ubuntu.** `letters_amd64.deb` or `letters_arm64.deb`, for Ubuntu 22.04, Debian 12 and
+  newer:
+
+  ```sh
+  sudo apt install ./letters_amd64.deb
+  ```
+
+- **AppImage.** `Letters-x86_64.AppImage` or `Letters-aarch64.AppImage`. Make it executable and run
+  it. `./Letters-x86_64.AppImage install` adds it to the launcher from where it is.
+- **Flatpak.** `Letters-x86_64.flatpak` or `Letters-aarch64.flatpak`, which fetches its runtime from
+  Flathub. It may read and write your home folder, where your documents are, and nothing else of
+  the system. It does not see the system's spelling dictionaries.
+
+  ```sh
+  flatpak install --user Letters-x86_64.flatpak
+  ```
+
+- **Wayland and X11.** Letters runs on both, and picks Wayland where there is one. It follows the
+  desktop's light or dark setting and its window buttons, and under a compositor that frames every
+  window itself, such as Hyprland or Sway, it leaves the frame to the compositor.
 
 ## Updates
 
 Letters looks for a newer release when it starts.
 
 - **Linux and Windows.** The release is fetched, and a notice offers to restart into it.
+- **Linux packages.** A package, an AppImage or a Flatpak is not replaced by Letters. The notice opens
+  the release's page, where the newer one is downloaded and installed the same way.
 - **macOS.** The notice opens the release's page, where the new `Letters.dmg` is downloaded.
 - **Turning it off.** `[updates] check = false` in `~/.letters/settings.toml`, or `LETTERS_UPDATES=0`
   in the environment.

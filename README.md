@@ -105,7 +105,9 @@ the first time.
 - **Windows.** Run `letters-x86_64-pc-windows-msvc.exe` from a folder of your own, where it can replace
   itself with newer releases. When SmartScreen stops it, press More info, then Run anyway.
 - **Linux.** `chmod +x letters-x86_64-unknown-linux-gnu`, put it on your `PATH` as `letters`, and run
-  `./scripts/install-desktop.sh` from this repository for the desktop entry and icons.
+  `letters install` for the launcher entry, the icons and the `.let` file type. Or take the same
+  program as `letters_amd64.deb`, `Letters-x86_64.AppImage` or `Letters-x86_64.flatpak`, which a newer
+  release replaces by hand. Each has an ARM64 twin.
 
 Letters looks for a newer release when it starts and offers to restart into it. The Mac app is pointed at the
 release's page instead, and is allowed the same way after each download. Turn the look off with

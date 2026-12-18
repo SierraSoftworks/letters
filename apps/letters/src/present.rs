@@ -139,9 +139,11 @@ impl Presenter {
     }
 
     /// Casts the window's shadow, or takes it away, where the desktop leaves the shadow to the window.
-    /// It changes with the next frame.
+    /// It changes with the next frame. Call it after every change of size.
     pub fn shade(&mut self, cast: bool, dark: bool) {
         let Some(layer) = &mut self.layer else { return };
+        // Without a frame of its own the window has no clear corners, and hides all that is behind it.
+        layer.set_opaque(!cast);
         let scale = self.window.scale_factor();
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let (width, height, scale) = (size.width.round() as u32, size.height.round() as u32, scale.ceil() as u32);
