@@ -55,6 +55,12 @@ const platforms = {
   "letters-x86_64-pc-windows-msvc": "Windows (x64)",
   "letters-x86_64-unknown-linux-gnu": "Linux (x64)",
   "letters-aarch64-unknown-linux-gnu": "Linux (ARM64)",
+  "letters_amd64.deb": "Debian and Ubuntu (x64)",
+  "letters_arm64.deb": "Debian and Ubuntu (ARM64)",
+  "Letters-x86_64.AppImage": "AppImage (x64)",
+  "Letters-aarch64.AppImage": "AppImage (ARM64)",
+  "Letters-x86_64.flatpak": "Flatpak (x64)",
+  "Letters-aarch64.flatpak": "Flatpak (ARM64)",
   "letters-server-": "Server (Linux x64)",
 };
 

@@ -15,8 +15,9 @@ use crate::chrome::Host;
 
 const ENTRY: &str = include_str!("../linux/com.sierrasoftworks.Letters.desktop");
 const FILE_TYPE: &str = include_str!("../linux/com.sierrasoftworks.Letters.xml");
-/// What a desktop looks up the icon of a `.let` file by: its type, with a dash for the slash.
-const FILE_ICON: &str = "application-vnd.letters.document+zip";
+/// The icon of a `.let` file, as the file type names it. It starts with the app's own name, which is all
+/// a Flatpak may give its desktop.
+const FILE_ICON: &str = "com.sierrasoftworks.Letters.document";
 
 /// The app's icon and the icon of its files, at one size.
 macro_rules! icons {
@@ -97,7 +98,9 @@ pub fn run() -> ExitCode {
         eprintln!("letters: only a Linux desktop is told about Letters this way");
         return ExitCode::from(2);
     }
-    let installed = std::env::current_exe().and_then(|program| {
+    // An AppImage runs from a folder that is gone when it ends, and says where its own file is.
+    let image = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|image| image.is_absolute());
+    let installed = image.map_or_else(std::env::current_exe, Ok).and_then(|program| {
         let share = share(&std::env::home_dir().unwrap_or_default());
         let files = install(&program, &share)?;
         refresh(&share);

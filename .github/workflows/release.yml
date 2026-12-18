@@ -5,7 +5,8 @@ name: Release
 # and the server at that version, and publishes all of it at once: the files go to a draft that is only
 # published once every one is attached, so this works with immutable releases too.
 # The app looks for its updates there (apps/letters/src/update.rs), by the names given here:
-# `letters-<target>` is the program for one system, which a running Letters replaces itself with.
+# `letters-<target>` is the program for one system, which a running Letters replaces itself with. Linux
+# also gets that program as packages (scripts/package-linux.sh), which only a person fetches.
 #
 # A pull request that changes what a release is built with builds everything and publishes nothing.
 on:
@@ -21,6 +22,9 @@ on:
       - .github/workflows/release.yml
       - .github/release-notes.md
       - scripts/bundle-macos.sh
+      - scripts/package-linux.sh
+      - scripts/install-desktop.sh
+      - apps/letters/linux/**
       - scripts/set-version.sh
       - apps/letters-web/build.sh
       - apps/letters/macos/**
@@ -135,6 +139,34 @@ jobs:
           said=$("dist/letters-${{ matrix.target }}${{ matrix.suffix }}" --version)
           echo "$said"
           [ -z "$VERSION" ] || [ "$said" = "letters ${VERSION#v}" ]
+
+      # The same program for those who install packages: a Debian package, an AppImage and a Flatpak.
+      # The script names the runtime the Flatpak runs in, which must be here for it to be made.
+      - name: Install what packages are made with
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          runtime=$(sed -n 's/^FLATPAK_RUNTIME=//p' scripts/package-linux.sh)
+          flatpak install --user --noninteractive flathub "org.freedesktop.Platform//$runtime"
+
+      - name: Package
+        if: runner.os == 'Linux'
+        run: ./scripts/package-linux.sh "dist/letters-${{ matrix.target }}" dist
+
+      # Each is installed or run as a person would, and must say the same version as the program.
+      - name: Check that the packages start
+        if: runner.os == 'Linux'
+        run: |
+          said=$(dist/letters-${{ matrix.target }} --version)
+          sudo dpkg --install dist/letters_*.deb
+          [ "$(/usr/bin/letters --version)" = "$said" ]
+          desktop-file-validate /usr/share/applications/com.sierrasoftworks.Letters.desktop || true
+          # A runner mounts nothing, so the AppImage unpacks itself to run.
+          chmod +x dist/Letters-*.AppImage
+          [ "$(dist/Letters-*.AppImage --appimage-extract-and-run --version)" = "$said" ]
+          flatpak install --user --noninteractive --bundle dist/Letters-*.flatpak
+          [ "$(flatpak run com.sierrasoftworks.Letters --version)" = "$said" ]
 
       - uses: actions/upload-artifact@v7
         with:
@@ -323,6 +355,12 @@ jobs:
           files: |
             dist/letters-x86_64-unknown-linux-gnu
             dist/letters-aarch64-unknown-linux-gnu
+            dist/letters_amd64.deb
+            dist/letters_arm64.deb
+            dist/Letters-x86_64.AppImage
+            dist/Letters-aarch64.AppImage
+            dist/Letters-x86_64.flatpak
+            dist/Letters-aarch64.flatpak
             dist/letters-x86_64-pc-windows-msvc.exe
             dist/letters-aarch64-apple-darwin
             dist/letters-x86_64-apple-darwin

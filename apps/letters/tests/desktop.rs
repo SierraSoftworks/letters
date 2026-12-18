@@ -31,11 +31,13 @@ fn installing_gives_a_desktop_the_launcher_entry_the_file_type_and_the_icons() {
     let declared = value(&entry, "MimeType").trim_end_matches(';');
     assert!(file_type.contains(&format!("type=\"{declared}\"")) && file_type.contains("*.let"));
 
+    let file_icon = format!("{ID}.document");
+    assert!(file_type.contains(&format!("<icon name=\"{file_icon}\"/>")), "the file type names its icon");
     let png = |path: String| fs::read(share.join(&path)).is_ok_and(|bytes| bytes.starts_with(b"\x89PNG"));
     for size in [16, 48, 256, 512] {
         let icons = format!("icons/hicolor/{size}x{size}");
         assert!(png(format!("{icons}/apps/{}.png", value(&entry, "Icon"))), "the app's icon at {size}");
-        assert!(png(format!("{icons}/mimetypes/{}.png", declared.replace('/', "-"))), "a file's icon at {size}");
+        assert!(png(format!("{icons}/mimetypes/{file_icon}.png")), "a file's icon at {size}");
     }
 }
 
