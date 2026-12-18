@@ -110,6 +110,11 @@ fn a_change_repaints_only_its_own_part_of_the_frame() {
         ),
         ("a line removed", (page(&LINES), none()), (page(&LINES[..6]), none())),
         ("a shadow moving", (with(vec![shadow(140.0, 60.0)]), none()), (with(vec![shadow(136.0, 70.0)]), none())),
+        (
+            "a change under one end of a shadow",
+            (with(vec![fill(131.0, 50.0, 7.0, 50.0, RED), shadow(80.0, 60.0)]), none()),
+            (with(vec![fill(131.0, 50.0, 7.0, 50.0, BLUE), shadow(80.0, 60.0)]), none()),
+        ),
         ("an image being decoded", (with(vec![picture()]), none()), (with(vec![picture()]), decoded.clone())),
         ("an image being replaced", (with(vec![picture()]), decoded.clone()), (with(vec![picture()]), replaced)),
         (

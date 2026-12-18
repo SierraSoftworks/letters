@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use vello_cpu::color::AlphaColor;
+use vello_cpu::kurbo::Rect as KRect;
 use vello_cpu::{ImageSource, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 
 use crate::damage::{self, Survey};
@@ -291,7 +292,7 @@ impl CpuRenderer {
         else {
             return;
         };
-        let view = View { scale: scale.into(), shows: &|_| true };
+        let view = View { scale: scale.into(), shows: &|_| true, within: None };
         paint::paint(&mut CpuCanvas { context, resources: &mut self.resources, images }, &mut self.fonts, list, &view);
         context.flush();
         context.render_with(target, &mut self.resources, clear(background));
@@ -326,7 +327,20 @@ impl CpuRenderer {
             return;
         };
         let shows = |index: usize| rects.iter().any(|rect| survey[index].extent.touches(rect, scale));
-        let view = View { scale: scale.into(), shows: &shows };
+        // Vello works in tiles of four pixels, and only a tile that lies whole inside a shape is painted as
+        // the whole frame's would be. So a part reaches to the tile's edge and a tile past it.
+        const TILE: u32 = 4;
+        let logical = |pixels: u32| f64::from(pixels) / f64::from(scale);
+        let parts: Vec<KRect> = rects
+            .iter()
+            .map(|rect| {
+                let (left, top) = ((rect.x / TILE).saturating_sub(1) * TILE, (rect.y / TILE).saturating_sub(1) * TILE);
+                let right = ((rect.x + rect.width).div_ceil(TILE) + 1) * TILE;
+                let bottom = ((rect.y + rect.height).div_ceil(TILE) + 1) * TILE;
+                KRect::new(logical(left), logical(top), logical(right), logical(bottom))
+            })
+            .collect();
+        let view = View { scale: scale.into(), shows: &shows, within: Some(&parts) };
         paint::paint(&mut CpuCanvas { context, resources: &mut self.resources, images }, &mut self.fonts, list, &view);
         context.flush();
         let offset = (0, -(top as i32));

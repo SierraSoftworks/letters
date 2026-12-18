@@ -77,7 +77,7 @@ impl GpuRenderer {
             device: &self.device,
             queue: &self.queue,
         };
-        let view = View { scale: paint::usable_scale(scale).into(), shows: &|_| true };
+        let view = View { scale: paint::usable_scale(scale).into(), shows: &|_| true, within: None };
         paint::paint(&mut canvas, &mut self.fonts, list, &view);
         self.fonts.trim();
 
