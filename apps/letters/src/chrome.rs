@@ -83,6 +83,13 @@ impl Host {
     }
 }
 
+/// The chrome of a window the desktop frames itself, as a tiling compositor does every window it shows:
+/// there is no frame of Letters' own to draw round it, floating or not. The bar stays its title bar.
+pub fn framed_by_desktop(chrome: Chrome) -> Chrome {
+    let frame = if chrome.frame == Frame::Floating { Frame::Filled } else { chrome.frame };
+    Chrome { frame, ..chrome }
+}
+
 /// A button a window's frame carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -172,10 +179,58 @@ pub fn reduced_motion() -> Option<bool> {
     asked.or_else(|| letters_frame::animations().map(|animated| !animated))
 }
 
+/// Whether the desktop asks its apps to be dark. `None` when there is no portal, or the desktop has no
+/// preference. This waits for the answer, so call it off the main thread.
+///
+/// Only a Linux desktop is asked here: winit hears it from macOS and Windows, and says nothing on Linux.
+pub fn dark() -> Option<bool> {
+    scheme(portal::number("org.freedesktop.appearance", "color-scheme")?)
+}
+
+/// Calls `changed` each time the desktop changes what [`dark`] answers, for as long as there is a portal
+/// to hear from. This does not come back while there is one, so call it on a thread of its own.
+pub fn watch_dark(mut changed: impl FnMut(Option<bool>)) {
+    portal::watch("org.freedesktop.appearance", "color-scheme", |value| changed(scheme(value)));
+}
+
+/// What a `color-scheme` of the portal asks for: 1 prefers dark, 2 prefers light, and anything else
+/// leaves it to the app.
+fn scheme(value: u32) -> Option<bool> {
+    match value {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod portal {
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::{OwnedValue, Value};
+
+    /// Calls `changed` with each new number the portal announces for one setting, until the bus is gone.
+    pub fn watch(namespace: &str, key: &str, mut changed: impl FnMut(u32)) {
+        let Some(settings) = Connection::session().ok().and_then(|connection| settings(&connection)) else { return };
+        let Ok(signals) = settings.receive_signal("SettingChanged") else { return };
+        for signal in signals {
+            let Ok((in_namespace, of_key, value)) = signal.body().deserialize::<(String, String, OwnedValue)>() else {
+                continue;
+            };
+            if let (true, Value::U32(number)) = (in_namespace == namespace && of_key == key, plain(&value)) {
+                changed(*number);
+            }
+        }
+    }
+
+    fn settings(connection: &Connection) -> Option<Proxy<'static>> {
+        Proxy::new(
+            connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )
+        .ok()
+    }
 
     pub fn button_layout() -> Option<String> {
         let value = read("org.gnome.desktop.wm.preferences", "button-layout")?;
@@ -202,14 +257,7 @@ mod portal {
     }
 
     fn read(namespace: &str, key: &str) -> Option<OwnedValue> {
-        let connection = Connection::session().ok()?;
-        let settings = Proxy::new(
-            &connection,
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-        )
-        .ok()?;
+        let settings = settings(&Connection::session().ok()?)?;
         // `ReadOne` is the current call. Older portals only have `Read`, which wraps its answer once more.
         settings.call("ReadOne", &(namespace, key)).or_else(|_| settings.call("Read", &(namespace, key))).ok()
     }
@@ -236,4 +284,6 @@ mod portal {
     pub fn number(_namespace: &str, _key: &str) -> Option<u32> {
         None
     }
+
+    pub fn watch(_namespace: &str, _key: &str, _changed: impl FnMut(u32)) {}
 }
