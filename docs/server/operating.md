@@ -1,8 +1,8 @@
-# Operating a Letters server
+# Operating a server
 
 `letters-server` is one program with one settings file. Its documents are plain `.let` files in the
 folders the settings name as spaces, and everything else it remembers is in one state directory. To reach
-it over Tailscale, see [tailscale.md](tailscale.md).
+it over Tailscale, see [Letters on a tailnet](./tailscale.md).
 
 ## Settings
 
