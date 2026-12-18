@@ -14,6 +14,7 @@
 //! - [`measure`] checks the performance budgets, and [`baseline`] is the empty window it compares with.
 //! - [`convert`] runs the `export` and `import` subcommands, which need no window, and [`copies`] writes the
 //!   copies and exports a window asks for.
+//! - [`desktop`] runs `install`, which puts Letters in a Linux desktop's launcher.
 //! - [`import`] makes a document of a Markdown or Word file, for that subcommand and for a window.
 //! - [`strangers`] tries a history from elsewhere in a process of its own, where a panic ends nothing.
 
@@ -26,6 +27,7 @@ pub mod conflicts;
 pub mod connected;
 pub mod convert;
 pub mod copies;
+pub mod desktop;
 pub mod dictionaries;
 pub mod fallback;
 pub mod files;

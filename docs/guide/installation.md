@@ -34,8 +34,12 @@ Open `Letters.dmg` and drag Letters to Applications. The app is universal: Intel
   mv letters-x86_64-unknown-linux-gnu ~/.local/bin/letters
   ```
 
-- **Desktop entry.** From a checkout of the repository, `./scripts/install-desktop.sh` adds the
-  launcher entry, the icons and the `.let` file type.
+- **Launcher.** `letters install` adds Letters to your desktop's launcher, with its icons, and makes it
+  what opens `.let` files. It writes under `~/.local/share` and needs no root. Run it again if you
+  move the program.
+- **Wayland and X11.** Letters runs on both, and picks Wayland where there is one. It follows the
+  desktop's light or dark setting and its window buttons, and under a compositor that frames every
+  window itself, such as Hyprland or Sway, it leaves the frame to the compositor.
 
 ## Updates
 

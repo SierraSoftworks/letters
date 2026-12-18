@@ -1,4 +1,5 @@
-//! The command line: `letters [FILE]`, the launch-time measurements, and the `export` and `import` subcommands.
+//! The command line: `letters [FILE]`, the launch-time measurements, and the `export`, `import` and `install`
+//! subcommands.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -7,6 +8,7 @@ pub const USAGE: &str = "\
 Usage: letters [OPTIONS] [FILE]
        letters export --to md|html|docx|pdf|clean [OPTIONS] FILE
        letters import [OPTIONS] PATH...
+       letters install
 
 Opens FILE, or a new document when none is given.
 
@@ -32,6 +34,9 @@ per file:
                            once. Those under a PATH come along without it; any others stay links
       --json               Print each line as a JSON object
 
+Install puts Letters in a Linux desktop's launcher and makes it what opens .let files, for you alone and
+from wherever the program is.
+
 Environment:
   LETTERS_RENDERER=cpu     Never use the GPU
   LETTERS_RENDERER=gpu     Use the GPU even when it is a software one
@@ -42,6 +47,8 @@ pub enum Command {
     Run(Options),
     Export(Export),
     Import(Import),
+    /// Tell a Linux desktop about the app. See [`crate::desktop`].
+    Install,
     /// Try the history on standard input and nothing else: the app runs itself this way, so the usage does
     /// not list it. See [`crate::strangers`].
     CheckHistory,
@@ -126,13 +133,19 @@ pub enum Mode {
 
 /// Parses the arguments after the program name.
 ///
-/// `export` and `import` are subcommands only as the first argument, so a file of either name still opens
+/// `export`, `import` and `install` are subcommands only as the first argument, so a file of such a name still opens
 /// after `--` or as `./export`.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
     match args.peek().and_then(|first| first.to_str()) {
         Some("export") => return parse_export(args.skip(1)),
         Some("import") => return parse_import(args.skip(1)),
+        Some("install") => {
+            return match args.nth(1) {
+                None => Ok(Command::Install),
+                Some(extra) => Err(format!("install takes no arguments: {}", extra.to_string_lossy())),
+            };
+        }
         Some(crate::strangers::ARGUMENT) => return Ok(Command::CheckHistory),
         _ => {}
     }

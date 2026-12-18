@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Tells a Linux desktop about Letters: its entry in the launcher, its icon, and that `.let` files are its.
-# `letters` itself must be on the PATH, as `cargo install --path apps/letters` leaves it.
+# `letters` itself must be on the PATH, as `cargo install --path apps/letters` leaves it. This is for
+# whoever packages Letters under a prefix: a person runs `letters install`, which needs no checkout.
 #
 #   scripts/install-desktop.sh [prefix]    (the prefix is ~/.local unless given)
 set -eu

@@ -25,6 +25,9 @@ fn arguments_select_a_file_and_a_mode() {
         ("--version", Ok(Command::Version)),
         ("notes.let -h", Ok(Command::Help)),
         ("--check-history", Ok(Command::CheckHistory)),
+        ("install", Ok(Command::Install)),
+        ("./install", run(file("./install"), Mode::Edit, false)),
+        ("-- install", run(file("install"), Mode::Edit, false)),
     ];
     for (line, expected) in cases {
         assert_eq!(parse(args(line)), expected, "{line:?}");
@@ -40,6 +43,7 @@ fn bad_arguments_are_refused() {
         "--bench-launch=many",
         "--typing-report=-1",
         "--headless a.let",
+        "install somewhere",
     ] {
         assert!(parse(args(line)).is_err(), "{line:?}");
     }
