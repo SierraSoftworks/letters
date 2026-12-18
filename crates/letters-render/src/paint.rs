@@ -39,6 +39,8 @@ pub(crate) trait Canvas {
     fn fill_path(&mut self, path: &BezPath);
     fn stroke_path(&mut self, path: &BezPath, stroke: Stroke);
     fn fill_blurred_rounded_rect(&mut self, rect: &KRect, radius: f32, std_dev: f32);
+    /// The part of that blur that is inside `within`, a path filled by the fill rule that is set.
+    fn fill_blurred_rounded_rect_in(&mut self, within: &BezPath, rect: &KRect, radius: f32, std_dev: f32);
     fn push_clip_rect(&mut self, rect: &KRect);
     fn push_clip_path(&mut self, path: &BezPath);
     fn pop_clip(&mut self);
@@ -74,6 +76,15 @@ macro_rules! forward_canvas {
         }
         fn fill_blurred_rounded_rect(&mut self, rect: &vello_cpu::kurbo::Rect, radius: f32, std_dev: f32) {
             self.$ctx.fill_blurred_rounded_rect(rect, radius, std_dev);
+        }
+        fn fill_blurred_rounded_rect_in(
+            &mut self,
+            within: &vello_cpu::kurbo::BezPath,
+            rect: &vello_cpu::kurbo::Rect,
+            radius: f32,
+            std_dev: f32,
+        ) {
+            self.$ctx.fill_blurred_rounded_rect_in(within, rect, radius, std_dev, false);
         }
         fn push_clip_rect(&mut self, rect: &vello_cpu::kurbo::Rect) {
             self.$ctx.push_clip_rect(rect);
@@ -200,6 +211,9 @@ pub(crate) struct View<'a> {
     pub scale: f64,
     /// Whether the item at an index can show at all. Clips are kept whatever this says.
     pub shows: &'a dyn Fn(usize) -> bool,
+    /// The parts of the frame being painted, in logical pixels, when that is not all of it. Each reaches
+    /// past what is kept of it, so that its edge lies on nothing kept. They may overlap.
+    pub within: Option<&'a [KRect]>,
 }
 
 /// The display scale to draw at: `scale`, or 1 when it is not usable.
@@ -248,7 +262,28 @@ pub(crate) fn paint(canvas: &mut impl Canvas, fonts: &mut FontCache, list: &Disp
                 let (Some(shape), true) = (rounded(&moved, *radius), blur.is_finite()) else { continue };
                 canvas.set_paint(solid(*color));
                 let radius = shape.radii().top_left as f32;
-                canvas.fill_blurred_rounded_rect(&shape.rect(), radius, blur.max(0.0) / 2.0);
+                let deviation = blur.max(0.0) / 2.0;
+                match view.within {
+                    None => canvas.fill_blurred_rounded_rect(&shape.rect(), radius, deviation),
+                    // A blur is worked out for each pixel it is asked for, which costs several times what
+                    // any other pixel does. So it is asked for no further than the parts being painted reach
+                    // into it: in one rectangle, since an edge between two would be drawn as an edge.
+                    // Vello stops a blur at two and a half deviations.
+                    Some(parts) => {
+                        // As Vello works it out, so that the edge of the whole blur falls where it does there.
+                        let reach = f64::from(2.5 * deviation);
+                        let whole = shape.rect().inflate(reach, reach);
+                        let held = parts.iter().map(|part| part.intersect(whole)).filter(|part| !part.is_zero_area());
+                        if let Some(asked) = held.reduce(|all, part| all.union(part)) {
+                            canvas.fill_blurred_rounded_rect_in(
+                                &asked.to_path(tolerance),
+                                &shape.rect(),
+                                radius,
+                                deviation,
+                            );
+                        }
+                    }
+                }
             }
             Item::Glyphs { origin, font, size, color, skew, embolden, glyphs, .. } => {
                 if !(origin.x.is_finite() && origin.y.is_finite() && size.is_finite() && *size > 0.0) {
