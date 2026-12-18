@@ -24,6 +24,10 @@ impl<W> Surface<W> {
         match self.never {}
     }
 
+    pub fn set_opaque(&mut self, _opaque: bool) {
+        match self.never {}
+    }
+
     pub fn set_shadow(&mut self, _strips: &[Strip<'_>]) -> bool {
         match self.never {}
     }
