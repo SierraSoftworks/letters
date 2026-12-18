@@ -116,8 +116,8 @@ release's page instead, and is allowed the same way after each download. Turn th
 `letters-server` is published with each release as a static Linux binary and as the image
 `ghcr.io/sierrasoftworks/letters-server`. It needs an OpenID Connect provider and folders to share.
 
-- [Letters on a tailnet](apps/letters-server/docs/tailscale.md) sets one up with Tailscale as the provider.
-- [Operating a server](apps/letters-server/docs/operating.md) covers its settings, log, health and upkeep.
+- [Letters on a tailnet](docs/server/tailscale.md) sets one up with Tailscale as the provider.
+- [Operating a server](docs/server/operating.md) covers its settings, log, health and upkeep.
 
 ## Command line
 
@@ -168,5 +168,5 @@ npm install && npx playwright install firefox chromium && npm test
 - `apps/letters`: the desktop app.
 - `apps/letters-web`: the browser shell, which paints the same engine on a canvas.
 - `apps/letters-server`: the server, which shares folders of documents with the people an identity provider names.
-  [Letters on a tailnet](apps/letters-server/docs/tailscale.md) sets one up with Tailscale as that provider.
+  [Letters on a tailnet](docs/server/tailscale.md) sets one up with Tailscale as that provider.
 - `fuzz`: the fuzz targets, which a nightly workflow runs and files issues from.
