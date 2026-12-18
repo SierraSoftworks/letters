@@ -159,6 +159,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           said=$(dist/letters-${{ matrix.target }} --version)
+          dpkg-deb --info dist/letters_*.deb
           sudo dpkg --install dist/letters_*.deb
           [ "$(/usr/bin/letters --version)" = "$said" ]
           desktop-file-validate /usr/share/applications/com.sierrasoftworks.Letters.desktop || true
