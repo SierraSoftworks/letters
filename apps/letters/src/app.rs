@@ -219,12 +219,15 @@ enum Waiting {
     File(PathBuf),
     /// What a session that ended early left unsaved of one.
     Journal(Claim),
+    /// A server's document, whose copy on this device is the file to open.
+    Remote(Arc<Session>, Box<Reached>),
 }
 
 impl Waiting {
     /// What the prompt calls the document.
     fn name(&self) -> String {
         let home = match self {
+            Self::Remote(_, reached) => return reached.opened.name.clone(),
             Self::File(path) => Some(path.clone()),
             Self::Journal(claim) => claim.unsaved().and_then(|unsaved| unsaved.home.as_deref()).map(PathBuf::from),
         };
@@ -2037,6 +2040,10 @@ impl DocWindow {
                     self.record();
                 }
                 (self.lock, self.file_key) = (copy.lock.clone(), copy.reads().cloned());
+                // The server is handed the key before the line's first socket.
+                if let Some(remote) = &mut self.remote {
+                    remote.line.unlock(self.file_key.clone());
+                }
                 // A password is offered for a document this device keeps. One a server keeps open for
                 // several people has none.
                 if self.keeps && self.remote.is_none() {
@@ -3754,7 +3761,18 @@ impl App {
                 window.connect(session, reached, &self.proxy, &self.library, now);
                 window.window.focus_window();
                 window.sync(now);
-                return Ok(());
+                return Ok(true);
+            }
+            if files::sealed(&reached.path).is_some() {
+                self.sessions.insert(session.server().origin().to_owned(), session.clone());
+                // Its password is asked for in the window that asked for it, or in one of its own.
+                let host = asker.filter(|id| self.windows.contains_key(id)).map(Ok);
+                let host = host.unwrap_or_else(|| self.open_window(event_loop, None, true));
+                let host =
+                    host.map_err(|error| Some(format!("A window could not be opened for it{}.", no_window(&*error))))?;
+                self.locked.push_front(Waiting::Remote(session, Box::new(reached)));
+                self.ask_in(host);
+                return Ok(false);
             }
             let opened = files::open(&reached.path, new_style)
                 .map_err(|error| Some(format!("Its copy on this device could not be opened{}.", error.unopened())))?;
@@ -3767,10 +3785,12 @@ impl App {
                 window.retrust(self.trust.trust(), &self.library);
                 window.sync(now);
             }
-            Ok(())
+            Ok(true)
         });
         match shown {
-            Ok(()) => {
+            // One that waits for its password is asked for in the window that asked.
+            Ok(false) => {}
+            Ok(true) => {
                 if let Some(id) = asker.filter(|id| self.windows.get(id).is_some_and(DocWindow::pristine))
                     && let Some(mut window) = self.windows.remove(&id)
                 {
@@ -3811,6 +3831,7 @@ impl App {
         let said = match self.unlocking.get(&id) {
             Some(Waiting::File(path)) => files::sealed(path).and_then(|peek| peek.protection),
             Some(Waiting::Journal(claim)) => claim.unsaved().and_then(|unsaved| unsaved.protection.clone()),
+            Some(Waiting::Remote(_, reached)) => files::sealed(&reached.path).and_then(|peek| peek.protection),
             None => return,
         };
         let Some(protection) = said else {
@@ -3837,6 +3858,8 @@ impl App {
         let wrong = |error: &letters_format::Error| {
             matches!(error, letters_format::Error::WrongPassword | letters_format::Error::WrongKey)
         };
+        // The server a document that opened is tied to, where it is a server's.
+        let mut remote = None;
         let opened = match (lock, waiting) {
             (Ok(lock), Waiting::File(path)) => match files::open_with(&path, Some(lock.key()), new_style) {
                 // Its password was changed between the two reads.
@@ -3845,6 +3868,15 @@ impl App {
             },
             // A journal whose file holds everything goes, and one that builds on another file waits.
             (Ok(lock), Waiting::Journal(claim)) => Ok(Ok(files::reopen_with(claim, Some(&lock)))),
+            (Ok(lock), Waiting::Remote(session, reached)) => {
+                match files::open_with(&reached.path, Some(lock.key()), new_style) {
+                    Err(files::Error::Format(error)) if wrong(&error) => Err(Some(Waiting::Remote(session, reached))),
+                    opened => {
+                        remote = opened.is_ok().then_some((session, *reached));
+                        Ok(opened.map(Some).map_err(|error| error.unopened()))
+                    }
+                }
+            }
             (Err(error), waiting) if wrong(&error) => Err(Some(waiting)),
             (Err(error), _) => Ok(Err(files::Error::Format(error).unopened())),
         };
@@ -3871,6 +3903,14 @@ impl App {
             }
             None => Ok(None),
         });
+        if let (Ok(Some(shown)), Some((session, reached))) = (&shown, remote)
+            && let Some(window) = self.windows.get_mut(shown)
+        {
+            let now = Instant::now();
+            window.connect(session, reached, &self.proxy, &self.library, now);
+            window.retrust(self.trust.trust(), &self.library);
+            window.sync(now);
+        }
         match shown {
             // A window with nothing of its own gives way to the document, as when one is opened in it.
             Ok(Some(_)) if pristine => {

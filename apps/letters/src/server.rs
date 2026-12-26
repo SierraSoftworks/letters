@@ -8,13 +8,15 @@
 use std::fmt;
 use std::time::Duration;
 
-use letters_api::{Exchange, Renewal, Seen, Token, paths};
+use letters_api::{Exchange, Renewal, Seen, Token, Unlock, paths};
+use letters_format::Key;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::config::{AutoHeaderValue, Config};
 use ureq::http::Uri;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::{Agent, Error};
+use zeroize::Zeroize;
 
 use crate::remote::{LIMIT, Roots};
 
@@ -164,6 +166,19 @@ impl Client {
     /// answers of it, as putting a document back gives where it now is.
     pub fn done<T: DeserializeOwned>(&self, token: &str, path: &str) -> Result<T, Refused> {
         read(&self.call(Verb::Post, path, Some(token), None, LIMIT, ANSWER)?)
+    }
+
+    /// Hands the server the key of the protected document `id`, which it keeps for this sign-in. The
+    /// password it was derived from stays on this device.
+    pub fn unlock(&self, token: &str, id: &str, key: &Key) -> Result<(), Refused> {
+        let mut unlock = Unlock { key: key.bytes().iter().map(|byte| format!("{byte:02x}")).collect() };
+        let body = serde_json::to_vec(&unlock).map_err(|error| Refused::Unreachable(error.to_string()));
+        unlock.key.zeroize();
+        let mut body = body?;
+        let sent =
+            self.call(Verb::Post, &paths::unlock(id), Some(token), Some((letters_api::JSON, &body)), LIMIT, ANSWER);
+        body.zeroize();
+        sent.map(drop)
     }
 
     /// Takes away what the server has at `path`, as revoking a link does.

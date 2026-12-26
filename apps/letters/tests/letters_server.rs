@@ -23,6 +23,7 @@ use letters::server::Client;
 use letters::session::Session;
 use letters::signin::SignIn;
 use letters_api::{Entry, EntryKind, NewDocument, Opened, Person, Role, SpaceKind, Tag, Trust, paths};
+use letters_format::{Archive, Cost, Lock, RANDOM};
 use letters_model::{Block, BlockKind, Document, Notes, Style};
 use letters_server::config::Config;
 use letters_server::session::{COOKIE_NAME, Carrier};
@@ -33,6 +34,9 @@ use sha2::{Digest, Sha256};
 
 /// Sign-ins are kept in memory here, never in the keychain of whoever runs the tests.
 static KEYCHAIN: LazyLock<Keychain> = LazyLock::new(|| Keychain::in_memory().unwrap());
+
+/// What the protected documents of these tests open with.
+const PASSWORD: &[u8] = b"scaffold lantern goose";
 
 /// When the server's clock starts: later than any clock this test runs by, so that the server alone
 /// decides when a token has run out.
@@ -348,10 +352,17 @@ impl Desk {
 
     fn open_in(server: &Server, session: Arc<Session>, id: &str, home: Scratch) -> Self {
         let reached = connected::reach(&session, id, &home.0).expect("the document is reached");
-        let (writer, copy) = Writer::of(files::open(&reached.path, Style::default).expect("the copy is a document"));
+        // A protected copy is opened with [`PASSWORD`], as when the person types it.
+        let lock = files::sealed(&reached.path)
+            .and_then(|peek| peek.protection)
+            .map(|protection| Lock::open(&protection, PASSWORD).expect("the password opens the copy"));
+        let key = lock.as_ref().map(Lock::key);
+        let opened = files::open_with(&reached.path, key, Style::default).expect("the copy is a document");
+        let (writer, copy) = Writer::of(opened);
         let (tell, heard) = mpsc::channel();
         let tell: connected::Tell = Arc::new(move |said| drop(tell.send(said)));
-        let line = Line::new(session, &reached.opened, &reached.path, server.roots(), tell);
+        let mut line = Line::new(session, &reached.opened, &reached.path, server.roots(), tell);
+        line.unlock(key.cloned());
         let (notes, born) = (writer.copy.notes.clone(), Instant::now());
         let (id, pictures, refused, unkept) = (id.to_owned(), Vec::new(), Vec::new(), Vec::new());
         Self { id, writer, copy, notes, pictures, line, heard, born, ahead: 0, refused, unkept, home }
@@ -591,6 +602,44 @@ fn two_devices_write_one_document_together() {
     // One leaves, and the other is told.
     there.line.stop();
     assert!(settle(&mut [&mut here], |desks| desks[0].line.peers().is_empty()));
+}
+
+#[test]
+fn a_protected_document_is_written_together_once_each_device_has_its_password() {
+    let server = Server::start("line-protected");
+    let id = server.document(&server.session(ada()), "Roof repairs");
+    // Another writer of the folder left it protected.
+    let path = server._scratch.0.join("home/ada/Roof repairs.let");
+    let package = Archive::open(io::Cursor::new(std::fs::read(&path).unwrap())).unwrap().package().unwrap();
+    let lock = Lock::new(PASSWORD, Cost { memory_kib: 64, passes: 1, lanes: 1 }, &[7; RANDOM]).unwrap();
+    let mut sealed = io::Cursor::new(Vec::new());
+    letters_format::write_locked(&mut sealed, &package, Some(&lock)).unwrap();
+    std::fs::write(&path, sealed.into_inner()).unwrap();
+
+    // The server says it is locked until a device hands over the key, which each line does for itself.
+    let asks = server.session(ada());
+    assert!(asks.open(&id).unwrap().locked);
+    let mut here = Desk::open(&server, server.session(ada()), &id, "line-protected-here");
+    let mut there = Desk::open(&server, server.session(ada()), &id, "line-protected-there");
+    here.start();
+    there.start();
+    let both = |desks: &[&mut Desk]| desks.iter().all(|desk| live(desk) && desk.line.peers().len() == 1);
+    assert!(settle(&mut [&mut here, &mut there], both), "{:?} {:?}", here.line.link(), there.line.link());
+
+    here.write("slates", "Slates first.");
+    let read =
+        |desks: &[&mut Desk]| desks[1].reads() == ["Slates first."] && desks[0].line.progress() == Progress::Saved;
+    assert!(settle(&mut [&mut here, &mut there], read), "{:?} {:?}", there.reads(), here.line.progress());
+    assert!(here.refused.is_empty() && there.refused.is_empty(), "{:?} {:?}", here.refused, there.refused);
+
+    // A sign-in that handed nothing over is told no more than before, and the file stays sealed.
+    assert!(asks.open(&id).unwrap().locked);
+    here.line.stop();
+    there.line.stop();
+    let kept = asks.file(&id, asks.limits().unwrap().document).unwrap();
+    assert!(!kept.windows(13).any(|bytes| bytes == b"Slates first."));
+    assert!(connected::mergeable(kept.clone()).is_none());
+    assert!(connected::mergeable_with(kept, Some(lock.key())).is_some());
 }
 
 #[test]
