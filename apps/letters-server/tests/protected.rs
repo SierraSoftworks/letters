@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use axum::http::Method;
 use common::{Client, Server};
-use letters_api::{Code, Export, Listing, Opened, Unlock, paths};
+use letters_api::{Code, Entry, Export, KEY_HEADER, Listing, Opened, Protect, Unlock, paths};
 use letters_format::{Archive, Cost, Lock, Protection, RANDOM};
 use letters_model::{Extent, Model, Op, Pos, ReplicaId};
-use letters_sync::{ClientMessage, Hello, PROTOCOL, ServerMessage, Welcome};
+use letters_sync::{ClientMessage, Hello, PROTOCOL, Refusal, ServerMessage, Welcome};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::header::AUTHORIZATION;
 use tungstenite::stream::MaybeTlsStream;
@@ -32,12 +32,31 @@ async fn protected(name: &str) -> (Server, Client, String) {
     let id = ada.start("family", "", "Plan").await.id.unwrap();
     let path = server.scratch.0.join("family/Plan.let");
     let package = Archive::open(Cursor::new(std::fs::read(&path).unwrap())).unwrap().package().unwrap();
-    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
-    let lock = Lock::new(PASSWORD, cheap, &[7; RANDOM]).unwrap();
     let mut sealed = Cursor::new(Vec::new());
-    letters_format::write_locked(&mut sealed, &package, Some(&lock)).unwrap();
+    letters_format::write_locked(&mut sealed, &package, Some(&lock(PASSWORD))).unwrap();
     std::fs::write(&path, sealed.into_inner()).unwrap();
     (server, ada, id)
+}
+
+/// A lock a device makes for `password`, at a cost a test can pay.
+fn lock(password: &[u8]) -> Lock {
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    Lock::new(password, cheap, &[password[0]; RANDOM]).unwrap()
+}
+
+fn hex(lock: &Lock) -> String {
+    lock.key().with(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// What a device sends to give a document the password of `lock`.
+fn protect(lock: &Lock) -> Protect {
+    Protect { key: hex(lock), protection: lock.protection().to_json() }
+}
+
+/// How the file of "Plan" in the family's space says it is opened.
+fn said(server: &Server) -> Option<Protection> {
+    let file = std::fs::read(server.scratch.0.join("family/Plan.let")).unwrap();
+    letters_format::peek(Cursor::new(&file)).unwrap().protection
 }
 
 /// The key a device derives from what the server says of the document's protection and a password.
@@ -218,4 +237,103 @@ async fn what_a_stopped_server_left_unsaved_waits_for_the_key() {
     let model = Model::load(&welcome.updates, ReplicaId::from(8)).unwrap();
     let text: Vec<String> = model.doc().walk().map(letters_model::Block::plain_text).collect();
     assert!(text.join("\n").contains(TYPED), "what was typed before the stop comes back: {text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_protected_file_a_device_hands_over_stays_protected_and_opens_for_that_sign_in() {
+    let (server, ada, id) = protected("protected-handed").await;
+    let ben = server.person("ben", &["family"]);
+    let file = std::fs::read(server.scratch.0.join("family/Plan.let")).unwrap();
+    let key = key(&ada.get(&paths::document(&id)).await.unwrap(), PASSWORD).unwrap().key;
+    let path = paths::keep_document("family", "", "Handed");
+    let hand = |said: Vec<(&'static str, String)>| {
+        let (ada, path, file) = (ada.clone(), path.clone(), file.clone());
+        async move {
+            let said: Vec<(&str, &str)> = said.iter().map(|(name, value)| (*name, value.as_str())).collect();
+            ada.send_with(Method::POST, &path, letters_format::MIMETYPE, file, &said).await
+        }
+    };
+
+    let refused = [
+        ("no key", vec![], Code::Locked),
+        ("a key that opens nothing", vec![(KEY_HEADER, "5a".repeat(32))], Code::Forbidden),
+        ("no key at all", vec![(KEY_HEADER, "not a key".to_owned())], Code::Invalid),
+    ];
+    for (what, said, code) in refused {
+        let answer = hand(said).await;
+        assert_eq!(answer.status.as_u16(), code.status(), "{what}: {}", answer.text());
+    }
+    assert!(
+        !server.scratch.names("family").iter().any(|name| name.starts_with("Handed")),
+        "a refused file is not kept"
+    );
+
+    let kept = hand(vec![(KEY_HEADER, key)]).await;
+    assert!(kept.status.is_success(), "{}", kept.text());
+    let kept = kept.json::<Entry>().id.unwrap();
+    assert_ne!(kept, id, "it is a document of its own");
+    let on_disk = std::fs::read(server.scratch.0.join("family/Handed.let")).unwrap();
+    assert!(letters_format::peek(Cursor::new(&on_disk)).unwrap().protection.is_some(), "it is kept sealed");
+
+    // Whoever handed it over has it open, and nobody else has.
+    let at = server.listen().await;
+    assert!(joined(at, &kept, &ada).is_ok());
+    assert_eq!(joined(at, &kept, &ben).map(drop), Err(Code::Locked.status()));
+    unlock(&ben, &kept, PASSWORD).await.expect("the password it had opens it here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_password_of_a_document_is_set_changed_and_removed() {
+    let server = Server::new("protected-set");
+    let (ada, ben) = (server.person("ada", &["family"]), server.person("ben", &["family"]));
+    let id = ada.start("family", "", "Plan").await.id.unwrap();
+    let at = server.listen().await;
+    let (mut hers, welcome) = joined(at, &id, &ada).unwrap();
+    write(&mut hers, &welcome);
+    let path = paths::protection(&id);
+    const LATER: &[u8] = b"harbour velvet thirteen";
+
+    // Each password in turn: Ben is sent away as it is set, and comes back once he has typed it.
+    for password in [PASSWORD, LATER] {
+        let (mut his, _) = joined(at, &id, &ben).expect("Ben has the document open");
+        let lock = lock(password);
+        ada.post::<()>(&path, &protect(&lock)).await.expect("who edits its space sets a password");
+        assert_eq!(said(&server).as_ref(), Some(lock.protection()), "the file is sealed under it at once");
+        assert!(!holds(&server.scratch.0, TYPED), "and nothing of it is left in the clear");
+        assert_eq!(heard(&mut his), Some(ServerMessage::Goodbye { why: Refusal::AccessChanged }));
+        assert_eq!(joined(at, &id, &ben).map(drop), Err(Code::Locked.status()));
+
+        // Who has not typed the password the document has now says nothing about its next one.
+        let theirs = ben.post::<()>(&path, &protect(&lock)).await;
+        assert_eq!(theirs.map_err(|error| error.code), Err(Code::Locked));
+        let off = ben.send(Method::DELETE, &path, "", Vec::new()).await;
+        assert_eq!(off.status.as_u16(), Code::Locked.status());
+        assert_eq!(said(&server).as_ref(), Some(lock.protection()));
+
+        unlock(&ben, &id, password).await.expect("the new password opens it");
+        let export = ada.send(Method::GET, &paths::export(&id, Export::Markdown), "", Vec::new()).await;
+        assert!(export.text().contains(TYPED), "Ada reads on without typing it again: {}", export.text());
+    }
+
+    let malformed = Protect { key: hex(&lock(LATER)), protection: serde_json::json!({ "slots": 3 }) };
+    let answer = ada.post::<()>(&path, &malformed).await;
+    assert_eq!(answer.map_err(|error| error.code), Err(Code::Invalid));
+
+    let off = ada.send(Method::DELETE, &path, "", Vec::new()).await;
+    assert!(off.status.is_success(), "{}", off.text());
+    assert_eq!(said(&server), None, "the file is written plain");
+    let carol = server.person("carol", &["family"]);
+    let (_, welcome) = joined(at, &id, &carol).expect("it opens with no password");
+    let model = Model::load(&welcome.updates, ReplicaId::from(9)).unwrap();
+    let text: Vec<String> = model.doc().walk().map(letters_model::Block::plain_text).collect();
+    assert!(text.join("\n").contains(TYPED), "with all that was written: {text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_a_share_led_to_a_document_gives_it_no_password() {
+    let (server, _ada, ben, id) = common::planned("protected-owner").await;
+    let answer = ben.post::<()>(&paths::protection(&id), &protect(&lock(PASSWORD))).await;
+    assert_eq!(answer.map_err(|error| error.code), Err(Code::Forbidden), "Ben edits it, and it is Ada's");
+    let file = std::fs::read(server.scratch.0.join("home/ada/Plan.let")).ok();
+    assert!(file.is_none_or(|file| letters_format::peek(Cursor::new(&file)).unwrap().protection.is_none()));
 }

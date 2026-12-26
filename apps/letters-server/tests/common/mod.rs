@@ -310,7 +310,15 @@ impl Raw {
 
 impl Client {
     pub async fn send(&self, method: Method, path: &str, kind: &str, body: Vec<u8>) -> Raw {
+        self.send_with(method, path, kind, body, &[]).await
+    }
+
+    /// As [`Self::send`], with the headers `said` besides.
+    pub async fn send_with(&self, method: Method, path: &str, kind: &str, body: Vec<u8>, said: &[(&str, &str)]) -> Raw {
         let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in said {
+            request = request.header(*name, *value);
+        }
         match (&self.token, self.carrier) {
             (Some(token), Carrier::Bearer) => request = request.header(AUTHORIZATION, format!("Bearer {token}")),
             (Some(token), Carrier::Cookie) => {
