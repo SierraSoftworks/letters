@@ -4146,6 +4146,7 @@ dependencies = [
  "letters-spell",
  "yewi-highlight",
  "yewi-tokens",
+ "zeroize",
 ]
 
 [[package]]

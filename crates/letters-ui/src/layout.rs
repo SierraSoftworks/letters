@@ -109,7 +109,12 @@ impl Layout<'_> {
             Content::Icon { size, .. } => (Size { width: *size, height: *size }, None),
             Content::Input(input) => {
                 let shown = (self.inputs)(id, &input.value);
-                let shaped = self.cache.shape(self.shaper, &shown, &input.style, None);
+                let shaped = if input.masked {
+                    let dots = self.cache.shape(self.shaper, &crate::input::dots(&shown), &input.style, None);
+                    Rc::new(crate::input::mask(&dots, &shown))
+                } else {
+                    self.cache.shape(self.shaper, &shown, &input.style, None)
+                };
                 if shown.is_empty() && !input.placeholder.is_empty() {
                     hint = Some(self.cache.shape(self.shaper, &input.placeholder, &input.style, None));
                 }

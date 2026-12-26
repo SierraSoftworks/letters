@@ -600,7 +600,7 @@ impl<A: App> Ui<A> {
                 let state = self.inputs.entry(id).or_default();
                 match clicks {
                     1 => state.place(&input.value, offset, mods.shift),
-                    2 => state.select_word(&input.value, offset),
+                    2 if !input.masked => state.select_word(&input.value, offset),
                     _ => state.select_all(),
                 }
                 self.restart_blink();
@@ -944,6 +944,8 @@ impl<A: App> Ui<A> {
         let mac = self.keys == Keys::Mac;
         let by_line = mac && mods.primary;
         let by_word = if mac { mods.alt } else { mods.primary };
+        // Where the words of a masked field are is not for anyone to find out by stepping through it.
+        let (by_line, by_word) = (by_line || (by_word && input.masked), by_word && !input.masked);
 
         let motion = match event.key {
             Key::Home => Some(Motion::Start),
@@ -966,6 +968,8 @@ impl<A: App> Ui<A> {
                 state.select_all();
                 None
             }
+            // What is typed into a masked field does not leave it by the clipboard.
+            (Key::Char('c' | 'x'), _) if mods.primary && input.masked => None,
             (Key::Char('c' | 'x'), _) if mods.primary => {
                 let selected = state.selected(value);
                 if !selected.is_empty() {

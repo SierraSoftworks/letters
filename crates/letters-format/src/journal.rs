@@ -124,8 +124,8 @@ impl Journal {
     /// leaves it plain for `None`. Call it as the document is opened with its key, and again whenever a
     /// password is set, changed or removed, before the save that writes the file under the new key.
     ///
-    /// Records sealed under the key held until now are sealed anew. One under a key the journal was never
-    /// given cannot be, and answers [`Error::Protected`] or [`Error::WrongKey`] with the journal untouched.
+    /// Records sealed under the key held until now, or under the new one by an earlier session, are sealed
+    /// anew. One under any other key cannot be, and answers [`Error::Protected`] or [`Error::WrongKey`] with the journal untouched.
     pub fn set_lock(&mut self, files: &mut impl Files, lock: Option<Lock>) -> Result<(), Error> {
         if self.lock == lock {
             return Ok(());
@@ -142,9 +142,13 @@ impl Journal {
             for &(kind, payload) in &read.records {
                 let opened;
                 let (kind, payload) = match (kind, &was) {
-                    (SEALED, None) => return Err(Error::Protected),
-                    (SEALED, Some(was)) => {
-                        opened = was.unseal(&self.about.id, PLACE, payload).ok_or(Error::WrongKey)?;
+                    // A journal opened a moment ago holds what an earlier session sealed under the key
+                    // it is now given, and one whose password changes what it sealed under the last.
+                    (SEALED, _) => {
+                        let keys = [was.as_ref(), self.lock.as_ref()];
+                        let none = if keys.iter().all(Option::is_none) { Error::Protected } else { Error::WrongKey };
+                        let unseal = |lock: &Lock| lock.unseal(&self.about.id, PLACE, payload);
+                        opened = keys.into_iter().flatten().find_map(unseal).ok_or(none)?;
                         opened.split_first().map(|(kind, payload)| (*kind, payload)).ok_or(Error::WrongKey)?
                     }
                     plain => (plain.0, payload),

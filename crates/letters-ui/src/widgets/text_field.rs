@@ -19,6 +19,7 @@ pub struct TextField<M> {
     size: ControlSize,
     mono: bool,
     weight: Option<u16>,
+    masked: bool,
     invalid: bool,
     disabled: bool,
     on_input: Option<Rc<dyn Fn(String) -> M>>,
@@ -38,6 +39,7 @@ impl<M> TextField<M> {
             size: ControlSize::Medium,
             mono: false,
             weight: None,
+            masked: false,
             invalid: false,
             disabled: false,
             on_input: None,
@@ -67,6 +69,13 @@ impl<M> TextField<M> {
     /// The weight the value is set in, for a field that stands where a title did.
     pub fn weight(mut self, weight: u16) -> Self {
         self.weight = Some(weight);
+        self
+    }
+
+    /// Shows a dot for every character, for a password. What is typed cannot be copied out of the field, and
+    /// assistive technology is told the dots.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
 
@@ -142,6 +151,7 @@ impl<M> From<TextField<M>> for Element<M> {
             value: field.value,
             placeholder: field.placeholder,
             style,
+            masked: field.masked,
             on_input: field.on_input,
             on_submit: field.on_submit,
             on_submit_back: field.on_submit_back,
@@ -156,7 +166,7 @@ impl<M> From<TextField<M>> for Element<M> {
         .fg(fg)
         .focused(Look::NONE.with_border(accent))
         .ring(Ring::Field)
-        .role(Role::TextInput)
+        .role(if field.masked { Role::PasswordInput } else { Role::TextInput })
         .label(field.label)
         .disabled(field.disabled);
         if !field.disabled && !read_only && !field.invalid {

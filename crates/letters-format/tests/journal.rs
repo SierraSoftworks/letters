@@ -481,3 +481,32 @@ fn a_protected_documents_journal_replays_with_the_key_the_document_was_opened_wi
     assert!(matches!(journal.keep(&mut state, &unsaved, 1), Err(Error::Protected)));
     assert_eq!(state.files[&journal_name(ID)], before);
 }
+
+#[test]
+fn a_journal_opened_again_takes_the_key_its_records_were_sealed_under() {
+    let (held, other) = (lock("correct horse", 1), lock("battery staple", 2));
+    let (mut folder, mut state) = (shared(), Folder::default());
+    let mut session = Session::open(&folder, &mut state, 2);
+    session.journal.set_lock(&mut state, Some(held.clone())).unwrap();
+    session.copy.lock = Some(held.clone());
+    session.save(&mut folder, &mut state);
+    session.write(&mut state, "Unsaved. ");
+
+    // The next session opens the journal before it has said which key the document has.
+    let (mut journal, _) = Journal::open(&mut state, ID, CREATED, Some(NAME)).unwrap();
+    let before = state.files[&journal_name(ID)].clone();
+    assert!(matches!(journal.set_lock(&mut state, Some(other)), Err(Error::WrongKey)));
+    assert_eq!(state.files[&journal_name(ID)], before, "a key that opens nothing changes nothing");
+    journal.set_lock(&mut state, Some(held.clone())).unwrap();
+
+    // What it then records joins what was there, all of it under the one key.
+    let mut editor = Model::new(document(), ReplicaId::from(5));
+    editor.apply([Op::InsertText { at: Pos::new("p", 0), text: "Later. ".into() }]).unwrap();
+    journal.edits(&mut state, &editor.save()).unwrap();
+    let mut unsaved = Unsaved::read(&mut state, &journal_name(ID)).unwrap().unwrap();
+    unsaved.unlock(&held).unwrap();
+    let mut file = Archive::unlock(Cursor::new(folder.files[NAME].clone()), held.key()).unwrap();
+    let mut copy = WorkingCopy::open(&mut file, ReplicaId::from(4)).unwrap();
+    assert_eq!(copy.replay(&unsaved).unwrap().refused, None);
+    assert!(text(copy.model().doc()).contains("Unsaved. "));
+}

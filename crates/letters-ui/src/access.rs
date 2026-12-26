@@ -169,7 +169,16 @@ fn collect<M>(tree: &Tree<M>, window: &Window<'_>, i: usize, named: bool, siblin
     if let (Content::Input(input), Some(shaped)) = (&n.el.content, &n.shaped) {
         let state = window.inputs.get(&n.id).cloned().unwrap_or_default();
         let shown = state.shown(&input.value);
-        node.set_value(shown.as_str());
+        // A masked field tells the dots it shows. Its stops speak of the value, and the runs of the dots.
+        let told = if input.masked { crate::input::dots(&shown) } else { shown.clone() };
+        let dotted;
+        let run_stops = if input.masked {
+            dotted = crate::input::unmask(shaped);
+            &dotted
+        } else {
+            &**shaped
+        };
+        node.set_value(told.as_str());
         if !input.placeholder.is_empty() {
             node.set_placeholder(input.placeholder.as_str());
         }
@@ -180,7 +189,7 @@ fn collect<M>(tree: &Tree<M>, window: &Window<'_>, i: usize, named: bool, siblin
         } else {
             node.set_read_only();
         }
-        let runs = text_runs(n.id, n.rect, &shown, shaped, out);
+        let runs = text_runs(n.id, n.rect, &told, run_stops, out);
         let position = |offset: usize| {
             let character = shaped.stops.iter().filter(|stop| stop.offset < offset).count();
             let run = (character / RUN).min(runs.len() - 1);

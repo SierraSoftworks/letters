@@ -60,6 +60,7 @@ use crate::pictures::{self, Linked, Linking, PictureState};
 use crate::presence::{Peer, Presence};
 use crate::previews::{self, LinkPreviewFound, Previewing, Previews};
 use crate::print::{Breaking, Paged, Print, Printing};
+use crate::protecting::{self, Protect, Protecting, Unlock};
 use crate::refer::{Picking, Refer};
 use crate::references::{self, Preview, Reference, References};
 use crate::renaming::{Outcome, Rename, Renaming};
@@ -226,6 +227,8 @@ pub enum Message {
     ClosePanel,
     /// Something the Share dialog asks.
     Sharing(Sharing),
+    /// Something the Password dialog asks.
+    Protect(Protect),
     /// Something the Servers dialog asks.
     Servers(Signing),
     /// Something the card that opens a server's documents asks.
@@ -752,6 +755,30 @@ impl Ui<EditorApp> {
         let app = self.app_mut();
         app.browser.signed(&servers);
         app.servers.listed(servers);
+    }
+
+    /// Says whether the document has a password. A shell that keeps passwords says it for every document
+    /// it shows, and again once a [`Request::SetPassword`] is done, which puts the dialog away. The
+    /// Password dialog, which the window offers from then on, asks that request. `None` says that this
+    /// document can have no password, as one a server keeps open for several people.
+    pub fn set_protected(&mut self, protected: Option<bool>) {
+        self.app_mut().protecting.told(protected);
+    }
+
+    /// Says why a [`Request::SetPassword`] could not be done, as the person is to read it.
+    pub fn refuse_password(&mut self, why: &str) {
+        self.app_mut().protecting.refuse(why);
+    }
+
+    /// Says that a document waits for its password, which brings out the prompt for it over whatever
+    /// the window shows: see [`Unlock`]. The prompt asks [`Request::Unlock`] and
+    /// [`Request::CancelUnlock`]. `None` puts it away: the document is open, or is not being opened.
+    pub fn ask_password(&mut self, unlock: Option<Unlock>) {
+        let app = self.app_mut();
+        if unlock.is_some() {
+            app.undialog();
+        }
+        app.protecting.ask(unlock);
     }
 
     /// Says how far a sign-in has come: see [`SignIn`]. `None` says that none is under way any more: it is
@@ -1510,6 +1537,7 @@ pub struct EditorApp {
     shortcuts: bool,
     /// Whether the shell is an application with windows of its own to open, close and quit.
     application: bool,
+    protecting: Protecting,
     servers: Servers,
     browser: Browser,
     /// The address in the link editor while it is open.
@@ -1642,6 +1670,7 @@ impl EditorApp {
             written: false,
             shortcuts: false,
             application: false,
+            protecting: Protecting::default(),
             servers: Servers::default(),
             browser: Browser::default(),
             link: None,
@@ -2545,7 +2574,7 @@ impl EditorApp {
             Act::Run(_) | Act::Load | Act::AlwaysLoad | Act::Panel(Panel::Notes) | Act::Review(_) => true,
             Act::NewDocument | Act::Open | Act::SaveCopy | Act::Export | Act::CleanCopy => true,
             Act::CloseWindow | Act::Quit => true,
-            Act::Settings | Act::Servers | Act::TrustDocument | Act::TrustFolder | Act::Print => true,
+            Act::Settings | Act::Servers | Act::Password | Act::TrustDocument | Act::TrustFolder | Act::Print => true,
             Act::Find | Act::FindStep { .. } | Act::Palette | Act::Shortcuts | Act::Note { .. } => true,
             Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
@@ -2637,6 +2666,8 @@ impl EditorApp {
             Act::Export => Message::Copy(Copying::Open(CopyFormat::Pdf)),
             Act::CleanCopy => Message::Copy(Copying::Open(CopyFormat::Clean)),
             Act::Share => Message::Sharing(Sharing::Open),
+            // Only where the shell keeps passwords, and for someone who writes the document.
+            Act::Password => (self.protecting.offered() && self.writes()).then_some(Message::Protect(Protect::Show))?,
             // Only where the shell signs in to servers.
             Act::Servers => self.servers.offered().then_some(Message::Servers(Signing::Show))?,
             Act::Settings => Message::Settings(Setting::Show),
@@ -2803,6 +2834,7 @@ impl EditorApp {
                 self.commands.close();
                 self.share.close();
                 self.servers.close();
+                self.protecting.close();
                 self.browser.close();
                 if self.grip.release() {
                     self.drop = None;
@@ -3021,6 +3053,7 @@ impl EditorApp {
                 self.commands.close();
                 self.share.close();
                 self.servers.close();
+                self.protecting.close();
                 self.browser.close();
                 if self.grip.release() {
                     self.drop = None;
@@ -3165,6 +3198,7 @@ impl EditorApp {
         self.shortcuts = false;
         self.share.close();
         self.servers.close();
+        self.protecting.close();
         self.browser.close();
     }
 
@@ -5218,7 +5252,13 @@ impl EditorApp {
         // The page is set up by someone who writes on it.
         let setup = MenuItem::new("Page setup").icon(icon::FILE_TEXT).on_select(Message::Styles(Styling::PageSetup));
         let language = MenuItem::new("Language").icon(icon::LANGUAGES).on_select(Message::Written(Writing::Show));
+        let password = MenuItem::new(protecting::TITLE).icon(icon::LOCK).on_select(Message::Protect(Protect::Show));
+        let password = (self.protecting.offered() && self.writes()).then_some(password);
         let more = if self.writes() { more.item(setup).item(language) } else { more };
+        let more = match password {
+            Some(password) => more.item(password),
+            None => more,
+        };
         let more = more.separator();
         let servers = MenuItem::new("Servers").icon(icon::CLOUD).on_select(Message::Servers(Signing::Show));
         let more = if self.servers.offered() { more.item(servers) } else { more };
@@ -5299,6 +5339,9 @@ impl EditorApp {
             tool(icon::ARROW_LEFT, &format!("Back to {listed}")).on_press(Message::Ask(Request::OpenDialog))
         });
         let mut lead: Vec<Element<Message>> = back.map(Into::into).into_iter().chain([page, name]).collect();
+        if self.protecting.protected() {
+            lead.push(protecting::mark());
+        }
 
         // Nothing reaches a server the window is not in session with, whatever was last said of saving.
         let apart = self.connection.as_ref().filter(|connection| **connection != Connection::Live);
@@ -5963,6 +6006,12 @@ impl EditorApp {
                 let served = (self.connection.is_some(), self.zone);
                 self.share.update(asked, served, platform, &mut self.requests);
             }
+            Message::Protect(asked) => {
+                if asked == Protect::Show {
+                    self.undialog();
+                }
+                self.protecting.update(asked, &mut self.requests);
+            }
             Message::Servers(asked) => {
                 if asked == Signing::Show {
                     self.undialog();
@@ -6291,6 +6340,8 @@ impl App for EditorApp {
         let keys = self.shortcuts.then(|| shortcuts::view(self.editor.keymap(), (self.mac, self.application), window));
         let over = over.chain(keys);
         let over = over.chain(self.browser.view(self.servers.signed_in(), window.width));
+        // A document that waits for its password lies over the card it was picked on.
+        let over = over.chain(self.protecting.view());
         let commands = self.commands.open().then(|| {
             let (offers, keymap) = (self.offers(), self.editor.keymap());
             self.commands.view(&offers, keymap, (self.mac, self.application), bar, window)
