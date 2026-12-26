@@ -12,6 +12,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
+use std::sync::Arc;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
@@ -22,7 +23,7 @@ use flate2::write::DeflateEncoder;
 use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Error;
 
@@ -38,40 +39,63 @@ pub const RANDOM: usize = 32 + 32 + 24;
 /// What a wrapped key is bound to, so that it is never taken for anything else the cipher sealed.
 const SLOT: &[u8] = b"letters key slot";
 
+/// Where a shell keeps a key's bytes when ordinary memory will not do: a server keeps them in memory
+/// that is locked and closed between uses. The core has no such memory of its own.
+pub trait Vault: Send + Sync {
+    /// Lends the key to `work`, and to nothing after it returns.
+    fn lend(&self, work: &mut dyn FnMut(&[u8; 32]));
+}
+
 /// The key that encrypts a protected document. Wiped when dropped, and never printed.
 #[derive(Clone)]
-pub struct Key([u8; 32]);
+pub struct Key(Kept);
+
+#[derive(Clone)]
+enum Kept {
+    Here(Zeroizing<[u8; 32]>),
+    Vault(Arc<dyn Vault>),
+}
 
 impl Key {
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        Self(Kept::Here(Zeroizing::new(bytes)))
     }
 
-    /// The key itself, for a shell that hands it to a server. Wipe any copy made of it.
-    pub fn bytes(&self) -> &[u8; 32] {
-        &self.0
+    /// A key whose bytes `vault` keeps. They are borrowed for each use and copied nowhere that outlives it.
+    pub fn kept(vault: Arc<dyn Vault>) -> Self {
+        Self(Kept::Vault(vault))
     }
 
-    /// One key per use, so that no two uses share key material.
-    fn derive(&self, label: &str) -> [u8; 32] {
+    /// Lends the key itself to `work`, for a shell that hands it to a server or keeps it in a vault. Wipe
+    /// any copy made of it. `work` must not use another key: two keys may share a vault that lends one at
+    /// a time.
+    pub fn with<T>(&self, work: impl FnOnce(&[u8; 32]) -> T) -> T {
+        match &self.0 {
+            Kept::Here(bytes) => work(bytes),
+            Kept::Vault(vault) => {
+                let (mut work, mut done) = (Some(work), None);
+                vault.lend(&mut |bytes| done = work.take().map(|work| work(bytes)));
+                done.expect("a vault lends its key once")
+            }
+        }
+    }
+
+    /// One key per use, so that no two uses share key material. Wiped when dropped.
+    fn derive(&self, label: &str) -> Zeroizing<[u8; 32]> {
         // The first block of HKDF-Expand over SHA-256, with the label as its info.
-        let mut mac = mac(&self.0);
+        let mut mac = self.with(|bytes| mac(bytes));
         mac.update(label.as_bytes());
         mac.update(&[1]);
-        mac.finalize().into_bytes().into()
-    }
-}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        self.0.zeroize();
+        Zeroizing::new(mac.finalize().into_bytes().into())
     }
 }
 
 impl PartialEq for Key {
-    /// Compares every byte whatever the outcome, so that timing says nothing of where two keys differ.
+    /// Compares what the two keys derive, byte for byte whatever the outcome: timing says nothing of
+    /// where they differ, and neither key is lent while the other is.
     fn eq(&self, other: &Self) -> bool {
-        self.0.iter().zip(&other.0).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+        let (ours, theirs) = (self.derive("same"), other.derive("same"));
+        ours.iter().zip(theirs.iter()).fold(0, |all, (a, b)| all | (a ^ b)) == 0
     }
 }
 
@@ -111,11 +135,11 @@ impl Cost {
         }
         let bad = |error: argon2::Error| Error::Manifest(format!("the password cannot be checked: {error}"));
         let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32)).map_err(bad)?;
-        let mut key = [0; 32];
+        let mut key = Zeroizing::new([0; 32]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(password, salt, &mut key)
+            .hash_password_into(password, salt, &mut *key)
             .map_err(bad)?;
-        Ok(Key(key))
+        Ok(Key(Kept::Here(key)))
     }
 }
 
@@ -130,11 +154,10 @@ pub struct Slot {
 
 impl Slot {
     fn open(&self, password: &[u8]) -> Result<Key, Error> {
-        let under = self.cost.stretch(password, &self.salt)?;
-        let cipher = XChaCha20Poly1305::new((&under.0).into());
+        let cipher = self.cost.stretch(password, &self.salt)?.with(|under| XChaCha20Poly1305::new(under.into()));
         let wrapped = Payload { msg: &self.wrapped, aad: SLOT };
         let mut key = cipher.decrypt(&XNonce::from(self.nonce), wrapped).map_err(|_| Error::WrongPassword)?;
-        let taken = <[u8; 32]>::try_from(key.as_slice()).map(Key).map_err(|_| Error::WrongPassword);
+        let taken = <[u8; 32]>::try_from(key.as_slice()).map(Key::from_bytes).map_err(|_| Error::WrongPassword);
         key.zeroize();
         taken
     }
@@ -217,12 +240,11 @@ impl Lock {
     pub fn new(password: &[u8], cost: Cost, random: &[u8; RANDOM]) -> Result<Self, Error> {
         let (key, rest) = random.split_at(32);
         let (salt, nonce) = rest.split_at(32);
-        let key = Key(key.try_into().expect("32 bytes"));
+        let key = Key::from_bytes(key.try_into().expect("32 bytes"));
         let nonce: [u8; 24] = nonce.try_into().expect("24 bytes");
-        let under = cost.stretch(password, salt)?;
-        let cipher = XChaCha20Poly1305::new((&under.0).into());
-        let wrapped = cipher
-            .encrypt(&XNonce::from(nonce), Payload { msg: &key.0, aad: SLOT })
+        let cipher = cost.stretch(password, salt)?.with(|under| XChaCha20Poly1305::new(under.into()));
+        let wrapped = key
+            .with(|key| cipher.encrypt(&XNonce::from(nonce), Payload { msg: key, aad: SLOT }))
             .map_err(|_| Error::Manifest("the key could not be wrapped".into()))?;
         let slot = Slot { cost, salt: salt.to_vec(), nonce, wrapped };
         Ok(Self { key, protection: Protection { slots: vec![slot] } })
@@ -255,7 +277,7 @@ impl Lock {
 
     /// The name an entry goes by in the zip.
     pub(crate) fn name(&self, entry: &str) -> String {
-        let mut mac = mac(&self.key.derive("names"));
+        let mut mac = mac(&*self.key.derive("names"));
         mac.update(entry.as_bytes());
         format!("data/{}", hex(&mac.finalize().into_bytes()[..16]))
     }
@@ -264,7 +286,7 @@ impl Lock {
     pub(crate) fn seal(&self, name: &str, plain: &[u8]) -> Vec<u8> {
         // The nonce follows from the place and the content, so the same content seals to the same bytes
         // and no nonce ever meets two contents.
-        let mut mac = mac(&self.key.derive("nonces"));
+        let mut mac = mac(&*self.key.derive("nonces"));
         mac.update(name.as_bytes());
         mac.update(&[0]);
         mac.update(&Sha256::digest(plain));
@@ -274,7 +296,7 @@ impl Lock {
         packed.write_all(plain).expect("writing to memory does not fail");
         let packed = packed.finish().expect("writing to memory does not fail");
 
-        let cipher = XChaCha20Poly1305::new((&self.key.derive("entries")).into());
+        let cipher = XChaCha20Poly1305::new((&*self.key.derive("entries")).into());
         let bound = name.as_bytes();
         let mut out = Vec::with_capacity(PREFIX + packed.len() + (packed.len() / CHUNK + 1) * TAG);
         out.extend_from_slice(&prefix);
@@ -293,7 +315,7 @@ impl Lock {
     pub(crate) fn unseal(&self, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
         let (prefix, chunks) = sealed.split_at_checked(PREFIX)?;
         let prefix: [u8; PREFIX] = prefix.try_into().ok()?;
-        let cipher = XChaCha20Poly1305::new((&self.key.derive("entries")).into());
+        let cipher = XChaCha20Poly1305::new((&*self.key.derive("entries")).into());
         let bound = name.as_bytes();
         let chunks: Vec<&[u8]> = chunks.chunks(CHUNK + TAG).collect();
         let mut packed = Vec::with_capacity(sealed.len());

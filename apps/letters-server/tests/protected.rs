@@ -44,7 +44,7 @@ async fn protected(name: &str) -> (Server, Client, String) {
 fn key(opened: &Opened, password: &[u8]) -> Option<Unlock> {
     let protection = Protection::from_json(opened.protection.as_ref()?).unwrap();
     let lock = Lock::open(&protection, password).ok()?;
-    Some(Unlock { key: lock.key().bytes().iter().map(|byte| format!("{byte:02x}")).collect() })
+    Some(Unlock { key: lock.key().with(|key| key.iter().map(|byte| format!("{byte:02x}")).collect()) })
 }
 
 /// Hands over the key for `password` as `who`.

@@ -171,7 +171,7 @@ impl Client {
     /// Hands the server the key of the protected document `id`, which it keeps for this sign-in. The
     /// password it was derived from stays on this device.
     pub fn unlock(&self, token: &str, id: &str, key: &Key) -> Result<(), Refused> {
-        let mut unlock = Unlock { key: key.bytes().iter().map(|byte| format!("{byte:02x}")).collect() };
+        let mut unlock = Unlock { key: key.with(|key| key.iter().map(|byte| format!("{byte:02x}")).collect()) };
         let body = serde_json::to_vec(&unlock).map_err(|error| Refused::Unreachable(error.to_string()));
         unlock.key.zeroize();
         let mut body = body?;

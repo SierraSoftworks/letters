@@ -30,7 +30,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub use journal::{Journal, Mark, Unsaved, is_journal, journal_name};
 pub use name::{file_name, suggested_name};
-pub use protect::{Cost, Key, Lock, Protection, RANDOM, Slot};
+pub use protect::{Cost, Key, Lock, Protection, RANDOM, Slot, Vault};
 pub use save::{DiskCopy, Files, Replica, Save, Saved, Stamp, conflict_copy_of, save};
 pub use working::{Check, OPLOG, Reading, Replayed, WorkingCopy};
 

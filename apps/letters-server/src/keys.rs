@@ -1,15 +1,16 @@
 //! The keys of protected documents, as the sign-ins that typed their passwords handed them over.
 //!
-//! A key is kept for one sign-in and one document, and goes when the sign-in ends. While it waits it
-//! lies in memory that is locked into RAM, fenced by guard pages and closed to reading and writing but
-//! for the moment a key is put in or taken out. A room that is open holds a copy of its document's key
-//! in ordinary memory, wiped when the room closes: that is what a save seals the file with.
+//! A key is kept for one sign-in and one document, and goes when the sign-in ends. It lies in memory
+//! that is locked into RAM, fenced by guard pages and closed to reading and writing but for the moment
+//! it is lent to a seal or an opening. A room that is open holds the same place in that memory, not a
+//! copy: the place is wiped when neither a sign-in nor a room holds it.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use letters_format::Key;
+use letters_format::{Key, Vault};
 use letters_guard::Guarded;
+use zeroize::Zeroizing;
 
 /// The length of a key.
 const KEY: usize = 32;
@@ -18,14 +19,71 @@ const SLOTS: usize = (4096 - 16) / KEY;
 /// How many pages there may be. Past that the key that was used longest ago gives way.
 const PAGES: usize = 8;
 
+/// The guarded pages, and which of their places hold a key.
+#[derive(Default)]
+struct Pool {
+    pages: Mutex<Vec<(Guarded, [bool; SLOTS])>>,
+}
+
+impl Pool {
+    fn pages(&self) -> MutexGuard<'_, Vec<(Guarded, [bool; SLOTS])>> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Puts `key` in a free place. `None` when every place is held or the system gives no memory.
+    fn put(self: &Arc<Self>, key: &Key) -> Option<Key> {
+        // Copied out first: the key may lie in this pool, which lends one key at a time.
+        let bytes = key.with(|bytes| Zeroizing::new(*bytes));
+        let mut pages = self.pages();
+        let free = |pages: &[(Guarded, [bool; SLOTS])]| {
+            pages.iter().enumerate().find_map(|(page, (_, taken))| Some((page, taken.iter().position(|taken| !taken)?)))
+        };
+        let (page, at) = match free(&pages) {
+            Some(free) => free,
+            None if pages.len() < PAGES => {
+                pages.push((Guarded::new(SLOTS * KEY)?, [false; SLOTS]));
+                (pages.len() - 1, 0)
+            }
+            None => return None,
+        };
+        let (block, taken) = &mut pages[page];
+        block.with(|block| block[at * KEY..][..KEY].copy_from_slice(&*bytes));
+        taken[at] = true;
+        Some(Key::kept(Arc::new(Place { pool: self.clone(), page, at })))
+    }
+}
+
+/// One key's place in the pool, wiped and free again when the last holder lets go.
+struct Place {
+    pool: Arc<Pool>,
+    page: usize,
+    at: usize,
+}
+
+impl Vault for Place {
+    fn lend(&self, work: &mut dyn FnMut(&[u8; KEY])) {
+        let mut pages = self.pool.pages();
+        pages[self.page].0.with(|block| work(block[self.at * KEY..][..KEY].try_into().expect("a key's length")));
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut pages = self.pool.pages();
+        let (block, taken) = &mut pages[self.page];
+        block.with(|block| block[self.at * KEY..][..KEY].fill(0));
+        taken[self.at] = false;
+    }
+}
+
 #[derive(Default)]
 pub struct Keys {
+    pool: Arc<Pool>,
     held: Mutex<Held>,
 }
 
 #[derive(Default)]
 struct Held {
-    pages: Vec<Guarded>,
     /// By sign-in and document id.
     slots: HashMap<(String, String), Slot>,
     /// Counts the uses, to tell which key was used longest ago.
@@ -33,84 +91,57 @@ struct Held {
 }
 
 struct Slot {
-    page: usize,
-    at: usize,
+    key: Key,
     used: u64,
     /// When the sign-in ends, renewed or not.
     ends: u64,
 }
 
-impl Held {
-    /// A slot nothing is kept in: a free one, one of a new page, or that of the key used longest ago.
-    fn free(&mut self) -> Option<(usize, usize)> {
-        let taken = |page: usize, at: usize| self.slots.values().any(|slot| slot.page == page && slot.at == at);
-        let all = (0..self.pages.len()).flat_map(|page| (0..SLOTS).map(move |at| (page, at)));
-        if let Some(free) = all.into_iter().find(|&(page, at)| !taken(page, at)) {
-            return Some(free);
-        }
-        if self.pages.len() < PAGES {
-            self.pages.push(Guarded::new(SLOTS * KEY)?);
-            return Some((self.pages.len() - 1, 0));
-        }
-        let oldest = self.slots.iter().min_by_key(|(_, slot)| slot.used).map(|(key, _)| key.clone())?;
-        self.slots.remove(&oldest).map(|slot| (slot.page, slot.at))
-    }
-
-    fn drop_where(&mut self, gone: impl Fn(&(String, String), &Slot) -> bool) {
-        let pages = &mut self.pages;
-        self.slots.retain(|key, slot| {
-            let gone = gone(key, slot);
-            if gone {
-                pages[slot.page].with(|bytes| bytes[slot.at * KEY..][..KEY].fill(0));
-            }
-            !gone
-        });
-    }
-}
-
 impl Keys {
-    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keeps the key of the document `id` for the sign-in `signed`, which ends at `ends`. `false` when
-    /// the system gave no memory to keep it in.
+    /// there is no memory to keep it in: the system gave none, or open rooms hold every place.
     pub fn keep(&self, signed: &str, id: &str, key: &Key, ends: u64) -> bool {
         let mut held = self.held();
         held.uses += 1;
         let used = held.uses;
         let named = (signed.to_owned(), id.to_owned());
-        let place = held.slots.get(&named).map(|slot| (slot.page, slot.at)).or_else(|| held.free());
-        let Some((page, at)) = place else { return false };
-        held.pages[page].with(|bytes| bytes[at * KEY..][..KEY].copy_from_slice(key.bytes()));
-        held.slots.insert(named, Slot { page, at, used, ends });
+        // A password that was changed replaces the key.
+        held.slots.remove(&named);
+        let key = self.pool.put(key).or_else(|| {
+            // The key used longest ago gives way.
+            let oldest = held.slots.iter().min_by_key(|(_, slot)| slot.used).map(|(named, _)| named.clone())?;
+            held.slots.remove(&oldest);
+            self.pool.put(key)
+        });
+        let Some(key) = key else { return false };
+        held.slots.insert(named, Slot { key, used, ends });
         true
     }
 
-    /// The key the sign-in `signed` handed over for the document `id`, while that sign-in lasts.
+    /// The key the sign-in `signed` handed over for the document `id`, while that sign-in lasts. It
+    /// stays where it is kept: what comes back borrows it for each use.
     pub fn of(&self, signed: &str, id: &str, now: u64) -> Option<Key> {
         let mut held = self.held();
-        held.drop_where(|_, slot| slot.ends <= now);
+        held.slots.retain(|_, slot| slot.ends > now);
         held.uses += 1;
         let used = held.uses;
         let slot = held.slots.get_mut(&(signed.to_owned(), id.to_owned()))?;
         slot.used = used;
-        let (page, at) = (slot.page, slot.at);
-        let mut key = [0; KEY];
-        held.pages[page].with(|bytes| key.copy_from_slice(&bytes[at * KEY..][..KEY]));
-        let kept = Key::from_bytes(key);
-        key.fill(0);
-        Some(kept)
+        Some(slot.key.clone())
     }
 
     /// Forgets the key of one document, as its sign-in asks.
     pub fn forget(&self, signed: &str, id: &str) {
-        self.held().drop_where(|(theirs, document), _| theirs == signed && document == id);
+        self.held().slots.remove(&(signed.to_owned(), id.to_owned()));
     }
 
     /// Forgets every key of a sign-in that ended.
     pub fn signed_out(&self, signed: &str) {
-        self.held().drop_where(|(theirs, _), _| theirs == signed);
+        self.held().slots.retain(|(theirs, _), _| theirs != signed);
     }
 }
 
@@ -152,6 +183,20 @@ mod tests {
             assert!(keys.of("ada", "plan", 100).is_none(), "{why}");
             assert!(keys.of("ben", "plan", 100).is_some(), "{why}: another sign-in keeps its own");
         }
+    }
+
+    #[test]
+    fn a_key_a_room_took_stays_whole_in_its_place_after_its_sign_in_ended() {
+        let keys = Keys::default();
+        keys.keep("ada", "plan", &key(1), 100);
+        let rooms = keys.of("ada", "plan", 10).expect("the key that was kept");
+        keys.signed_out("ada");
+        // Other keys come and go meanwhile, and none lands on the room's place.
+        for n in 0..SLOTS {
+            keys.keep("ben", &n.to_string(), &key(2), 100);
+        }
+        assert!(rooms == key(1));
+        assert!(keys.of("ada", "plan", 10).is_none());
     }
 
     #[test]
