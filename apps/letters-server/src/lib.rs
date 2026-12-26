@@ -36,6 +36,7 @@ pub mod fonts;
 pub mod home;
 pub mod ids;
 pub mod import;
+pub mod keys;
 pub mod library;
 pub mod links;
 pub mod logs;
@@ -83,6 +84,8 @@ pub struct App {
     pub library: Library,
     pub provider: Provider,
     pub rooms: Rooms,
+    /// The keys of protected documents that sign-ins handed over.
+    pub keys: keys::Keys,
     /// The browser's editor, when the server was built with one. Without it a browser reads.
     pub editor: Option<Editor>,
     pub fetches: Fetches,
@@ -115,6 +118,7 @@ impl App {
             library,
             provider,
             rooms,
+            keys: keys::Keys::default(),
             editor,
             fetches,
             fonts: fonts::web(),

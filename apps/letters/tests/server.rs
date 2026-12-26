@@ -119,6 +119,8 @@ fn opened() -> Opened {
         last_seen: None,
         style: None,
         notes: None,
+        protection: None,
+        locked: false,
     }
 }
 
@@ -140,6 +142,7 @@ fn entry(name: &str, folder: &str, id: &str) -> Entry {
         role: Role::Owner,
         contributors: Vec::new(),
         tags: Vec::new(),
+        protected: false,
     }
 }
 

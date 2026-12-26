@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use letters_api::{Action, Code, Role};
-use letters_format::{ASSETS, Archive, Error, Files, Reading, Save, Saved, Unsaved, is_journal};
+use letters_format::{ASSETS, Archive, Error, Files, Key, Reading, Save, Saved, Unsaved, is_journal};
 use letters_sync::{Access, ClientMessage, LOOK_EVERY, Outbound, Refusal as Ended, Room, SessionId, SetAside};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
@@ -212,12 +212,14 @@ impl Rooms {
         }
     }
 
-    /// Does `work` in the room of the file at `place`, which is opened if it is not open.
+    /// Does `work` in the room of the file at `place`, which is opened if it is not open. `key` is the one
+    /// whoever asks handed over for the document: a protected file's room opens with it, and a room that
+    /// is open under a key lets in nobody who has not handed over the same.
     fn within<T>(
         &self,
         app: &Shared,
-        root: &Root,
-        place: &Place,
+        (root, place): (&Root, &Place),
+        held: Option<&Key>,
         work: impl FnOnce(&mut Hosted, u64) -> Answer<T>,
     ) -> Answer<(Arc<Open>, T)> {
         let key = key(root, place);
@@ -231,7 +233,7 @@ impl Rooms {
             };
             let mut state = lock(&open.state);
             if matches!(*state, State::Opening) {
-                match Hosted::open(self, root, place, None, self.now()) {
+                match Hosted::open(self, root, place, None, held, self.now()) {
                     Ok(hosted) => {
                         *state = State::Open(Box::new(hosted));
                         tokio::spawn(keep(app.clone(), open.clone()));
@@ -250,6 +252,10 @@ impl Rooms {
                 self.forget(&key, &open);
                 continue;
             }
+            let work = |hosted: &mut Hosted, now: u64| {
+                let locked = hosted.room.copy().lock.as_ref().is_some_and(|lock| held != Some(lock.key()));
+                if locked { Err(Refusal::locked()) } else { work(hosted, now) }
+            };
             let done = open.act(self, &mut state, work);
             drop(state);
             let failed = || Refusal::new(Code::Internal, "The server failed while answering.");
@@ -303,7 +309,14 @@ impl Rooms {
     ///
     /// A picture no edit ever names stays with the room, so a room holds only so many bytes of them: a
     /// device could otherwise fill the server's memory with pictures of no document.
-    pub fn add_asset(&self, app: &Shared, root: &Root, place: &Place, name: &str, bytes: Vec<u8>) -> Answer<()> {
+    pub fn add_asset(
+        &self,
+        app: &Shared,
+        (root, place): (&Root, &Place),
+        key: Option<&Key>,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Answer<()> {
         let most = self.waiting;
         let handed = |hosted: &mut Hosted, now: u64| {
             // What an edit has named since is the document's own, and waits no more.
@@ -329,7 +342,7 @@ impl Rooms {
             hosted.linger = now + LINGER;
             Ok(())
         };
-        self.within(app, root, place, handed).map(|_| ())
+        self.within(app, (root, place), key, handed).map(|_| ())
     }
 
     /// Does `work`, which moves or renames the file or folder at `from` to `to`, or throws it away when
@@ -560,7 +573,9 @@ impl Rooms {
         if lock(&self.open).contains_key(&key) {
             return false;
         }
-        let mut hosted = match Hosted::open(self, root, place, Some(journal.to_owned()), now) {
+        // No key is at hand as the server starts: a protected document's journal waits for the first
+        // sign-in that hands its key over, whose room takes the journal with it.
+        let mut hosted = match Hosted::open(self, root, place, Some(journal.to_owned()), None, now) {
             Ok(hosted) => hosted,
             Err(refusal) => {
                 warn(&format!("the journal {journal} could not be taken to its file: {}", refusal.0.message));
@@ -641,7 +656,8 @@ fn left_in(path: &Path, state: &mut Folder) -> Option<Unsaved> {
 fn holds(root: &Root, place: &Place, id: &str) -> bool {
     let (folder, name) = place.split();
     let file = root.folder(&folder).and_then(|folder| folder.open(name));
-    file.ok().and_then(|file| Archive::open(BufReader::new(file)).ok()).is_some_and(|file| file.manifest().id == id)
+    // Read in the clear, which a protected file says it in too.
+    file.ok().and_then(|file| letters_format::peek(BufReader::new(file)).ok()).is_some_and(|file| file.id == id)
 }
 
 impl Open {
@@ -700,12 +716,19 @@ impl Open {
 impl Hosted {
     /// Opens a room over the file at `place`, with the journal folder `journal`, or one that was left
     /// for the document, or a new one.
-    fn open(rooms: &Rooms, root: &Root, place: &Place, journal: Option<String>, now: u64) -> Answer<Self> {
+    fn open(
+        rooms: &Rooms,
+        root: &Root,
+        place: &Place,
+        journal: Option<String>,
+        key: Option<&Key>,
+        now: u64,
+    ) -> Answer<Self> {
         let (folder, name) = place.split();
         let mut folder = root.folder(&folder)?;
         // How the file looks before it is read: the room reads it again only once a writer has changed it.
         let stamp = Files::stamp(&mut folder, name).ok().flatten();
-        let mut archive = Archive::open(BufReader::new(folder.open(name)?))?;
+        let mut archive = Archive::open_with(BufReader::new(folder.open(name)?), key)?;
         // A replica of this room's own: what it settles between two devices is written under it. Any
         // writer of the folder may have left the file, so its history is checked before it is loaded,
         // unless the index knows these very bytes to be sound.
@@ -994,7 +1017,8 @@ impl App {
         let reach = self.reached(who, found, id);
         let (to, from) = mpsc::channel(BACKLOG);
         let (signed, person) = (who.session.clone(), who.person.username.clone());
-        let (open, session) = self.rooms.within(self, &found.root, &found.place, |hosted, now| {
+        let key = self.key(who, id);
+        let (open, session) = self.rooms.within(self, (&found.root, &found.place), key.as_ref(), |hosted, now| {
             if hosted.lost {
                 return Err(Refusal::not_found());
             }

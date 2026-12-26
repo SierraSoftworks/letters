@@ -402,7 +402,7 @@ async fn a_copy_whose_document_left_its_place_while_it_was_read_is_merged_nowher
             }
             let before = server.scratch.names("family");
 
-            let merged = server.app.merge_read(&found, &id, read);
+            let merged = server.app.merge_read(&found, &id, read, None);
             assert_eq!(merged.err().map(|refusal| refusal.code()), Some(Code::Stale), "{what}");
             assert_eq!(server.scratch.names("family"), before, "{what}: nothing is written where it was");
             let there = [(meanwhile != "thrown away").then_some(&id), other.as_ref()];

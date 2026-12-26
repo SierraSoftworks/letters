@@ -24,7 +24,7 @@ mod sharing;
 
 pub use documents::{
     Entry, EntryKind, Export, Fetch, Listing, Move, NewDocument, NewFolder, Opened, Preview, Rename, Seen, Space,
-    SpaceKind, Tag, Trashed, Trust,
+    SpaceKind, Tag, Trashed, Trust, Unlock,
 };
 pub use error::{Code, Error};
 pub use search::{FILTERS, Query, fold};

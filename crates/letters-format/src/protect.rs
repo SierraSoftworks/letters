@@ -173,7 +173,8 @@ pub struct Protection {
 }
 
 impl Protection {
-    pub(crate) fn to_json(&self) -> Value {
+    /// As the manifest holds it, which is also how a server hands it to a shell that is to derive the key.
+    pub fn to_json(&self) -> Value {
         let mut map = Map::new();
         map.insert("cipher".into(), "xchacha20-poly1305".into());
         map.insert("chunk".into(), CHUNK.into());
@@ -181,7 +182,8 @@ impl Protection {
         Value::Object(map)
     }
 
-    pub(crate) fn from_json(value: &Value) -> Result<Self, Error> {
+    /// Reads what [`Self::to_json`] wrote. Costs beyond what this build will spend are refused.
+    pub fn from_json(value: &Value) -> Result<Self, Error> {
         let bad = |message: &str| Error::Manifest(message.into());
         // A cipher this build does not know is a newer build's, whose file is never set aside as damaged.
         if value["cipher"].is_string() && value["cipher"] != "xchacha20-poly1305" {

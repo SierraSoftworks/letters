@@ -111,7 +111,9 @@ impl App {
             Ok(ended)
         })?;
         if let Some(ended) = ended {
-            self.rooms.signed_out(&ended.named(&key));
+            let signed = ended.named(&key);
+            self.rooms.signed_out(&signed);
+            self.keys.signed_out(&signed);
         }
         Ok(())
     }

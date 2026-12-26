@@ -16,12 +16,13 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use letters_api::{
     Action, Allows, Code, Entry, EntryKind, Fetch, Listing, Move, NewDocument, NewFolder, Opened, PROTOCOL, Person,
-    Preview, Rename, Renewal, Role, Server, Settings, Space, Tag, Token, Trashed, Trust, paths,
+    Preview, Rename, Renewal, Role, Server, Settings, Space, Tag, Token, Trashed, Trust, Unlock, paths,
 };
-use letters_format::{ASSETS, Archive, MIMETYPE, NOTES, Reading, STYLE, file_name};
+use letters_format::{ASSETS, Archive, Key, MIMETYPE, NOTES, Reading, STYLE, file_name};
 use letters_model::{Document, ReplicaId};
 use serde::Deserialize;
 use serde_json::Value;
+use zeroize::Zeroize;
 
 use crate::config::Log;
 use crate::error::{Answer, Refusal};
@@ -76,6 +77,7 @@ pub fn routes() -> Router<Shared> {
             "/api/v1/documents/{id}/file",
             get(file).put(merge_file).layer(DefaultBodyLimit::max(limits.document as usize)),
         )
+        .route("/api/v1/documents/{id}/unlock", post(unlock).delete(lock))
         .route("/api/v1/documents/{id}/rename", post(rename))
         .route("/api/v1/documents/{id}/move", post(relocate))
         .route("/api/v1/documents/{id}/trash", post(trash))
@@ -312,6 +314,25 @@ async fn document(State(app): State<Shared>, Reader(who): Reader, Path(id): Path
     blocking(move || app.opened(&who, &id, false).map(Json)).await
 }
 
+/// `POST`: the key of a protected document, which the device derived from its password. It is tried on
+/// the file and kept for this sign-in, so that the server can read and write the document while the
+/// sign-in lasts. The password itself is never sent.
+async fn unlock(
+    State(app): State<Shared>,
+    Reader(who): Reader,
+    Path(id): Path<String>,
+    Json(unlock): Json<Unlock>,
+) -> Answer<StatusCode> {
+    blocking(move || app.unlock(&who, &id, &unlock)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE`: forgets the key this sign-in handed over for the document.
+async fn lock(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<String>) -> Answer<StatusCode> {
+    app.keys.forget(&who.session, &id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn file(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<String>) -> Answer<Response> {
     let (name, bytes) = blocking(move || {
         let found = app.locate(&who, &id)?;
@@ -328,7 +349,7 @@ async fn file(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<Str
         // The history can show text that was since taken out. Whoever has no more than a link gets the
         // document as it stands.
         let bytes = match found.by_link() {
-            true => app.library.clean(&found.root, &found.place, app.now())?,
+            true => app.library.clean(&found.root, &found.place, app.key(&who, &id).as_ref(), app.now())?,
             false => app.library.bytes(&found.root, &found.place)?,
         };
         Ok((found.place.name().to_owned(), bytes))
@@ -347,7 +368,7 @@ pub(crate) fn attached(name: &str) -> String {
 async fn assets(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<String>) -> Answer<Json<Vec<String>>> {
     blocking(move || {
         let found = app.locate(&who, &id)?;
-        let archive = app.library.open(&found.root, &found.place)?;
+        let archive = app.read(&who, &found, &id)?;
         // The file's, and the ones its room holds that the file is yet to get.
         let mut names: Vec<String> = archive.names().map(str::to_owned).collect();
         names.extend(app.rooms.assets(&found.root, &found.place));
@@ -373,11 +394,13 @@ async fn asset(
     let bytes = blocking(move || {
         let found = app.locate(&who, &id)?;
         let entry = asset_entry(&name)?;
+        // Opened first: a protected document's pictures are for whoever handed over its key.
+        let mut file = app.read(&who, &found, &id)?;
         // A picture that was only just handed over is in the document's room before it is in the file.
         if let Some(bytes) = app.rooms.asset(&found.root, &found.place, &entry) {
             return Ok(bytes);
         }
-        app.library.open(&found.root, &found.place)?.read(&entry)?.ok_or_else(Refusal::not_found)
+        file.read(&entry)?.ok_or_else(Refusal::not_found)
     })
     .await?;
     // The bytes say what they are. A picture is shown, and nothing else is ever run or rendered.
@@ -476,10 +499,11 @@ async fn add_asset(
             return Err(Refusal::invalid("That is not a picture Letters can show."));
         }
         // The same bytes go by the same name, so one the file holds is not taken twice.
-        if app.library.open(&found.root, &found.place)?.names().any(|held| held == entry) {
+        if app.read(&who, &found, &id)?.names().any(|held| held == entry) {
             return Ok(());
         }
-        app.rooms.add_asset(&app, &found.root, &found.place, &entry, bytes.into())
+        let key = app.key(&who, &id);
+        app.rooms.add_asset(&app, (&found.root, &found.place), key.as_ref(), &entry, bytes.into())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -664,6 +688,7 @@ impl App {
                 role: told.role,
                 contributors: Vec::new(),
                 tags: vec![Tag::Unimported { beside: beside.map(|row| row.place.as_str().to_owned()) }],
+                protected: false,
             };
             match beside {
                 Some(row) => under.push((row.place.as_str().to_owned(), entry)),
@@ -753,7 +778,13 @@ impl App {
             return Err(Refusal::forbidden("You can read this space, but not add to it."));
         }
         let (root, folder) = (self.root(who, space)?, Place::parse(folder)?);
-        let unread = |_| Refusal::invalid("That file could not be read as a Letters document.");
+        let unread = |error| match error {
+            letters_format::Error::Protected => Refusal::invalid(
+                "A document protected with a password cannot be handed to a server yet. Take its password \
+                 off, and set it again once the document is on the server.",
+            ),
+            _ => Refusal::invalid("That file could not be read as a Letters document."),
+        };
         let mut theirs = Archive::open(std::io::Cursor::new(file)).map_err(unread)?;
         // Whoever wrote it, its history is tried before any room loads it.
         read(&mut theirs)?;
@@ -931,20 +962,31 @@ impl App {
     pub fn merge(&self, who: &Signed, id: &str, file: &[u8]) -> Answer<()> {
         let found = self.locate(who, id)?;
         found.must(Role::Editor)?;
-        let mut theirs = Archive::open(std::io::Cursor::new(file))?;
+        // A protected document takes a copy from whoever handed over its key, under that key.
+        let key = self.key(who, id);
+        drop(self.read(who, &found, id)?);
+        let mut theirs = Archive::open_with(std::io::Cursor::new(file), key.as_ref())?;
         // A copy made by hand that became a document of its own is not this one any more.
         if theirs.manifest().id != id {
             return Err(Refusal::invalid("That file is of another document."));
         }
-        self.merge_read(&found, id, read(&mut theirs)?)
+        self.merge_read(&found, id, read(&mut theirs)?, key.as_ref())
     }
 
     /// Merges a copy that was read into the document `id`, which was found at `found` before the read:
     /// through its room when it is open, and into its file otherwise. A long history takes a while to
     /// read, so the copy is read with nothing held, and the document may have been moved or thrown away
     /// by now: the copy is then refused, and merged nowhere.
-    pub fn merge_read<R: Read + Seek>(&self, found: &Found, id: &str, theirs: Reading<'_, R>) -> Answer<()> {
-        let beside = |theirs| self.library.merge(&self.store, &found.root, &found.place, id, theirs, self.now());
+    ///
+    /// `key` is the one the document's file is read with, where it is protected.
+    pub fn merge_read<R: Read + Seek>(
+        &self,
+        found: &Found,
+        id: &str,
+        theirs: Reading<'_, R>,
+        key: Option<&Key>,
+    ) -> Answer<()> {
+        let beside = |theirs| self.library.merge(&self.store, (&found.root, &found.place), id, theirs, key, self.now());
         self.rooms.merge(&found.root, &found.place, id, theirs, beside)
     }
 
@@ -954,10 +996,12 @@ impl App {
         let found = self.locate(who, id)?;
         found.must(Role::Editor)?;
         let rows = self.library.list(&self.store, &found.root, &found.place.split().0)?;
+        let key = self.key(who, id);
+        drop(self.read(who, &found, id)?);
         let mut merged = Vec::new();
         for copy in rows.iter().filter(|row| row.copy_of.as_ref() == Some(&found.place)) {
-            let mut theirs = self.library.open(&found.root, &copy.place)?;
-            self.merge_read(&found, id, read(&mut theirs)?)?;
+            let mut theirs = self.library.open_with(&found.root, &copy.place, key.as_ref())?;
+            self.merge_read(&found, id, read(&mut theirs)?, key.as_ref())?;
             // Closed before it is moved, which a folder on Windows asks for.
             drop(theirs);
             self.library.trash(&self.store, &found.root, &copy.place, self.now())?;
@@ -1002,6 +1046,48 @@ impl App {
     }
 
     /// The document `id`, ready to edit. A `page` carries its style and its notes along.
+    /// The key `who` handed over for the document `id`, while their sign-in lasts.
+    pub fn key(&self, who: &Signed, id: &str) -> Option<Key> {
+        self.keys.of(&who.session, id, self.now())
+    }
+
+    /// Opens the file of the document that was found, to read. A protected one opens for whoever handed
+    /// over its key, and is refused as locked otherwise.
+    pub fn read(&self, who: &Signed, found: &Found, id: &str) -> Answer<File> {
+        self.library.open_with(&found.root, &found.place, self.key(who, id).as_ref())
+    }
+
+    /// Takes the key of the protected document `id` from `who`, once it has opened the file.
+    pub fn unlock(&self, who: &Signed, id: &str, unlock: &Unlock) -> Answer<()> {
+        let found = self.locate(who, id)?;
+        let mut bytes = [0; 32];
+        let read = unlock.key.len() == 64 && unlock.key.is_ascii();
+        let digits = unlock.key.as_bytes().chunks(2).zip(&mut bytes);
+        let read = read
+            && digits.fold(true, |sound, (pair, byte)| {
+                let digit = std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok());
+                *byte = digit.unwrap_or_default();
+                sound && digit.is_some()
+            });
+        let key = Key::from_bytes(bytes);
+        bytes.zeroize();
+        if !read {
+            return Err(Refusal::invalid("A key is 64 hexadecimal digits."));
+        }
+        match self.library.open_with(&found.root, &found.place, Some(&key)) {
+            Ok(file) if file.lock().is_none() => return Ok(()),
+            Ok(_) => {}
+            Err(refusal) if refusal.code() == Code::Locked => {
+                return Err(Refusal::forbidden("That password did not open this document."));
+            }
+            Err(refusal) => return Err(refusal),
+        }
+        match self.keys.keep(&who.session, id, &key, who.ends) {
+            true => Ok(()),
+            false => Err(Refusal::new(Code::Unavailable, "The server has no memory to keep the key in just now.")),
+        }
+    }
+
     pub fn opened(&self, who: &Signed, id: &str, page: bool) -> Answer<Opened> {
         Ok(self.opening(who, &self.locate(who, id)?, page)?.0)
     }
@@ -1013,23 +1099,34 @@ impl App {
         if found.reading() {
             return Ok(None);
         }
-        let (opened, mut file) = self.opening(who, &found, true)?;
-        Ok(Some((file.document()?, opened)))
+        let (opened, file) = self.opening(who, &found, true)?;
+        // A locked document is sent as an empty page, which asks for the password.
+        let document = file.map(|mut file| file.document()).transpose()?;
+        Ok(Some((document.unwrap_or_default(), opened)))
     }
 
     /// How the document that was found is opened, and its file as that was read from.
-    fn opening(&self, who: &Signed, found: &Found, page: bool) -> Answer<(Opened, File)> {
+    /// `None` for the file of a protected document whose key `who` has not handed over.
+    fn opening(&self, who: &Signed, found: &Found, page: bool) -> Answer<(Opened, Option<File>)> {
         if page {
             // The style and the notes are read from the file, which its room may be ahead of.
             self.rooms.save(&found.root, &found.place);
         }
-        let mut archive = self.library.open(&found.root, &found.place)?;
-        let manifest = archive.manifest().clone();
-        let json = |archive: &mut letters_format::Archive<_>, name: &str| -> Answer<Option<Value>> {
-            let bytes = if page { archive.read(name)? } else { None };
+        let manifest = self.library.peek(&found.root, &found.place)?;
+        let key = self.key(who, &manifest.id);
+        let mut archive = match self.library.open_with(&found.root, &found.place, key.as_ref()) {
+            Ok(archive) => Some(archive),
+            Err(refusal) if refusal.code() == Code::Locked => None,
+            Err(refusal) => return Err(refusal),
+        };
+        let mut json = |name: &str| -> Answer<Option<Value>> {
+            let bytes = match archive.as_mut().filter(|_| page) {
+                Some(archive) => archive.read(name)?,
+                None => None,
+            };
             Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
         };
-        let (style, notes) = (json(&mut archive, STYLE)?, json(&mut archive, NOTES)?);
+        let (style, notes) = (json(STYLE)?, json(NOTES)?);
         self.note_opened(who, &manifest.id)?;
         self.note(who, found, &manifest.id, Action::Open, false);
         let opened = Opened {
@@ -1049,6 +1146,8 @@ impl App {
             last_seen: self.last_seen(who, &manifest.id)?,
             style,
             notes,
+            protection: manifest.protection.as_ref().map(letters_format::Protection::to_json),
+            locked: archive.is_none(),
         };
         Ok((opened, archive))
     }
@@ -1114,6 +1213,7 @@ fn entry(row: &Row, role: Role) -> Entry {
         role,
         contributors: known.map(|known| known.contributors.clone()).unwrap_or_default(),
         tags,
+        protected: known.is_some_and(|known| known.protected),
     }
 }
 

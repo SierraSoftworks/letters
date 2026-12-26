@@ -133,7 +133,14 @@ impl Room {
     /// with [`WorkingCopy::open_wary`], so that the history it starts from is checked as well.
     pub fn open(mut copy: WorkingCopy, home: &str, state: &mut impl Files, now: u64) -> Result<Self, Error> {
         copy.wary = true;
-        let (mut journal, left) = Journal::open(state, &copy.id, &copy.created, Some(home))?;
+        let (mut journal, mut left) = Journal::open(state, &copy.id, &copy.created, Some(home))?;
+        // What is written of a protected document is as sealed in the journal as in its file.
+        if let Some(lock) = &copy.lock {
+            if let Some(left) = left.as_mut().filter(|left| left.is_locked()) {
+                left.unlock(lock)?;
+            }
+            journal.set_lock(state, Some(lock.clone()))?;
+        }
         let mut set_aside = None;
         if let Some(left) = &left {
             let replayed = copy.replay(left)?;

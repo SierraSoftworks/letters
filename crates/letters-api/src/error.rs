@@ -25,6 +25,10 @@ pub enum Code {
     TooLarge,
     /// `422`: the address may not be fetched: the server's trusted sources and the fetch rules refuse it.
     Untrusted,
+    /// `423`: the document is protected with a password, and this sign-in has not handed over its key,
+    /// or the key it handed over is the document's no longer: send it to
+    /// [`paths::unlock`](crate::paths::unlock), and ask again.
+    Locked,
     /// `429`: too many requests: wait before the next.
     Slow,
     /// `502`: what the server asked of another host failed: the identity provider, or a page to fetch.
@@ -49,6 +53,7 @@ impl Code {
             Self::NameTaken | Self::Stale => 409,
             Self::TooLarge => 413,
             Self::Untrusted => 422,
+            Self::Locked => 423,
             Self::Slow => 429,
             Self::Upstream => 502,
             Self::Unavailable => 503,

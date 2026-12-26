@@ -56,6 +56,7 @@ fn main() -> ExitCode {
 }
 
 fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    letters_guard::no_core_dumps();
     let store = Store::open(&config.server.state)?;
     let listen = config.server.listen;
     let app = Arc::new(App::new(config, store));

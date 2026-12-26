@@ -228,10 +228,12 @@ impl App {
     /// Reads the document that was found, as whoever found it takes it away. The notes and the names
     /// are of how the document came to be: whoever has no more than a link gets neither, as with the
     /// file itself.
-    pub fn source(&self, found: &Found) -> Answer<Source> {
+    ///
+    /// A protected document is read for whoever handed over its key, and refused as locked otherwise.
+    pub fn source(&self, who: &Signed, found: &Found, id: &str) -> Answer<Source> {
         // What is being written now is read too.
         self.rooms.save(&found.root, &found.place);
-        let mut file = self.library.open(&found.root, &found.place)?;
+        let mut file = self.read(who, found, id)?;
         let document = file.document()?;
         // A style this build cannot read gives way to the built-in one. Notes that cannot be read are
         // left behind: the text matters more than its comments.
@@ -248,7 +250,7 @@ impl App {
 
     /// Each format the document that was found is offered in to `who`, with what it will simplify.
     pub fn offers(&self, who: &Signed, found: &Found, id: &str) -> Answer<Vec<Offer>> {
-        let source = self.source(found)?;
+        let source = self.source(who, found, id)?;
         let fetched = self.fetched_unasked(who, id, linked(&source.document));
         Ok(source.offers(id, &|address| fetched.iter().any(|fetched| fetched == address)))
     }
@@ -260,7 +262,7 @@ impl App {
         if !found.allows.download {
             return Err(Refusal::forbidden("This link does not let its reader take the document away."));
         }
-        self.source(&found)
+        self.source(who, &found, id)
     }
 }
 

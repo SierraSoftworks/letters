@@ -92,6 +92,10 @@ pub struct Entry {
     pub contributors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<Tag>,
+    /// The document is protected with a password. The server then knows nothing of what is in it: who
+    /// wrote it, or when it was last written in.
+    #[serde(default, skip_serializing_if = "no")]
+    pub protected: bool,
 }
 
 /// A document or a folder in the trash of a space.
@@ -219,6 +223,24 @@ pub struct Opened {
     /// The document's `notes.json`. In a page only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<Value>,
+    /// What the manifest of a password-protected document says of its key: what a shell derives the key
+    /// from, with the password. `None` for a plain document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Value>,
+    /// The document is protected and this sign-in has not handed over its key, so nothing of what it
+    /// holds was sent, and its socket and file are refused as [`Code::Locked`](crate::Code::Locked).
+    /// A shell asks for the password, derives the key itself and sends it to
+    /// [`paths::unlock`](crate::paths::unlock). The password never reaches the server.
+    #[serde(default, skip_serializing_if = "no")]
+    pub locked: bool,
+}
+
+/// The key of a protected document, sent to [`paths::unlock`](crate::paths::unlock). The server tries it
+/// on the file, and keeps it in guarded memory for this sign-in until the sign-in ends.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlock {
+    /// The 32 bytes of the key, as 64 hexadecimal digits.
+    pub key: String,
 }
 
 /// Where the person read a document up to, sent to [`paths::seen`](crate::paths::seen).

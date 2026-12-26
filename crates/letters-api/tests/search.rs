@@ -18,6 +18,7 @@ fn entry(kind: EntryKind, path: &str) -> Entry {
         role: Role::Editor,
         contributors: Vec::new(),
         tags: Vec::new(),
+        protected: false,
     }
 }
 

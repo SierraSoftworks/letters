@@ -257,6 +257,12 @@ pub fn asset(id: &str, name: &str) -> String {
     format!("{}/assets/{}", document(id), segment(name))
 }
 
+/// `POST` an [`Unlock`](crate::Unlock): hands over the key of a protected document for this sign-in.
+/// `DELETE`: has the server forget it.
+pub fn unlock(id: &str) -> String {
+    format!("{}/unlock", document(id))
+}
+
 /// The document's socket, which speaks what `letters-sync` writes. A browser's cookie or the desktop
 /// app's bearer header opens it.
 pub fn socket(id: &str) -> String {
