@@ -73,6 +73,32 @@ fn marks_change_how_text_is_set() {
 }
 
 #[test]
+fn marks_show_in_a_block_whose_type_already_looks_that_way() {
+    let mut heavy = Style::default();
+    heavy.types.get_mut("heading1").expect("a style has headings").weight = 800;
+    // A style, whether a quote holds the text or a heading does, and the mark its type's look could hide.
+    let cases = [
+        ("italic in a quote set in italics", Style::default(), true, Mark::Italic),
+        ("bold in a heading", Style::default(), false, Mark::Bold),
+        ("bold in a heavier heading", heavy, false, Mark::Bold),
+    ];
+    for (name, style, quoted, mark) in cases {
+        let set = |runs: Vec<Run>| {
+            let text = Block { body: Body::Text(runs), ..paragraph("a", "") };
+            let block = match quoted {
+                true => container("q", BlockKind::Quote, vec![text]),
+                false => Block { kind: BlockKind::Heading { level: 1 }, ..text },
+            };
+            let mut layout = DocLayout::new(fonts());
+            layout.update(&doc(vec![block]), &style, WIDTH, None);
+            painted(&layout, everything())
+        };
+        let (plain, marked) = (set(vec![Run::plain("Rates change")]), set(vec![Run::marked("Rates change", [mark])]));
+        assert_ne!(plain, marked, "{name} shows");
+    }
+}
+
+#[test]
 fn text_wraps_to_the_width() {
     let doc = prose(1);
     let mut layout = laid(&doc);

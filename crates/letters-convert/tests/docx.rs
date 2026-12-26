@@ -504,6 +504,8 @@ fn a_style_shows_as_marks_only_where_it_differs_from_its_block() {
         // Emphasis a run asks for itself is kept, even where the style is as heavy.
         (para(r#"<w:pStyle w:val="H1"/>"#, &(t("a ") + &run("<w:b/>", "b"))), r#"h1 "a <bold|b>""#),
         (para(r#"<w:pStyle w:val="H1"/>"#, &run(r#"<w:b w:val="0"/><w:i/>"#, "x")), r#"h1 "<italic|x>""#),
+        // Word's own button turns a word upright in a style that slants, which is how it stresses one there.
+        (para(r#"<w:pStyle w:val="Q"/>"#, &(t("a ") + &run(r#"<w:i w:val="0"/>"#, "b"))), r#"  p "a <italic|b>""#),
     ];
     for (body, expected) in cases {
         let lines = outline(&read(&word(&body)).document);
@@ -1414,6 +1416,34 @@ fn a_document_survives_a_round_trip() {
         assert_eq!(outline(&back.document), expected, "returning {markdown:?}");
         assert_eq!(back.notes, [], "nothing of {markdown:?} is simplified");
         assert_eq!(back.document.language, doc.language);
+    }
+}
+
+#[test]
+fn emphasis_stands_out_from_a_style_set_in_italics() {
+    let doc = document("Body *stressed*.\n\n> Quoted *stressed*.\n\n# Headed *stressed*");
+    let slanted = |types: &[&str]| {
+        let mut style = Style::default();
+        for (key, kind) in &mut style.types {
+            kind.italic = types.contains(&key.as_str());
+        }
+        style
+    };
+    // The types a style slants, and whether the stressed word of each paragraph is then written upright.
+    let cases = [
+        ("the built-in style", Style::default(), [false, true, false]),
+        ("an upright quote", slanted(&[]), [false, false, false]),
+        ("slanted body text and headings", slanted(&["body", "heading1"]), [true, false, true]),
+    ];
+    for (name, style, expected) in cases {
+        let file = to_docx(&doc, &style, &Notes::default(), "Report", &mut |_| None);
+        let xml = part(&file, "word/document.xml");
+        let xml = roxmltree::Document::parse(&xml).expect("the part is XML");
+        let stressed = xml.descendants().filter(|node| node.tag_name().name() == "i");
+        let upright: Vec<bool> = stressed.map(|node| node.attributes().any(|held| held.value() == "0")).collect();
+        assert_eq!(upright, expected, "{name}");
+        let back = import(&file, &style).expect("the export reads");
+        assert_eq!(outline(&back.document), outline(&doc), "{name}: the stress comes back");
     }
 }
 

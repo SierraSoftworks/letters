@@ -1007,6 +1007,11 @@ fn type_rule(selector: &str, of: &TextStyle, mono: bool, css: &mut String) {
         slant = if of.italic { "italic" } else { "normal" },
         line = px((of.size * PIXELS * of.line_height).max(1.0)),
     );
+    // Emphasis inside italic text turns upright, as layout sets it. A type that is upright says so too,
+    // since it can stand inside one that is not.
+    let emphasis: Vec<String> = selector.split(", ").map(|part| format!("{part} em")).collect();
+    let slant = if of.italic { "normal" } else { "italic" };
+    let _ = writeln!(css, "{} {{ font-style: {slant}; }}", emphasis.join(", "));
 }
 
 /// Writes the space above and below an element type.

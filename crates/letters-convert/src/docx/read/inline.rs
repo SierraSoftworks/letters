@@ -135,7 +135,8 @@ impl Reader<'_, '_> {
             // Emphasis the run asks for is a mark even where the style is as heavy, so it survives a change
             // of style. What a paragraph style adds to body text is one too.
             (Mark::Bold, on(own.bold) || on(look.bold) && !on(base.bold)),
-            (Mark::Italic, on(own.italic) || on(look.italic) && !on(base.italic)),
+            // Emphasis in a style set in italics stands upright, in Word as on the page.
+            (Mark::Italic, on(own.italic) || on(look.italic) != on(base.italic)),
             // Word underlines a link through its style, and the page draws links its own way.
             (Mark::Underline, on(look.underline) && !linked),
             (Mark::Strike, on(look.strike)),
