@@ -136,13 +136,17 @@ async fn what_documents_say_is_found_after_the_page() {
     // Words found nowhere end with what to show in place of rows.
     let end = inside(&mut ben, "xylophone", "").await.pop().unwrap();
     assert!(end["none"].as_str().is_some_and(|none| none.contains("Nothing matches")), "{end}");
-    // A look that goes on from where another stopped reads the rest alone.
-    let rest = inside(&mut ben, "boiler", "&from=3&found=1").await;
-    assert_eq!(rest.first().unwrap()["looked"].as_u64(), Some(3));
+    // A look that goes on from where another stopped reads the rest alone. It goes on just before the last
+    // document that says the word, whichever that is: their order hangs on the second each was written in.
+    let lines = inside(&mut ben, "boiler", "").await;
+    let last = lines.iter().rfind(|line| !line["row"].is_null() || !line["also"].is_null()).unwrap();
+    let from = last["looked"].as_u64().unwrap() - 1;
+    let rest = inside(&mut ben, "boiler", &format!("&from={from}&found=1")).await;
+    assert_eq!(rest.first().unwrap()["looked"].as_u64(), Some(from));
     let said = rest.last().unwrap()["said"].as_str().unwrap_or_default().to_owned();
     assert!(said.contains("2 more documents mention"), "what the earlier look found is counted: {said}");
     let told = rest.iter().find(|line| !line["row"].is_null() || !line["also"].is_null()).unwrap();
-    assert_eq!(told["looked"].as_u64(), Some(4), "what is found says how far the look is: {told}");
+    assert_eq!(told["looked"].as_u64(), Some(from + 1), "what is found says how far the look is: {told}");
     assert_eq!(found(&rest).len() + rest.iter().filter(|line| !line["also"].is_null()).count(), 1, "{rest:?}");
 }
 

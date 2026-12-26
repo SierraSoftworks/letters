@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 use common::Scratch;
 use letters::app::SAYS;
 use letters::journal::{self, Journals};
+use letters::seen::Seen;
 use letters::{files, strangers};
 use letters_format::{Archive, OPLOG, Package, is_journal};
-use letters_model::{Block, BlockKind, Document};
+use letters_model::{Block, BlockKind, Document, Model, ReplicaId};
 
 /// How long anything a window is waited for may take, on a runner that is slow and busy.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -60,6 +61,17 @@ impl Desk {
     /// What `who` has said they trust.
     fn settings(&self, who: &str) -> String {
         fs::read_to_string(self.home(who).join(".letters/settings.toml")).unwrap_or_default()
+    }
+
+    /// Waits for `who` to be recorded as having seen all that `file` holds. The app does so just after a
+    /// save, and a test that ends it in between leaves the next visit nothing to tell news from.
+    fn has_seen(&self, who: &str, file: &Path) {
+        let seen = Seen::of(&self.home(who));
+        waited(&format!("{who} to have seen the document"), || {
+            let id = Archive::open(Cursor::new(fs::read(file).ok()?)).ok()?.manifest().id.clone();
+            let holds = Model::load(&files::entry(file, OPLOG)?, ReplicaId::new("test")).ok()?.revision();
+            (seen.last(&id)? == holds).then_some(())
+        });
     }
 
     /// Starts the app as `who` on `file`, and waits for its window.
@@ -231,6 +243,7 @@ fn a_document_says_who_else_wrote_since_the_person_last_had_it_open() {
     let ada = desk.open("Ada", &file);
     ada.write("Rates for the year.");
     saved(&file, "Rates for the year.");
+    desk.has_seen("Ada", &file);
     drop(ada);
 
     let grace = desk.open("Grace", &file);
@@ -245,6 +258,7 @@ fn a_document_says_who_else_wrote_since_the_person_last_had_it_open() {
     // Seen now, it is no news the next time.
     ada.write(" Noted.");
     saved(&file, "Noted.");
+    desk.has_seen("Ada", &file);
     drop(ada);
     let mut ada = desk.open("Ada", &file);
     ada.write(" Again.");
