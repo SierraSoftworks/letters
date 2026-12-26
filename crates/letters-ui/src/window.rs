@@ -760,7 +760,7 @@ impl Ui<EditorApp> {
     /// Says whether the document has a password. A shell that keeps passwords says it for every document
     /// it shows, and again once a [`Request::SetPassword`] is done, which puts the dialog away. The
     /// Password dialog, which the window offers from then on, asks that request. `None` says that this
-    /// document can have no password, as one a server keeps open for several people.
+    /// person sets no password on the document, as on one that was only shared with them.
     pub fn set_protected(&mut self, protected: Option<bool>) {
         self.app_mut().protecting.told(protected);
     }

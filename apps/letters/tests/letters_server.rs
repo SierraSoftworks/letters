@@ -23,7 +23,7 @@ use letters::server::Client;
 use letters::session::Session;
 use letters::signin::SignIn;
 use letters_api::{Entry, EntryKind, NewDocument, Opened, Person, Role, SpaceKind, Tag, Trust, paths};
-use letters_format::{Archive, Cost, Lock, RANDOM};
+use letters_format::{Archive, Cost, Lock, Protection, RANDOM};
 use letters_model::{Block, BlockKind, Document, Notes, Style};
 use letters_server::config::Config;
 use letters_server::session::{COOKIE_NAME, Carrier};
@@ -341,6 +341,8 @@ struct Desk {
     /// What the server would not take: work, and pictures by their names.
     refused: Vec<Refusal>,
     unkept: Vec<String>,
+    /// The server opens the document with a password this device has not been given.
+    locked: bool,
     home: Scratch,
 }
 
@@ -365,7 +367,7 @@ impl Desk {
         line.unlock(key.cloned());
         let (notes, born) = (writer.copy.notes.clone(), Instant::now());
         let (id, pictures, refused, unkept) = (id.to_owned(), Vec::new(), Vec::new(), Vec::new());
-        Self { id, writer, copy, notes, pictures, line, heard, born, ahead: 0, refused, unkept, home }
+        Self { id, writer, copy, notes, pictures, line, heard, born, ahead: 0, refused, unkept, locked: false, home }
     }
 
     /// The app is closed and opened again: the document is opened from its copy, on a new line.
@@ -412,6 +414,7 @@ impl Desk {
                     self.save();
                     self.line.saved();
                 }
+                Told::Locked => self.locked = true,
                 Told::Link | Told::Progress | Told::Peers => {}
             }
         }
@@ -640,6 +643,82 @@ fn a_protected_document_is_written_together_once_each_device_has_its_password() 
     assert!(!kept.windows(13).any(|bytes| bytes == b"Slates first."));
     assert!(connected::mergeable(kept.clone()).is_none());
     assert!(connected::mergeable_with(kept, Some(lock.key())).is_some());
+}
+
+#[test]
+fn a_password_set_on_one_device_is_asked_for_on_the_others() {
+    let server = Server::start("line-relocked");
+    let asks = server.session(ada());
+    let id = server.document(&asks, "Roof repairs");
+    let mut here = Desk::open(&server, server.session(ada()), &id, "line-relocked-here");
+    let mut there = Desk::open(&server, server.session(ada()), &id, "line-relocked-there");
+    here.start();
+    there.start();
+    let both = |desks: &[&mut Desk]| desks.iter().all(|desk| live(desk));
+    assert!(settle(&mut [&mut here, &mut there], both), "{:?} {:?}", here.line.link(), there.line.link());
+    here.write("slates", "Slates first.");
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+
+    // Set, and then changed: each time the other device is sent away until it has the new key.
+    for (n, password) in [PASSWORD, b"harbour velvet thirteen".as_slice()].into_iter().enumerate() {
+        let lock = Lock::new(password, cheap, &[n as u8; RANDOM]).unwrap();
+        here.line.session().protect(&id, Some(&lock)).expect("the server seals the document");
+        here.line.unlock(Some(lock.key().clone()));
+        let said = asks.open(&id).unwrap();
+        assert!(said.locked, "a sign-in that typed nothing is locked out");
+        assert_eq!(said.protection, Some(lock.protection().to_json()), "and told how the password opens it");
+        assert!(settle(&mut [&mut here, &mut there], |desks| desks[1].locked), "{:?}", there.line.link());
+        assert!(live(&here), "who set it writes on: {:?}", here.line.link());
+
+        // The password is typed there, against what the server says of it.
+        let protection = Protection::from_json(&said.protection.unwrap()).unwrap();
+        let typed = Lock::open(&protection, password).expect("the new password opens it");
+        there.line.unlock(Some(typed.key().clone()));
+        there.locked = false;
+        there.start();
+        there.write(&format!("after-{n}"), "Then the flashing.");
+        let met = |desks: &[&mut Desk]| live(desks[1]) && desks[0].reads() == desks[1].reads();
+        assert!(settle(&mut [&mut here, &mut there], met), "{:?} {:?}", here.reads(), there.reads());
+    }
+
+    // Taken off: the document opens for everyone who reaches it, and nobody is asked anything.
+    here.line.session().protect(&id, None).expect("the server writes the document plain");
+    here.line.unlock(None);
+    assert!(settle(&mut [&mut here, &mut there], both), "{:?} {:?}", here.line.link(), there.line.link());
+    let said = asks.open(&id).unwrap();
+    assert!(!said.locked && said.protection.is_none(), "{said:?}");
+    assert!(!there.locked);
+}
+
+#[test]
+fn a_protected_file_goes_to_a_server_with_its_password() {
+    let server = Server::start("carry-protected");
+    let (ours, theirs) = (server.session(ada()), server.session(ada()));
+    let space = ours.spaces().unwrap().remove(0);
+    let (files, home) = (Scratch::new("carry-protected-files"), Scratch::new("carry-protected-home"));
+    let file = Home::new(files.0.join("Rates.let"));
+    let mut writer = Writer::new(&paragraphs(&["Rates rise."]), Style::default());
+    let (file, _) = writer.save(&file, &paragraphs(&["Rates rise."]));
+    let lock = Lock::new(PASSWORD, Cost { memory_kib: 64, passes: 1, lanes: 1 }, &[7; RANDOM]).unwrap();
+    let sealed = letters::convert::protected(&std::fs::read(file.path()).unwrap(), &lock).unwrap();
+    std::fs::write(file.path(), sealed).unwrap();
+    let carry = |key| connected::carry(&ours, &space.id, "", Some("Rates"), (file.path(), key), &home.0);
+
+    assert!(matches!(carry(None), Err(connected::Unreached::Refused(_))), "its key goes with it");
+    let carried = carry(Some(lock.key())).expect("the server takes it with its key");
+    assert!(!carried.opened.locked && carried.opened.protection.is_some(), "{:?}", carried.opened);
+    assert!(files::sealed(&carried.path).is_some(), "the copy brought back is sealed");
+    let kept = theirs.file(&carried.opened.id, theirs.limits().unwrap().document).unwrap();
+    assert!(!kept.windows(11).any(|bytes| bytes == b"Rates rise."), "and so is the server's file");
+
+    // It opens on this device with no more typed, and on another once the password is.
+    assert!(theirs.open(&carried.opened.id).unwrap().locked);
+    let mut here = Desk::open_in(&server, ours.clone(), &carried.opened.id, home);
+    let mut there = Desk::open(&server, theirs.clone(), &carried.opened.id, "carry-protected-there");
+    here.start();
+    there.start();
+    let met = |desks: &[&mut Desk]| desks.iter().all(|desk| live(desk) && desk.reads() == ["Rates rise."]);
+    assert!(settle(&mut [&mut here, &mut there], met), "{:?} {:?}", here.reads(), there.reads());
 }
 
 #[test]
@@ -932,7 +1011,8 @@ fn a_document_of_this_device_is_moved_to_the_server_with_its_history_and_its_not
     let roof = format!("assets/{hash}.png");
     writer.copy.entries.insert(roof.clone(), picture.clone());
     writer.save(&file, &paragraphs(&["Rates rise in January.", "Fees stay."]));
-    let carry = |space: &str, folder: &str| connected::carry(&ours, space, folder, Some("Rates"), file.path(), &home.0);
+    let carry =
+        |space: &str, folder: &str| connected::carry(&ours, space, folder, Some("Rates"), (file.path(), None), &home.0);
 
     let carried = carry(&space.id, "Plans").expect("the server takes it");
     assert_eq!((carried.opened.name.as_str(), carried.opened.path.as_str()), ("Rates", "Plans/Rates.let"));
@@ -948,7 +1028,7 @@ fn a_document_of_this_device_is_moved_to_the_server_with_its_history_and_its_not
     // What was written in the file while the server took it goes into the copy on this device, which
     // opens as the server's document and sends the server the rest.
     writer.save(&file, &paragraphs(&["Rates rise in January.", "Fees stay.", "So do terms."]));
-    connected::merge_onto(&carried, file.path()).expect("the copy takes what the file has more");
+    connected::merge_onto(&carried, file.path(), None).expect("the copy takes what the file has more");
     let mut here = Desk::open_in(&server, ours.clone(), &carried.opened.id, home);
     assert_eq!(here.reads().last().map(String::as_str), Some("So do terms."));
     here.start();
@@ -958,7 +1038,7 @@ fn a_document_of_this_device_is_moved_to_the_server_with_its_history_and_its_not
 
     // A space that is not theirs gets no document, and neither does a server that fails as it is asked.
     let home = Scratch::new("carry-home-again");
-    let carry = |space: &str| connected::carry(&ours, space, "", Some("Rates"), file.path(), &home.0);
+    let carry = |space: &str| connected::carry(&ours, space, "", Some("Rates"), (file.path(), None), &home.0);
     assert!(matches!(carry("nobodys"), Err(connected::Unreached::Refused(_))));
     *server.front.broken.lock().unwrap() = Some("/documents/file".into());
     assert!(matches!(carry(&space.id), Err(connected::Unreached::Refused(_))));
