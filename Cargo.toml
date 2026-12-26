@@ -25,8 +25,9 @@ letters-trust = { path = "crates/letters-trust" }
 letters-api = { path = "crates/letters-api" }
 letters-sync = { path = "crates/letters-sync" }
 letters-test = { path = "crates/letters-test" }
-# The one crate with unsafe code. Only the desktop shell may name it.
+# The crates with unsafe code. Only the desktop shell may name the first, and only the server the second.
 letters-frame = { path = "platform/letters-frame" }
+letters-guard = { path = "platform/letters-guard" }
 
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -128,8 +129,16 @@ semver = "1"
 # The menu bar on macOS, by Tauri's authors: winit has none beyond its default. macOS only, so no GTK.
 muda = { version = "0.21", default-features = false }
 getrandom = "0.4"
+rpassword = "7"
+memsec = "0.7"
 # What the server keeps of a share link's passphrase, so that whoever reads its store guesses slowly.
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# A password-protected file: the cipher its entries are sealed with, the keyed hashes that name and bind them,
+# the compression under the cipher, and wiping keys from memory. All pure Rust, as the core needs.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hmac = "0.13"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zeroize = "1"
 # The person's time zone, for the dates the landing card shows. No time zone reaches the core.
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Older system dictionaries are not in UTF-8. The app reads them: nothing in the core needs this.
@@ -141,7 +150,7 @@ wayland-client = "0.31"
 # Loaded when a window turns out to be a Wayland one, as winit does: nothing links against it.
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 memmap2 = "0.9"
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 # Puts the icon, the version and the manifest into the Windows program, with the system's own compiler.
 winresource = { version = "0.1", default-features = false }
 # Windows, in the version winit brings. The features are what letters-frame asks of the system itself.

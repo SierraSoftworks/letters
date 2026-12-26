@@ -26,6 +26,7 @@ fn entry() -> Entry {
         role: Role::Owner,
         contributors: vec!["Ben".into(), "Alice".into()],
         tags: vec![Tag::ConflictCopy { of: "House/Roof.let".into() }, Tag::ImportNotes { count: 3 }, Tag::Damaged],
+        protected: true,
     }
 }
 
@@ -97,6 +98,8 @@ fn every_body_reads_back_as_written() {
         last_seen: Some("r1".into()),
         style: Some(json!({"format": 1})),
         notes: None,
+        protection: Some(json!({"cipher": "xchacha20-poly1305"})),
+        locked: true,
     });
     let people = vec![
         Grant { to: Grantee::Person { id: "sub-2".into(), name: "Alice".into() }, role: Role::Editor },
@@ -194,9 +197,10 @@ fn what_is_left_out_says_nothing() {
         role: Role::Editor,
         contributors: Vec::new(),
         tags: Vec::new(),
+        protected: false,
     };
     let written = round_trip(&folder);
-    for absent in ["id", "created", "contributors", "tags"] {
+    for absent in ["id", "created", "contributors", "tags", "protected"] {
         assert!(written.get(absent).is_none(), "{absent} is written though it says nothing");
     }
 }
@@ -219,6 +223,7 @@ fn a_refusal_has_the_status_of_its_code() {
         (Code::NotFound, 404),
         (Code::NameTaken, 409),
         (Code::TooLarge, 413),
+        (Code::Locked, 423),
         (Code::Slow, 429),
         (Code::Unavailable, 503),
     ];

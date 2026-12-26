@@ -94,8 +94,9 @@ pub fn from_files(files: &[PathBuf]) -> Vec<Picture> {
 pub enum Source {
     /// Here, whole.
     Bytes(Vec<u8>),
-    /// In the document saved at this path, under the picture's name.
-    Document(PathBuf),
+    /// In the document saved at this path, under the picture's name, read with the document's key if it
+    /// is protected.
+    Document(PathBuf, Option<letters_format::Key>),
 }
 
 /// Decodes pictures off the thread that asks, two at a time and in the order asked. A photo is tens of
@@ -121,7 +122,7 @@ impl Decoder {
         self.0.run(move || {
             let bytes = match source {
                 Source::Bytes(bytes) => Some(bytes),
-                Source::Document(path) => files::entry(&path, &name),
+                Source::Document(path, key) => files::entry_with(&path, &name, key.as_ref()),
             };
             let image = bytes.and_then(|bytes| Image::decode_within(&bytes, within).ok());
             done(name, image);

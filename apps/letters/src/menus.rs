@@ -209,6 +209,7 @@ pub static BAR: [Menu; 8] = [
             Item::Menu("Header Row", &HEADER),
             Rule,
             Command("Language\u{2026}", "Language"),
+            Command("Password\u{2026}", "Password"),
         ],
     },
     Menu {

@@ -104,7 +104,7 @@ pub async fn page(State(app): State<Shared>, Opener(who): Opener, Path(id): Path
         let (app, who, id) = (app.clone(), who.clone(), id.clone());
         move || {
             let found = app.locate(&who, &id)?;
-            let source = app.source(&found)?;
+            let source = app.source(&who, &found, &id)?;
             app.note_opened(&who, &id)?;
             app.note(&who, &found, &id, Action::Open, false);
             Ok((source, found.allows))

@@ -1,0 +1,23 @@
+[package]
+name = "letters-guard"
+description = "Memory for secrets: locked into RAM, fenced by guard pages and closed between uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Not the workspace's lints, which forbid unsafe code. Here it is allowed, and every block says why it holds.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+# A pure Rust port of libsodium's guarded allocator.
+memsec.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

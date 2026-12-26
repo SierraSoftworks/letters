@@ -47,6 +47,7 @@ fn entry(kind: EntryKind, space: &str, path: &str, id: Option<&str>, ago: u64) -
         role: Grade::Editor,
         contributors: Vec::new(),
         tags: Vec::new(),
+        protected: false,
     }
 }
 

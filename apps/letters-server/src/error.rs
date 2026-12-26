@@ -42,6 +42,11 @@ impl Refusal {
         Self::new(Code::Forbidden, message)
     }
 
+    /// For a protected document whose key this sign-in has not handed over, or that has another by now.
+    pub fn locked() -> Self {
+        Self::new(Code::Locked, "This document is protected with a password.")
+    }
+
     pub fn signed_out() -> Self {
         Self::new(Code::SignedOut, "Sign in to carry on.")
     }
@@ -103,6 +108,7 @@ impl From<letters_format::Error> for Refusal {
                 crate::logs::warn(&format!("a folder refused: {why}"));
                 Self::new(Code::Unavailable, "The folder behind this space cannot be used just now.")
             }
+            letters_format::Error::Protected | letters_format::Error::WrongKey => Self::locked(),
             error => Self::new(Code::Invalid, format!("The file cannot be read as a document: {error}.")),
         }
     }

@@ -109,6 +109,8 @@ pub const LIST_CHECKS: Icon = Icon::new("M13 5h8M13 12h8M13 19h8M3 17l2 2 4-4M3 
 pub const LIST_ORDERED: Icon = Icon::new("M11 5h10M11 12h10M11 19h10M4 4h1v5M4 9h2M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02");
 /// `list-tree`
 pub const LIST_TREE: Icon = Icon::new("M8 5h13M13 12h8M13 19h8M3 10a2 2 0 0 0 2 2h3M3 5v12a2 2 0 0 0 2 2h3");
+/// `lock`
+pub const LOCK: Icon = Icon::new("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2zM7 11V7a5 5 0 0 1 10 0v4");
 /// `message-square`
 pub const MESSAGE_SQUARE: Icon = Icon::new("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z");
 /// `message-square-plus`

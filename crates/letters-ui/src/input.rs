@@ -177,6 +177,34 @@ impl Class {
     }
 }
 
+/// The character a masked field shows for each one typed.
+const DOT: char = '\u{2022}';
+
+/// What a masked field shows of `shown`: a dot for every character.
+pub(crate) fn dots(shown: &str) -> String {
+    shown.chars().map(|_| DOT).collect()
+}
+
+/// Makes the caret stops of shaped dots speak of places in `shown`, so that everything that asks where a
+/// place of the value is on screen goes on asking in the value's own offsets.
+pub(crate) fn mask(dots: &Shaped, shown: &str) -> Shaped {
+    let ends: Vec<usize> = shown.char_indices().map(|(at, _)| at).chain([shown.len()]).collect();
+    let mut masked = dots.clone();
+    for stop in &mut masked.stops {
+        stop.offset = ends[(stop.offset / DOT.len_utf8()).min(ends.len() - 1)];
+    }
+    masked
+}
+
+/// The stops of a masked field as places in the dots it shows, for what reads the dots out.
+pub(crate) fn unmask(masked: &Shaped) -> Shaped {
+    let mut dots = masked.clone();
+    for (at, stop) in dots.stops.iter_mut().enumerate() {
+        stop.offset = at * DOT.len_utf8();
+    }
+    dots
+}
+
 /// The nearest character boundary at or before `offset`.
 fn floor(value: &str, offset: usize) -> usize {
     let mut offset = offset.min(value.len());
@@ -277,6 +305,19 @@ mod tests {
         assert_eq!(state.shown("abcd"), "abにほcd");
         assert_eq!(state.composing_range("abcd"), Some(2..8));
         assert_eq!(state.caret("abcd"), 8);
+    }
+
+    #[test]
+    fn a_masked_field_shows_dots_and_keeps_the_values_offsets() {
+        let value = "n\u{e9} \u{65e5}x";
+        let hidden = dots(value);
+        assert_eq!(hidden.chars().count(), value.chars().count());
+        assert!(hidden.chars().all(|c| c == DOT));
+        let masked = mask(&shaped(&hidden), value);
+        let offsets: Vec<usize> = masked.stops.iter().map(|stop| stop.offset).collect();
+        assert_eq!(offsets, [0, 1, 3, 4, 7, 8]);
+        assert_eq!(masked.next(1), 3);
+        assert!(masked.x_at(8) > masked.x_at(7));
     }
 
     #[test]

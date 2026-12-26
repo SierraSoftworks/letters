@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use letters_format::{Archive, Files, Replayed, Save, Saved, Stamp, Unsaved, WorkingCopy};
+use letters_format::{Archive, Files, Key, Lock, Peek, Replayed, Save, Saved, Stamp, Unsaved, WorkingCopy};
 use letters_model::{Block, BlockId, BlockKind, Document, Model, Notes, Prepared, ReplicaId, Revision, Style};
 
 use crate::journal::{self, Claim};
@@ -59,8 +59,8 @@ impl Error {
 /// What is wrong with a file that was read, to end a sentence. The detail is for the log.
 fn unfit(error: &letters_format::Error) -> &'static str {
     use letters_format::Error::{
-        Document, HashMismatch, History, Manifest, Missing, NewerFormat, NotLetters, Notes, OtherDocument, Style,
-        Unmerged, Zip,
+        Document, HashMismatch, History, Manifest, Missing, NewerFormat, NotLetters, Notes, OtherDocument, Protected,
+        Style, Unmerged, WrongKey, WrongPassword, Zip,
     };
     eprintln!("letters: {error}");
     match error {
@@ -70,6 +70,9 @@ fn unfit(error: &letters_format::Error) -> &'static str {
         History(_) => " because its history cannot be read",
         OtherDocument(_) => " because the file holds a different document",
         Unmerged => " because the file holds changes that Letters could not take in",
+        Protected => " because it is protected by a password",
+        WrongPassword => " because that password did not open it",
+        WrongKey => " because its password was changed somewhere else",
         // What a folder refused is said by the one who knows what it was asked.
         _ => "",
     }
@@ -299,7 +302,9 @@ pub struct Merged {
 
 /// Merges the document in the file at `path` into `copy`.
 fn merge(copy: &mut WorkingCopy, path: &Path) -> Result<(), Error> {
-    let mut archive = Archive::open(BufReader::new(fs::File::open(path)?))?;
+    // A conflict copy of a protected document was written under the document's own key.
+    let key = copy.lock.as_ref().map(Lock::key).cloned();
+    let mut archive = Archive::open_with(BufReader::new(fs::File::open(path)?), key.as_ref())?;
     // Another file's history is a stranger's, whoever's this document is: it is tried where it can hurt
     // nothing before the document takes it in.
     let was = (copy.wary, copy.check);
@@ -455,8 +460,8 @@ impl Opened {
 pub struct Rest(Source);
 
 enum Source {
-    /// The file as it was read.
-    File(Vec<u8>),
+    /// The file as it was read, and the key that opens it if it is protected.
+    File(Vec<u8>, Option<Key>),
     /// No file yet.
     New(Box<WorkingCopy>),
     /// A document that already took in what its journal held.
@@ -466,7 +471,7 @@ enum Source {
 impl fmt::Debug for Rest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.0 {
-            Source::File(_) => "Rest(File)",
+            Source::File(..) => "Rest(File)",
             Source::New(_) => "Rest(New)",
             Source::Kept(..) => "Rest(Kept)",
         })
@@ -488,6 +493,14 @@ pub struct Working {
 }
 
 impl Rest {
+    /// The key the document's file is read with, if it is protected.
+    pub fn key(&self) -> Option<&Key> {
+        match &self.0 {
+            Source::File(_, key) => key.as_ref(),
+            Source::New(copy) | Source::Kept(copy, _) => copy.lock.as_ref().map(Lock::key),
+        }
+    }
+
     /// The rest of a new `document` in `style`, which is nothing to read.
     pub fn new(document: &Document, style: &Style) -> Self {
         Self(Source::New(Box::new(new_copy(document.clone(), style.clone()))))
@@ -509,8 +522,8 @@ impl Rest {
     ) -> Result<Working, Error> {
         let claim = |copy: &WorkingCopy| journals.and_then(|folder| journal::claim(folder, &copy.id));
         let (mut copy, kept) = match self.0 {
-            Source::File(bytes) => {
-                let mut archive = Archive::open(Cursor::new(bytes))?;
+            Source::File(bytes, key) => {
+                let mut archive = Archive::open_with(Cursor::new(bytes), key.as_ref())?;
                 let replica = ReplicaId::new(&platform::block_id());
                 let copy = match wary(&archive.manifest().id) {
                     true => WorkingCopy::open_checked(&mut archive, replica, strangers::check)?,
@@ -558,8 +571,14 @@ impl Rest {
 
 /// Reads what the first paint needs from a `.let` file: its document and its style.
 ///
-/// A path with no file yet opens as a blank document in `new_style` that will be saved there.
+/// A path with no file yet opens as a blank document in `new_style` that will be saved there. A protected
+/// file fails as `Protected`: [`sealed`] says how its key is had, and [`open_with`] opens it.
 pub fn open(path: &Path, new_style: impl FnOnce() -> Style) -> Result<Opened, Error> {
+    open_with(path, None, new_style)
+}
+
+/// As [`open`], with the `key` of a protected file.
+pub fn open_with(path: &Path, key: Option<&Key>, new_style: impl FnOnce() -> Style) -> Result<Opened, Error> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         // A file that is missing from a folder that exists is a new document. A missing folder is a mistake.
@@ -570,18 +589,41 @@ pub fn open(path: &Path, new_style: impl FnOnce() -> Style) -> Result<Opened, Er
         }
         Err(error) => return Err(error.into()),
     };
-    let mut archive = Archive::open(Cursor::new(&bytes))?;
+    let mut archive = Archive::open_with(Cursor::new(&bytes), key)?;
     let document = archive.document()?;
     // A style this build cannot read stays in the file untouched, and the built-in one is shown.
     let style = archive.style().unwrap_or_default();
     let home = Some(Home { path: path.into(), written: true });
-    Ok(Opened { document, style, home, rest: Rest(Source::File(bytes)) })
+    Ok(Opened { document, style, home, rest: Rest(Source::File(bytes, key.cloned())) })
+}
+
+/// What a protected file says of itself without its key: whose document it is, and how a password
+/// opens it. `None` for a file that is not protected, or cannot be read.
+pub fn sealed(path: &Path) -> Option<Peek> {
+    let peek = letters_format::peek(BufReader::new(fs::File::open(path).ok()?)).ok()?;
+    peek.protection.is_some().then_some(peek)
+}
+
+/// The document in `file`, the bytes of a `.let` file, as the bytes of a plain file, with the lock it was
+/// under: for what makes something else of a document. A plain file comes back as it is.
+pub fn unsealed(file: Vec<u8>, key: Option<&Key>) -> Result<(Vec<u8>, Option<Lock>), letters_format::Error> {
+    let Some(key) = key else { return Ok((file, None)) };
+    let mut archive = Archive::unlock(Cursor::new(&file), key)?;
+    let Some(lock) = archive.lock().cloned() else { return Ok((file, None)) };
+    let mut plain = Cursor::new(Vec::new());
+    letters_format::write(&mut plain, &archive.package()?)?;
+    Ok((plain.into_inner(), Some(lock)))
 }
 
 /// Reads one entry of the document at `path`, such as a picture it holds. `None` when the file has no
 /// such entry, or cannot be read: only the entry asked for is taken from the disk.
 pub fn entry(path: &Path, name: &str) -> Option<Vec<u8>> {
-    let mut archive = Archive::open(BufReader::new(fs::File::open(path).ok()?)).ok()?;
+    entry_with(path, name, None)
+}
+
+/// As [`entry`], with the `key` of a protected document.
+pub fn entry_with(path: &Path, name: &str, key: Option<&Key>) -> Option<Vec<u8>> {
+    let mut archive = Archive::open_with(BufReader::new(fs::File::open(path).ok()?), key).ok()?;
     archive.read(name).ok()?
 }
 
@@ -598,7 +640,15 @@ fn unmoved(error: &io::Error) {
 /// its document opens whether or not anything came back, for its window to say so. One that was set
 /// aside because the app ended when it was last read opens its document as the file has it, and `None`
 /// when no file does.
-pub fn reopen(mut claim: Claim) -> Option<Opened> {
+///
+/// The journal of a protected document waits for its password: [`reopen_with`] opens it.
+pub fn reopen(claim: Claim) -> Option<Opened> {
+    reopen_with(claim, None)
+}
+
+/// As [`reopen`], with the `lock` of a protected document, had from [`Lock::open`] with what the journal
+/// says of its key (`Unsaved::protection`).
+pub fn reopen_with(mut claim: Claim, lock: Option<&Lock>) -> Option<Opened> {
     if let Some(aside) = claim.aside() {
         let home = aside.home.clone().filter(|home| home.is_file())?;
         // The window that opens it claims the journal the document has from here on.
@@ -608,7 +658,7 @@ pub fn reopen(mut claim: Claim) -> Option<Opened> {
     let replica = || ReplicaId::new(&platform::block_id());
     let on_file = |unsaved: &Unsaved| {
         let path = Path::new(unsaved.home.as_deref()?);
-        let mut archive = Archive::open(Cursor::new(fs::read(path).ok()?)).ok()?;
+        let mut archive = Archive::open_with(Cursor::new(fs::read(path).ok()?), lock.map(Lock::key)).ok()?;
         let mut copy = WorkingCopy::open(&mut archive, replica()).ok()?;
         // A copy made by hand that became a document of its own, and never reached its file as one: the
         // file still says it is the original. A file that is neither refuses the journal.
@@ -621,9 +671,25 @@ pub fn reopen(mut claim: Claim) -> Option<Opened> {
         Some((Some(Home { path: path.into(), written: true }), copy, replayed, edits))
     };
     let back = claim.replay(|unsaved| {
+        let unlocked;
+        let unsaved = match lock.filter(|_| unsaved.is_locked()) {
+            Some(lock) => {
+                let mut open = unsaved.clone();
+                open.unlock(lock).ok()?;
+                unlocked = open;
+                &unlocked
+            }
+            None => unsaved,
+        };
+        // Sealed still: it waits for its password.
+        if unsaved.is_locked() {
+            return None;
+        }
         on_file(unsaved).or_else(|| {
             // With no file to add to, the journal has to hold the whole document.
-            let (copy, replayed) = WorkingCopy::recover(unsaved, replica()).ok()??;
+            let (mut copy, replayed) = WorkingCopy::recover(unsaved, replica()).ok()??;
+            // The file it is first saved to is protected as the journal was.
+            copy.lock = lock.cloned();
             let edits = Some(copy.model().save());
             Some((None, copy, replayed, edits))
         })

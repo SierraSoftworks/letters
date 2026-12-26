@@ -11,7 +11,7 @@ use std::io::{Cursor, Write};
 
 use js_sys::{Array, Date, Map, Uint8Array};
 use letters_convert::{PdfInfo, PdfSources, markdown_assets, to_docx, to_html, to_markdown, to_pdf_with};
-use letters_format::{ASSETS, Archive, Error, MIMETYPE, OPLOG, Package};
+use letters_format::{ASSETS, Archive, Cost, Error, Key, Lock, MIMETYPE, OPLOG, Package, Protection, RANDOM};
 use letters_layout::{Fonts, Uncovered, WordList};
 use letters_model::{Document, Notes, Style};
 use letters_render::Font;
@@ -61,7 +61,8 @@ pub fn backup(name: &str, file: Vec<u8>) {
 /// document shows, by their names in it, and the linked pictures the window shows, by their addresses. `created` is in seconds since 1970 began.
 ///
 /// The format `let` is the document's own file: it takes its `history`, which is what `Model::save`
-/// writes, and its `identity`, which is its id and when it was created as RFC 3339. A copy is given an
+/// writes, and its `identity`, which is its id and when it was created as RFC 3339. With a `key` and the
+/// `protection` it belongs to, as [`locked`] and [`opened`] give them, the file is protected. A copy is given an
 /// identity of its own, so that the two never pass for one document written in two places.
 ///
 /// Returns the file's name, its media type and its bytes. The name is `title` as a file can be called,
@@ -81,6 +82,8 @@ pub fn exported(
     assets: &Map,
     history: Option<Vec<u8>>,
     identity: Option<Vec<String>>,
+    key: Option<Vec<u8>>,
+    protection: Option<String>,
 ) -> Result<Array, JsError> {
     let (document, style) = (Document::from_json(document)?, Style::from_json(style)?);
     let mut asset =
@@ -158,13 +161,49 @@ pub fn exported(
                 package.entries.extend(name.as_string().map(|name| (name, file)));
             });
             let mut file = Cursor::new(Vec::new());
-            letters_format::write(&mut file, &package)?;
+            let lock = match (key, protection) {
+                (Some(key), Some(protection)) => Some(lock(key, &protection)?),
+                _ => None,
+            };
+            letters_format::write_locked(&mut file, &package, lock.as_ref())?;
             (file.into_inner(), "let", MIMETYPE)
         }
         _ => return Err(JsError::new("there is no such format")),
     };
     let name = name.map(|name| format!("{name}.{ending}"));
     Ok(Array::of4(&name.into(), &kind.into(), &Uint8Array::from(&file[..]), &lacking))
+}
+
+/// The lock of a key and the protection it belongs to, as the page holds them.
+fn lock(mut key: Vec<u8>, protection: &str) -> Result<Lock, JsError> {
+    let protection = Protection::from_json(&serde_json::from_str(protection)?)?;
+    let bytes = <[u8; 32]>::try_from(key.as_slice());
+    key.fill(0);
+    Ok(Lock::with_key(protection, Key::from_bytes(bytes.map_err(|_| JsError::new("a key is 32 bytes"))?)))
+}
+
+/// Tries `password` on what a file says of its protection, and returns the file's key, or `undefined`
+/// for a password that opens nothing. Slow, and takes the memory the file asks for, which a module
+/// never gives back: the page runs it in a worker that ends with it.
+#[wasm_bindgen]
+pub fn unlocked(protection: &str, password: &str) -> Result<Option<Vec<u8>>, JsError> {
+    let protection = Protection::from_json(&serde_json::from_str(protection)?)?;
+    match Lock::open(&protection, password.as_bytes()) {
+        Ok(lock) => Ok(Some(lock.key().with(|key| key.to_vec()))),
+        Err(Error::WrongPassword) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Protects a document under `password` with a new key, made of `random`, which is [`RANDOM`] bytes of
+/// the browser's generator. Returns the key and what a file is to say of its protection. For a worker,
+/// as [`unlocked`] is.
+#[wasm_bindgen]
+pub fn locked(password: &str, random: Vec<u8>) -> Result<Array, JsError> {
+    let random = <[u8; RANDOM]>::try_from(random).map_err(|_| JsError::new("too few random bytes"))?;
+    let lock = Lock::new(password.as_bytes(), Cost::DEFAULT, &random)?;
+    let key = lock.key().with(|key| Uint8Array::from(&key[..]));
+    Ok(Array::of2(&key, &lock.protection().to_json().to_string().into()))
 }
 
 /// Files in one archive, each under its name and dated now.
@@ -191,9 +230,18 @@ fn zipped(files: impl Iterator<Item = (Vec<u8>, String)>) -> ZipResult<Vec<u8>> 
 ///
 /// A style or notes that this build cannot read are `undefined`, as a newer build's may be, and so is the
 /// history of a file that has none.
+///
+/// A protected file is read with its `key`, which [`unlocked`] derives. Without one, all that is returned
+/// is what the file says of its protection, for [`unlocked`] to try a password on.
 #[wasm_bindgen]
-pub fn opened(file: Vec<u8>) -> Result<Array, JsError> {
-    let mut file = Archive::open(Cursor::new(file))?;
+pub fn opened(file: Vec<u8>, key: Option<Vec<u8>>) -> Result<Array, JsError> {
+    let said = letters_format::peek(Cursor::new(&file))?.protection.map(|protection| protection.to_json().to_string());
+    let key = match (said, key) {
+        (Some(said), None) => return Ok(Array::of1(&said.into())),
+        (Some(said), Some(key)) => Some(lock(key, &said)?),
+        (None, _) => None,
+    };
+    let mut file = Archive::open_with(Cursor::new(file), key.as_ref().map(Lock::key))?;
     let document = file.document()?.to_json();
     let style = match file.style() {
         Err(Error::Style(_)) => None,

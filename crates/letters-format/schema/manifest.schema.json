@@ -1,18 +1,51 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/SierraSoftworks/letters/main/crates/letters-format/schema/manifest.schema.json",
-  "title": "Letters manifest.json, format 1",
-  "description": "What a .let file is, and the hash of each of its entries. The file is a zip whose first entry, mimetype, is stored uncompressed and reads application/vnd.letters.document+zip.",
+  "title": "Letters manifest.json, formats 1 and 2",
+  "description": "What a .let file is. The file is a zip whose first entry, mimetype, is stored uncompressed and reads application/vnd.letters.document+zip. Format 1 is a plain file, whose manifest lists the hash of each entry. Format 2 is a password-protected file: every entry is encrypted and stored under a name derived from the key, and the manifest says only how the key can be had.",
   "type": "object",
-  "required": ["format", "id", "created", "hashes"],
+  "required": ["format", "id", "created"],
   "properties": {
-    "format": { "const": 1, "description": "Rises only for a breaking change." },
+    "format": { "enum": [1, 2], "description": "Rises only when an older build must not open or replace the file. A writer uses the lowest number the file needs." },
+    "minor": { "type": "integer", "minimum": 0, "description": "Rises for additions an older build can carry over without understanding them. Absent means 0." },
+    "writer": { "type": "string", "description": "The app and version that last wrote the file, for error messages. Nothing decides on it." },
     "id": { "type": "string", "minLength": 1, "description": "The document's identity, shared by every copy of it." },
     "created": { "type": "string", "format": "date-time", "description": "RFC 3339." },
     "hashes": {
       "type": "object",
-      "description": "Entry name to the SHA-256 of its content, for every entry but mimetype and manifest.json.",
+      "description": "Format 1. Entry name to the SHA-256 of its content, for every entry but mimetype and manifest.json.",
       "additionalProperties": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+    },
+    "protection": {
+      "type": "object",
+      "description": "Format 2. Each entry is deflated, then sealed in chunks with the cipher under a key derived from the document key, and bound to its name in the zip. A sealed index entry repeats the id and the creation date, and lists the entries with the SHA-256 of each one's plain content.",
+      "required": ["cipher", "chunk", "slots"],
+      "properties": {
+        "cipher": { "const": "xchacha20-poly1305" },
+        "chunk": { "const": 65536, "description": "Bytes of content per sealed chunk." },
+        "slots": {
+          "type": "array",
+          "description": "Ways to the document key. A reader skips a kind it does not know.",
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "type": "string", "description": "password: the document key wrapped under a key stretched from a password." },
+              "kdf": { "const": "argon2id" },
+              "memory_kib": { "type": "integer", "minimum": 8, "maximum": 1048576 },
+              "passes": { "type": "integer", "minimum": 1, "maximum": 16 },
+              "lanes": { "type": "integer", "minimum": 1, "maximum": 4 },
+              "salt": { "type": "string", "pattern": "^([0-9a-f]{2})+$" },
+              "nonce": { "type": "string", "pattern": "^[0-9a-f]{48}$" },
+              "wrapped": { "type": "string", "pattern": "^([0-9a-f]{2})+$", "description": "The document key, sealed with the cipher under the key the password gives." }
+            }
+          }
+        }
+      }
     }
-  }
+  },
+  "oneOf": [
+    { "properties": { "format": { "const": 1 } }, "required": ["hashes"] },
+    { "properties": { "format": { "const": 2 } }, "required": ["protection"] }
+  ]
 }

@@ -103,6 +103,8 @@ pub(crate) enum Act {
     /// Opens the card that saves a copy, set to a copy without the history and the notes.
     CleanCopy,
     Share,
+    /// Shows where the document's password is set, changed and taken off.
+    Password,
     /// Shows the servers the person is signed in to, and the way to sign in to another.
     Servers,
     Settings,
@@ -189,7 +191,7 @@ const fn callout(name: &'static str, also: &'static str, edit: CalloutEdit) -> E
 
 /// Every command, in the order the palette lists them: what belongs to the thing the caret is on comes
 /// first. Names are told apart by the list, so no two are the same.
-pub(crate) static ENTRIES: [Entry; 113] = [
+pub(crate) static ENTRIES: [Entry; 114] = [
     entry("Conflict", "Keep this version", "choose page later settle resolve", Act::Review(Reviewing::Keep)),
     entry("Conflict", "Use the other version", "choose held back earlier trade swap", Act::Review(Reviewing::Use)),
     entry("Conflict", "Close conflict", "leave undecided later", Act::Review(Reviewing::Close)),
@@ -296,6 +298,7 @@ pub(crate) static ENTRIES: [Entry; 113] = [
     entry("Document", "Share", "", Act::Share),
     entry("Document", "Page setup", "paper margins orientation size landscape portrait", Act::PageSetup),
     entry("Document", "Language", "spelling dictionary passage paragraph selection foreign", Act::Language),
+    entry("Document", "Password", "protect encrypt lock secure secret private remove change", Act::Password),
     entry("Document", "Servers", "sign in out account connect log", Act::Servers),
     entry("Document", "Settings", "preferences appearance accent", Act::Settings),
     entry("Document", "Trust this document", "safe mode", Act::TrustDocument),

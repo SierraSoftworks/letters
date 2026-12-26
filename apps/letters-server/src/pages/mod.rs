@@ -236,6 +236,7 @@ pub async fn refused(app: &App, who: Option<&Signed>, refusal: &Refusal) -> Resp
         Code::Forbidden if linked => "Not with this link",
         Code::Forbidden => "Not yours to change",
         Code::Unavailable => "Out of reach just now",
+        Code::Locked => "Protected with a password",
         _ => "That did not work",
     };
     // Whoever only a link let in has no documents here to go back to.
@@ -364,6 +365,7 @@ fn refusal(code: &str) -> String {
         Code::Forbidden => "You can read this, but not change it.",
         Code::NotFound => "It is no longer there.",
         Code::Unavailable => "The folder behind this space cannot be used just now.",
+        Code::Locked => "That document is protected with a password. Open it and type its password first.",
         _ => "That did not work. Try again.",
     };
     said.to_owned()

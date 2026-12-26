@@ -163,6 +163,19 @@ async fn join(app: &Shared, token: &str, id: &str) -> Result<Desk, String> {
     Ok(Desk { line, model: None, notes: Notes::default(), seat, from, started })
 }
 
+/// Writes the document in `file` anew under `password`, at a cost no test waits for.
+fn protect(file: &std::path::Path, password: &str) -> Result<(), String> {
+    use letters_format::{Archive, Cost, Lock, RANDOM};
+    let failed = |error: letters_format::Error| error.to_string();
+    let plain = fs::read(file).map_err(|error| error.to_string())?;
+    let package = Archive::open(io::Cursor::new(plain)).and_then(|mut file| file.package()).map_err(failed)?;
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    let lock = Lock::new(password.as_bytes(), cheap, &[7; RANDOM]).map_err(failed)?;
+    let mut sealed = io::Cursor::new(Vec::new());
+    letters_format::write_locked(&mut sealed, &package, Some(&lock)).map_err(failed)?;
+    fs::write(file, sealed.into_inner()).map_err(|error| error.to_string())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut given = env::args().skip(1);
@@ -206,6 +219,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => eprintln!("the device could not open {rest}: {error}"),
             },
             ("write", Some(desk)) => desk.write(rest),
+            // `protect <file under the folder> <password>`: another writer of the folder seals a document.
+            ("protect", _) => {
+                let sealed = rest.split_once(' ').ok_or("name a file and a password".to_owned());
+                let sealed = sealed.and_then(|(file, password)| protect(&folder.join(file), password));
+                println!("{}", serde_json::json!(sealed.map_err(|error| eprintln!("not protected: {error}")).is_ok()));
+            }
             ("texts", Some(desk)) => {
                 desk.settle().await;
                 println!("{}", serde_json::json!(desk.texts()));

@@ -463,6 +463,8 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
     let merge = entry.id.as_ref().zip(here).filter(|_| copy && entry.role.edits());
     // The button says what the tag would.
     let tags = entry.tags.iter().filter(|tag| merge.is_none() || !matches!(tag, api::Tag::ConflictCopy { .. }));
+    // A protected document is marked: the server shows nothing of it but its name.
+    let protected = entry.protected.then(|| html! { <Tag icon={icons::LOCK}>{ "Password" }</Tag> });
     let merge = merge.map(|(id, here)| {
         html! {
             <form method="post" action={ACT_MERGE}>
@@ -591,7 +593,7 @@ fn file(row: &Row, here: Option<&str>, places: bool, shares: bool, also: &[&str]
     html! {
         <tr class="yi-table__row" data-pick={pick} data-found={hit.map(|hit| hit.key.clone())}>
             <th scope="row">
-                <span class="lt-file"><Icon {icon} />{ name }{ for formats }{ for tags.map(tag) }{ for merge }{ for import }</span>
+                <span class="lt-file"><Icon {icon} />{ name }{ for formats }{ for tags.map(tag) }{ for protected }{ for merge }{ for import }</span>
                 { for said }
             </th>
             if places {

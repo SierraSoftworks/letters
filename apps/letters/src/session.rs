@@ -156,6 +156,11 @@ impl Session {
         self.ask(|server, token| server.get(token, &paths::document(id)))
     }
 
+    /// Hands the server the key of a protected document, so that it opens the document for this sign-in.
+    pub fn unlock(&self, id: &str, key: &letters_format::Key) -> Result<(), Refused> {
+        self.ask(|server, token| server.unlock(token, id, key))
+    }
+
     /// The whole `.let` file of a document, of `most` bytes at most.
     pub fn file(&self, id: &str, most: u64) -> Result<Vec<u8>, Refused> {
         self.ask(|server, token| server.file(token, id, most))

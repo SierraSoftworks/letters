@@ -10,7 +10,7 @@ use std::iter;
 use std::sync::Mutex;
 
 use letters_format::{
-    ASSETS, Archive, Files, HISTORY, NOTES, OPLOG, Package, Reading, Replica, Save, Saved, WorkingCopy,
+    ASSETS, Archive, Files, HISTORY, Key, NOTES, OPLOG, Package, Peek, Reading, Replica, Save, Saved, WorkingCopy,
     conflict_copy_of, file_name, hash,
 };
 use letters_model::{Block, BlockId, BlockKind, Document, Model, NoteKind, Notes, Op, ReplicaId, Style};
@@ -59,6 +59,10 @@ pub struct Known {
     /// The file's history, when it is known to be sound.
     #[serde(default)]
     sound: Option<Sound>,
+    /// The document is protected with a password. Nothing of what it holds is kept here, where it would
+    /// lie in the clear: not who wrote it, nor when.
+    #[serde(default)]
+    pub protected: bool,
 }
 
 /// A history that need not be checked again: it passed the check, or the server itself wrote it.
@@ -325,11 +329,28 @@ impl Library {
         unreachable!("some number is free")
     }
 
-    /// Opens the document at `place` to read.
+    /// Opens the document at `place` to read. A protected one is refused as locked: see [`Self::open_with`].
     pub fn open(&self, root: &Root, place: &Place) -> Answer<Archive<BufReader<std::fs::File>>> {
+        self.open_with(root, place, None)
+    }
+
+    /// Opens the document at `place` to read, with the key a sign-in handed over for it, if it did.
+    pub fn open_with(
+        &self,
+        root: &Root,
+        place: &Place,
+        key: Option<&Key>,
+    ) -> Answer<Archive<BufReader<std::fs::File>>> {
         let (folder, name) = place.split();
         let file = root.folder(&folder)?.open(name)?;
-        Ok(Archive::open(BufReader::new(file))?)
+        Ok(Archive::open_with(BufReader::new(file), key)?)
+    }
+
+    /// What the file at `place` says of itself in the clear.
+    pub fn peek(&self, root: &Root, place: &Place) -> Answer<Peek> {
+        let (folder, name) = place.split();
+        let file = root.folder(&folder)?.open(name)?;
+        Ok(letters_format::peek(BufReader::new(file))?)
     }
 
     /// The whole file at `place`.
@@ -346,8 +367,11 @@ impl Library {
     /// - No history, and so no earlier text and no names of who wrote what.
     /// - No notes: comments, import notes and conflicts.
     /// - A picture only where the document shows it. The file may hold others that its history names.
-    pub fn clean(&self, root: &Root, place: &Place, now: u64) -> Answer<Vec<u8>> {
-        let mut package = self.open(root, place)?.package()?;
+    pub fn clean(&self, root: &Root, place: &Place, key: Option<&Key>, now: u64) -> Answer<Vec<u8>> {
+        let mut file = self.open_with(root, place, key)?;
+        // A protected document stays protected, under the password it has.
+        let lock = file.lock().cloned();
+        let mut package = file.package()?;
         (package.id, package.created) = (ids::document_id(), ids::rfc3339(now));
         // A preview no link names is kept for the history's sake, which goes.
         package.document.prune_previews();
@@ -363,7 +387,7 @@ impl Library {
         };
         package.entries.retain(|name, _| kept(name));
         let mut bytes = Cursor::new(Vec::new());
-        letters_format::write(&mut bytes, &package)?;
+        letters_format::write_locked(&mut bytes, &package, lock.as_ref())?;
         Ok(bytes.into_inner())
     }
 
@@ -376,10 +400,10 @@ impl Library {
     pub fn merge<R: Read + Seek>(
         &self,
         store: &Store,
-        root: &Root,
-        place: &Place,
+        (root, place): (&Root, &Place),
         id: &str,
         theirs: Reading<'_, R>,
+        key: Option<&Key>,
         now: u64,
     ) -> Answer<()> {
         let (folder, name) = place.split();
@@ -388,7 +412,7 @@ impl Library {
             refusal => refusal,
         };
         let mut folder = root.folder(&folder).map_err(gone)?;
-        let mut ours = Archive::open(BufReader::new(folder.open(name).map_err(gone)?))?;
+        let mut ours = Archive::open_with(BufReader::new(folder.open(name).map_err(gone)?), key)?;
         if ours.manifest().id != id {
             return Err(moved());
         }
@@ -565,9 +589,19 @@ fn read(folder: &Folder, listed: &Listed, was: Option<&Known>) -> Known {
         import_notes: 0,
         edited: None,
         sound: None,
+        protected: false,
     };
     let Ok(file) = folder.open(&listed.name) else { return damaged };
-    let Ok(mut archive) = Archive::open(BufReader::new(file)) else { return damaged };
+    let mut file = BufReader::new(file);
+    // A protected file says in the clear which document it is, and no more.
+    match letters_format::peek(&mut file) {
+        Ok(peek) if peek.protection.is_some() => {
+            return Known { id: Some(peek.id), created: Some(peek.created), protected: true, ..damaged };
+        }
+        Ok(_) => {}
+        Err(_) => return damaged,
+    }
+    let Ok(mut archive) = Archive::open(file) else { return damaged };
     let manifest = archive.manifest();
     let (id, created) = (Some(manifest.id.clone()), Some(manifest.created.clone()));
     let notes = archive.notes().unwrap_or_default();
@@ -580,7 +614,7 @@ fn read(folder: &Folder, listed: &Listed, was: Option<&Known>) -> Known {
         let (contributors, sound) = (was.contributors.clone(), was.sound.clone());
         // The history dates what it did before. A comment may have been made since.
         let edited = was.edited.map(|edited| edited.max(commented(&notes)));
-        return Known { len, modified, id, created, contributors, import_notes, edited, sound };
+        return Known { len, modified, id, created, contributors, import_notes, edited, sound, protected: false };
     }
     // Who wrote it is in the history, which is checked first: a folder holds whatever was put there. The
     // replica only reads, so any id will do for it.
@@ -589,7 +623,8 @@ fn read(folder: &Folder, listed: &Listed, was: Option<&Known>) -> Known {
     let model = history.and_then(|history| Model::load(&history, ReplicaId::from(0)).ok());
     let edited = model.as_ref().and_then(Model::edited).map(|edited| edited.max(commented(&notes)));
     let contributors = model.map(|model| model.authors().into_iter().filter(|name| !name.is_empty()).collect());
-    Known { len, modified, id, created, contributors: contributors.unwrap_or_default(), import_notes, edited, sound }
+    let contributors = contributors.unwrap_or_default();
+    Known { len, modified, id, created, contributors, import_notes, edited, sound, protected: false }
 }
 
 /// When the newest comment or answer of a document was written, in seconds since 1970, or 0. What an
@@ -645,6 +680,14 @@ pub(crate) fn wrote(store: &Store, root: &Root, place: &Place, copy: &WorkingCop
         import_notes: open.count() as u32,
         edited: copy.model().edited().map(|edited| edited.max(commented(&copy.notes))),
         sound: history.as_deref().map(Sound::of),
+        protected: false,
+    };
+    // Of a protected document the index keeps what its file says in the clear, as a listing would read it.
+    let known = match copy.lock {
+        Some(_) => {
+            Known { contributors: Vec::new(), import_notes: 0, edited: None, sound: None, protected: true, ..known }
+        }
+        None => known,
     };
     let key = file_key(root, place);
     let _ = store.write(|batch| {

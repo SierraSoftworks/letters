@@ -47,6 +47,8 @@ fn opened(name: &str, author: &str, trust: Trust) -> Opened {
         last_seen: None,
         style: None,
         notes: None,
+        protection: None,
+        locked: false,
     }
 }
 

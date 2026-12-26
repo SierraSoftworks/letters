@@ -25,3 +25,4 @@ image.workspace = true
 accesskit.workspace = true
 yewi-highlight.workspace = true
 yewi-tokens.workspace = true
+zeroize.workspace = true

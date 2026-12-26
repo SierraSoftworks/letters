@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use letters_api::{Access, Code, CreatedLink, Entry, EntryKind, Grant, NewLink, Opened, Shares, paths};
-use letters_format::{Archive, OPLOG, WorkingCopy};
+use letters_format::{Archive, Key, OPLOG, WorkingCopy};
 use letters_model::{Model, Notes, ReplicaId, Selection};
 use letters_sync::{Client as Syncing, Event, Link, Local, MAX_FRAME, Peer, Progress, Refusal};
 use sha2::{Digest, Sha256};
@@ -207,6 +207,7 @@ pub fn bring(
         copy: reached.path.clone(),
         owed: Mutex::default(),
         turn: Mutex::default(),
+        key: Mutex::default(),
     };
     let handed = write_onto(&reached, imported).map_err(Unreached::Unkept).and_then(|()| {
         match handing.hand().and_then(|()| handing.send()) {
@@ -614,6 +615,8 @@ fn unsaid(id: &str) -> Opened {
         last_seen: None,
         style: None,
         notes: None,
+        protection: None,
+        locked: false,
     }
 }
 
@@ -696,11 +699,26 @@ struct Handing {
     owed: Mutex<Owed>,
     /// Held by whoever is handing pictures over, so that no picture goes twice at once.
     turn: Mutex<()>,
+    /// The key of a protected document, once its password was typed here.
+    key: Mutex<Option<Key>>,
 }
 
 impl Handing {
     fn owed(&self) -> MutexGuard<'_, Owed> {
         self.owed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn key(&self) -> Option<Key> {
+        self.key.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Hands the server the key of a protected document, which it keeps while this sign-in lasts. It is
+    /// handed over before every socket, since a server that started again has forgotten it. A refusal
+    /// shows in what the socket is then refused with.
+    fn unlock(&self) {
+        if let Some(key) = self.key() {
+            let _ = self.session.unlock(&self.id, &key);
+        }
     }
 
     /// Hands the server every picture it is owed. Fails when the server cannot be asked now, with the rest
@@ -743,13 +761,14 @@ impl Handing {
     /// The history and the notes of the document as the server's file holds it, to merge here. This
     /// waits on the network.
     fn bring(&self) -> Option<(Vec<u8>, Notes)> {
-        mergeable(self.session.file(&self.id, self.session.limits().ok()?.document).ok()?)
+        let file = self.session.file(&self.id, self.session.limits().ok()?.document).ok()?;
+        mergeable_with(file, self.key().as_ref())
     }
 
     /// Owes the server the pictures in the copy's file that it does not list.
     fn compare(&self, there: &BTreeSet<String>) {
         let Ok(file) = fs::File::open(&self.copy) else { return };
-        let Ok(mut file) = Archive::open(io::BufReader::new(file)) else { return };
+        let Ok(mut file) = Archive::open_with(io::BufReader::new(file), self.key().as_ref()) else { return };
         let lacks = |name: &&str| name.strip_prefix(ASSETS).is_some_and(|short| !there.contains(short));
         let lacking: Vec<String> = file.names().filter(lacks).map(str::to_owned).collect();
         for name in lacking {
@@ -767,7 +786,12 @@ impl Handing {
 /// before any document takes it in. A file with no history, or with none that stands, is not merged: a history
 /// started here for it would bring every block a second time.
 pub fn mergeable(file: Vec<u8>) -> Option<(Vec<u8>, Notes)> {
-    let mut file = Archive::open(io::Cursor::new(file)).ok()?;
+    mergeable_with(file, None)
+}
+
+/// As [`mergeable`], with the key of a protected document.
+pub fn mergeable_with(file: Vec<u8>, key: Option<&Key>) -> Option<(Vec<u8>, Notes)> {
+    let mut file = Archive::open_with(io::Cursor::new(file), key).ok()?;
     crate::strangers::check(&file.read(OPLOG).ok()??).ok()?;
     // Nothing is written with it, so whose copy it is does not matter.
     let copy = WorkingCopy::open(&mut file, ReplicaId::new(&crate::platform::block_id())).ok()?;
@@ -826,6 +850,7 @@ impl Line {
             copy: copy.to_owned(),
             owed: Mutex::default(),
             turn: Mutex::default(),
+            key: Mutex::default(),
         });
         Self {
             session,
@@ -843,6 +868,12 @@ impl Line {
             whole: Whole::No,
             send_at: None,
         }
+    }
+
+    /// Gives the line the key of a protected document, or takes it away. The server is handed it with
+    /// the next socket.
+    pub fn unlock(&mut self, key: Option<Key>) {
+        *self.handing.key.lock().unwrap_or_else(PoisonError::into_inner) = key;
     }
 
     /// The session the line asks its server with.
@@ -1092,7 +1123,9 @@ impl Line {
         let (session, denied, number, tell) = (self.session.clone(), self.denied, self.sockets, self.tell.clone());
         let handing = self.handing.clone();
         let token = move || {
-            // The pictures first: the handshake sends the edits that name them.
+            // The key first, without which a protected document takes nothing, and then the pictures: the
+            // handshake sends the edits that name them.
+            handing.unlock();
             let token = handing.hand().and_then(|()| if denied { session.renewed() } else { session.token() });
             token.map_err(|refused| match refused.code() {
                 Some(Code::SignedOut) => Closed::Refused(401),

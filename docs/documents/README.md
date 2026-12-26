@@ -28,6 +28,10 @@ folder, sync service or backup tool can carry it.
 - **Copied by hand.** A file copied by hand becomes a document of its own once it is first written in.
 - **Clean copy.** "Export clean copy" writes a `.let` without history or comments, for sending on.
 
+## Protection
+
+A document can be encrypted under a password: see [Passwords](./passwords.md).
+
 ## Places
 
 | Path | Holds |

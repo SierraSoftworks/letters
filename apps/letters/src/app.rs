@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
-use letters_format::WorkingCopy;
+use letters_format::{Cost, Key, Lock, Replica as _, WorkingCopy};
 use letters_frame::Lights;
 use letters_layout::Named;
 use letters_model::{BlockId, Change, Model, Notes, ReplicaId, Revision, Selection, Style, TagKind};
@@ -29,8 +29,8 @@ use letters_trust::{FetchError, Gate, HttpsUrl, ImageDecision, Limits, MergeDeci
 // The editor's window is the view here, where `Window` is the system's.
 use letters_ui::{
     Access, Allows, Appearance, Browsed, Chrome, Connection, CopyFormat, Cursor, Edge, FontOffer, Frame, ImportFolder,
-    ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk, MergeFile, Notice, PictureState, Request,
-    SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Window as View, tokens,
+    ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk, MergeFile, Notice, Password, PictureState,
+    Request, SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Unlock, Window as View, tokens,
 };
 use rfd::{FileDialog, MessageDialog, MessageLevel};
 use winit::application::ApplicationHandler;
@@ -56,12 +56,13 @@ use crate::files::{self, EXTENSION, Exchange, Home, Merged, Opened, Rest, STYLES
 use crate::gpu::Gpu;
 use crate::import::{self, Choices, Plan, Unplanned};
 use crate::input::{self, Composer, Press};
-use crate::journal::{self, Aside, Journal, Journals};
+use crate::journal::{self, Aside, Claim, Journal, Journals};
 use crate::keychain::Keychain;
 use crate::library::{Library, Place, Recent, Refused, UNTITLED, has_content};
 use crate::links::{self, Step};
 use crate::measure::{FIRST_FRAME, Launch, Typing};
 use crate::menus::{self, Bar};
+use crate::passwords;
 use crate::pictures::{self, Decoder, Source};
 use crate::platform::{self, Desktop};
 use crate::present::{Painter, Presenter};
@@ -203,6 +204,36 @@ pub enum Event {
     Shared(WindowId, Vec<connected::Shared>),
     /// An item of the menu bar was taken: its place in [`menus::items`].
     Menu(usize),
+    /// The password typed into a window's prompt was tried on the document that waits there: its lock,
+    /// or why there is none.
+    Unlocked(WindowId, Result<Lock, letters_format::Error>),
+    /// The lock a window's document has from now on was made, or none for a password taken off. Else
+    /// why not, as the person is to read it.
+    Relocked(WindowId, Result<Option<Lock>, String>),
+}
+
+/// A protected document that waits for its password.
+#[derive(Debug)]
+enum Waiting {
+    /// The file at this path, which was asked for.
+    File(PathBuf),
+    /// What a session that ended early left unsaved of one.
+    Journal(Claim),
+    /// A server's document, whose copy on this device is the file to open.
+    Remote(Arc<Session>, Box<Reached>),
+}
+
+impl Waiting {
+    /// What the prompt calls the document.
+    fn name(&self) -> String {
+        let home = match self {
+            Self::Remote(_, reached) => return reached.opened.name.clone(),
+            Self::File(path) => Some(path.clone()),
+            Self::Journal(claim) => claim.unsaved().and_then(|unsaved| unsaved.home.as_deref()).map(PathBuf::from),
+        };
+        let name = home.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned());
+        name.unwrap_or_else(|| "An unsaved document".into())
+    }
 }
 
 impl From<accesskit_winit::Event> for Event {
@@ -255,6 +286,8 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         servers_told: false,
         open_asked: None,
         signing: HashMap::new(),
+        unlocking: HashMap::new(),
+        locked: VecDeque::new(),
         proxy: event_loop.create_proxy(),
         platform: Desktop::new().with_words(Words::of(&home)),
         library: Library::of_person(&home),
@@ -498,6 +531,10 @@ struct App {
     open_asked: Option<(WindowId, bool)>,
     /// The sign-ins under way, by the window that waits for each.
     signing: HashMap<WindowId, Signing>,
+    /// The protected documents that wait for their password, by the window whose prompt asks for it.
+    unlocking: HashMap<WindowId, Waiting>,
+    /// Those that wait for a prompt to be free.
+    locked: VecDeque<Waiting>,
     /// The person's home folder, where the copies of servers' documents are kept.
     home: PathBuf,
     proxy: EventLoopProxy<Event>,
@@ -821,6 +858,12 @@ struct DocWindow {
     reading: Option<JoinHandle<Result<Working, &'static str>>>,
     /// What saves are written from. `None` while it is being read, and while a save has it.
     copy: Option<WorkingCopy>,
+    /// The key the document's file is read with, if it is protected: for what is read from it on the way.
+    file_key: Option<Key>,
+    /// The lock the document has, as the copy has it or will have it.
+    lock: Option<Lock>,
+    /// A lock the copy is to be given when the save that has it is done.
+    relock: Option<Option<Lock>>,
     /// The editor's revision that the copy has seen all of.
     sent: Option<Revision>,
     /// The style the copy was last given, which tells a change made here from one a save merged in.
@@ -1124,7 +1167,7 @@ impl DocWindow {
         let unsaved = unsaved.or_else(|| self.linked.get(&name));
         let source = match unsaved {
             Some(bytes) => Some(Source::Bytes(bytes.clone())),
-            None => self.file().map(|file| Source::Document(file.to_owned())),
+            None => self.file().map(|file| Source::Document(file.to_owned(), self.file_key.clone())),
         };
         let (id, proxy, within) = (self.window.id(), proxy.clone(), self.widest());
         match source {
@@ -1469,7 +1512,8 @@ impl DocWindow {
         let held = |name: &str| self.assets.get(name).or_else(|| self.copy.as_ref()?.entries.get(name)).cloned();
         let unsaved = listed.iter().filter_map(|font| Some((font.asset.clone(), held(&font.asset)?))).collect();
         let file = self.file().map(Path::to_owned);
-        Some(chosen::Ask { named: self.fonts_named.clone(), listed, unsaved, file, keep: keeps.then_some(faces) })
+        let (named, key) = (self.fonts_named.clone(), self.file_key.clone());
+        Some(chosen::Ask { named, listed, unsaved, file, key, keep: keeps.then_some(faces) })
     }
 
     /// Takes what was found of the document's fonts: sets its text in the faces, keeps the font files that
@@ -1983,7 +2027,7 @@ impl DocWindow {
                     self.journalled_notes = self.view.notes().clone();
                 }
                 if let Some(claim) = claim {
-                    let journal = journals.open(claim, &copy.id, &copy.created, self.file());
+                    let journal = journals.open(claim, &copy.id, &copy.created, self.file(), copy.lock.as_ref());
                     // What an earlier session left unsaved is saved now.
                     if journal.owes() {
                         self.save_at = Some(Instant::now());
@@ -1994,6 +2038,16 @@ impl DocWindow {
                         self.assets.iter().for_each(|(name, bytes)| journal.asset(name, bytes));
                     }
                     self.record();
+                }
+                (self.lock, self.file_key) = (copy.lock.clone(), copy.reads().cloned());
+                // The server is handed the key before the line's first socket.
+                if let Some(remote) = &mut self.remote {
+                    remote.line.unlock(self.file_key.clone());
+                }
+                // A password is offered for a document this device keeps. One a server keeps open for
+                // several people has none.
+                if self.keeps && self.remote.is_none() {
+                    self.view.set_protected(Some(self.lock.is_some()));
                 }
                 self.copy = Some(copy);
                 self.recomment();
@@ -2073,7 +2127,12 @@ impl DocWindow {
         // A save with nothing to carry was there to read the file back for the journal.
         let carried = edits != self.saved_edits || self.sent.is_none();
         let result = match save.join() {
-            Ok(Saving { copy, result }) => {
+            Ok(Saving { mut copy, result }) => {
+                self.file_key = copy.reads().cloned();
+                // A password that was set while the save ran is the next save's.
+                if let Some(lock) = self.relock.take() {
+                    copy.lock = lock;
+                }
                 self.copy = Some(copy);
                 self.recomment();
                 result
@@ -2156,8 +2215,9 @@ impl DocWindow {
         let (window, proxy) = (self.window.id(), proxy.clone());
         let recent = || library.recents().into_iter().map(|recent| recent.path).collect::<Vec<_>>();
         let known = (!std::mem::replace(&mut self.twinned, true)).then(recent);
+        let key = self.file_key.clone();
         thread::spawn(move || {
-            let found = conflicts::look(&home, &id, known.as_deref());
+            let found = conflicts::look(&home, &id, known.as_deref(), key.as_ref());
             let _ = proxy.send_event(Event::Beside(window, home, Box::new(found)));
         });
     }
@@ -2209,7 +2269,7 @@ impl DocWindow {
         if self.keeps
             && let Some(claim) = journal::claim(journals.folder(), &id)
         {
-            self.journal = Some(journals.open(claim, &id, &copy.created, self.place.path()));
+            self.journal = Some(journals.open(claim, &id, &copy.created, self.place.path(), copy.lock.as_ref()));
         }
         (self.id, self.forked, self.twin) = (Some(id.clone()), Some((was, id)), None);
     }
@@ -2419,6 +2479,7 @@ impl DocWindow {
         {
             let _ = self.exchange(&home, &mut copy, library);
         }
+        self.file_key = copy.reads().cloned();
         self.copy = Some(copy);
         self.recomment();
         match saved {
@@ -2439,6 +2500,36 @@ impl DocWindow {
 
     fn alert(&self, message: &str) {
         alert(Some(&self.window), message);
+    }
+
+    /// Starts making the lock the document has from now on, off this thread: one for `password`, or
+    /// none. `current` is the password typed again where the window asked for it.
+    fn protect(&mut self, current: Option<Password>, password: Option<Password>, proxy: &EventLoopProxy<Event>) {
+        // The copy has the lock that is typed against, and is given the new one.
+        if self.id.is_none() || self.remote.is_some() {
+            return self.view.refuse_password("The document is still being read. Try again in a moment.");
+        }
+        let (id, proxy, held) = (self.window.id(), proxy.clone(), self.lock.clone());
+        thread::spawn(move || {
+            let lock = passwords::change(held.as_ref(), current.as_ref(), password.as_ref(), Cost::DEFAULT);
+            let _ = proxy.send_event(Event::Relocked(id, lock));
+        });
+    }
+
+    /// Gives the document the lock it has from now on, or takes its lock off, and saves it so.
+    fn relock(&mut self, lock: Option<Lock>, now: Instant) {
+        self.lock.clone_from(&lock);
+        // The journal first: nothing typed from here on lies plain beside a file that is sealed.
+        if let Some(journal) = &mut self.journal {
+            journal.seal(lock.clone());
+        }
+        match &mut self.copy {
+            Some(copy) => copy.lock = lock,
+            None => self.relock = Some(lock),
+        }
+        // The file is written anew under the lock, though nothing in the document changed.
+        (self.marks, self.save_at) = (true, Some(now));
+        self.view.set_protected(Some(self.lock.is_some()));
     }
 
     /// Saves and says so if that fails. Returns whether everything is on disk.
@@ -2575,6 +2666,9 @@ impl App {
             save_at: None,
             saving: None,
             save_failed: false,
+            file_key: rest.key().cloned(),
+            lock: None,
+            relock: None,
             seen: self.seen.clone(),
             marked: None,
             telling: Telling::default(),
@@ -2932,6 +3026,17 @@ impl App {
                         _ => Sharing::Look,
                     });
                 }
+                Request::SetPassword { current, password } => {
+                    if let Some(window) = self.windows.get_mut(&id) {
+                        window.protect(current, password, &self.proxy);
+                    }
+                }
+                Request::Unlock(password) => self.unlock(event_loop, id, password),
+                Request::CancelUnlock => {
+                    // A journal that is let be stays where it is, and is offered when the app next starts.
+                    self.unlocking.remove(&id);
+                    self.ask_next();
+                }
                 Request::SignIn { server } => self.sign_in(id, &server, now),
                 Request::CancelSignIn => {
                     if let Some(signing) = self.signing.remove(&id) {
@@ -3088,12 +3193,15 @@ impl App {
         };
         // Only a PDF shows a linked picture, and only one the window has loaded.
         let linked = if format == CopyFormat::Pdf { window.linked.clone() } else { copies::Linked::new() };
+        let key = window.file_key.clone();
         let proxy = self.proxy.clone();
         self.copies.retain(|copy| !copy.is_finished());
         self.copies.push(thread::spawn(move || {
             let written = match version {
-                Some(version) => copies::write_version(&source, version, &output, format, replace, &linked),
-                None => copies::write(&source, &output, format, replace, &linked),
+                Some(version) => {
+                    copies::write_version_with(&source, key.as_ref(), version, &output, format, replace, &linked)
+                }
+                None => copies::write_with(&source, key.as_ref(), &output, format, replace, &linked),
             };
             let _ = proxy.send_event(Event::Copied(id, output, written));
         }));
@@ -3121,11 +3229,14 @@ impl App {
         window.printing = true;
         // The paper shows the linked pictures the window has loaded, and no other.
         let (proxy, title, linked) = (self.proxy.clone(), window.name(), window.linked.clone());
+        let key = window.file_key.clone();
         self.copies.retain(|copy| !copy.is_finished());
         self.copies.push(thread::spawn(move || {
             // Said as the person is to read it. What went wrong in the file is for the log.
             let file =
                 fs::read(&source).map_err(|error| format!("Its file could not be read{}.", files::unread(&error)));
+            let unsealed = |file| files::unsealed(file, key.as_ref()).map(|(file, _)| file);
+            let file = file.and_then(|file| unsealed(file).map_err(|_| "Its file could not be read.".to_owned()));
             let mut linked = |address: &str| linked.get(address).cloned();
             let pdf = file.and_then(|file| {
                 convert::exported_with(file, &title, Format::Pdf, &mut linked).map_err(|error| {
@@ -3190,13 +3301,18 @@ impl App {
     ///
     /// With them, the journals that were set aside because the app ended as it last read them. Such a
     /// document comes back as its file has it.
-    fn left_unsaved(&self) -> (Vec<Opened>, Vec<Aside>) {
+    ///
+    /// What was left of a protected document waits for its password, which a window asks for.
+    fn left_unsaved(&mut self) -> (Vec<Opened>, Vec<Aside>) {
         if self.typing.is_some() || self.report_launch {
             return Default::default();
         }
         let claims = self.journals.orphans();
         let aside = claims.iter().filter_map(|claim| claim.aside().cloned()).collect();
-        (claims.into_iter().filter_map(files::reopen).collect(), aside)
+        let sealed = |claim: &Claim| claim.unsaved().is_some_and(|unsaved| unsaved.is_locked());
+        let (sealed, open): (Vec<_>, Vec<_>) = claims.into_iter().partition(sealed);
+        self.locked.extend(sealed.into_iter().map(Waiting::Journal));
+        (open.into_iter().filter_map(files::reopen).collect(), aside)
     }
 
     fn mark(&mut self, stage: &'static str) {
@@ -3645,7 +3761,18 @@ impl App {
                 window.connect(session, reached, &self.proxy, &self.library, now);
                 window.window.focus_window();
                 window.sync(now);
-                return Ok(());
+                return Ok(true);
+            }
+            if files::sealed(&reached.path).is_some() {
+                self.sessions.insert(session.server().origin().to_owned(), session.clone());
+                // Its password is asked for in the window that asked for it, or in one of its own.
+                let host = asker.filter(|id| self.windows.contains_key(id)).map(Ok);
+                let host = host.unwrap_or_else(|| self.open_window(event_loop, None, true));
+                let host =
+                    host.map_err(|error| Some(format!("A window could not be opened for it{}.", no_window(&*error))))?;
+                self.locked.push_front(Waiting::Remote(session, Box::new(reached)));
+                self.ask_in(host);
+                return Ok(false);
             }
             let opened = files::open(&reached.path, new_style)
                 .map_err(|error| Some(format!("Its copy on this device could not be opened{}.", error.unopened())))?;
@@ -3658,10 +3785,12 @@ impl App {
                 window.retrust(self.trust.trust(), &self.library);
                 window.sync(now);
             }
-            Ok(())
+            Ok(true)
         });
         match shown {
-            Ok(()) => {
+            // One that waits for its password is asked for in the window that asked.
+            Ok(false) => {}
+            Ok(true) => {
                 if let Some(id) = asker.filter(|id| self.windows.get(id).is_some_and(DocWindow::pristine))
                     && let Some(mut window) = self.windows.remove(&id)
                 {
@@ -3679,9 +3808,135 @@ impl App {
         self.tell_servers(now);
     }
 
+    /// Asks for the password of the next document that waits for one, in a window whose prompt is free.
+    fn ask_next(&mut self) {
+        let free = self.windows.keys().copied().find(|id| !self.unlocking.contains_key(id));
+        if let Some(id) = free {
+            self.ask_in(id);
+        }
+    }
+
+    /// Asks for the password of the next document that waits for one, in this window.
+    fn ask_in(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get_mut(&id).filter(|_| !self.unlocking.contains_key(&id)) else { return };
+        let Some(waiting) = self.locked.pop_front() else { return };
+        window.view.ask_password(Some(Unlock { name: waiting.name(), wrong: false }));
+        window.access_stale = true;
+        window.sync(Instant::now());
+        self.unlocking.insert(id, waiting);
+    }
+
+    /// Tries the password typed into a window's prompt on the document that waits there, off this thread.
+    fn unlock(&mut self, event_loop: &ActiveEventLoop, id: WindowId, password: Password) {
+        let said = match self.unlocking.get(&id) {
+            Some(Waiting::File(path)) => files::sealed(path).and_then(|peek| peek.protection),
+            Some(Waiting::Journal(claim)) => claim.unsaved().and_then(|unsaved| unsaved.protection.clone()),
+            Some(Waiting::Remote(_, reached)) => files::sealed(&reached.path).and_then(|peek| peek.protection),
+            None => return,
+        };
+        let Some(protection) = said else {
+            // The file is no longer what it was when it was asked for: it is opened as it is now.
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.view.ask_password(None);
+            }
+            if let Some(Waiting::File(path)) = self.unlocking.remove(&id) {
+                self.act(event_loop, id, Action::Open(Some(path)));
+            }
+            return;
+        };
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            let lock = passwords::unlock(&protection, &password);
+            let _ = proxy.send_event(Event::Unlocked(id, lock));
+        });
+    }
+
+    /// Opens the document that waited in a window's prompt with the lock its password gave, or asks again.
+    fn unlocked(&mut self, event_loop: &ActiveEventLoop, id: WindowId, lock: Result<Lock, letters_format::Error>) {
+        let Some(waiting) = self.unlocking.remove(&id) else { return };
+        let name = waiting.name();
+        let wrong = |error: &letters_format::Error| {
+            matches!(error, letters_format::Error::WrongPassword | letters_format::Error::WrongKey)
+        };
+        // The server a document that opened is tied to, where it is a server's.
+        let mut remote = None;
+        let opened = match (lock, waiting) {
+            (Ok(lock), Waiting::File(path)) => match files::open_with(&path, Some(lock.key()), new_style) {
+                // Its password was changed between the two reads.
+                Err(files::Error::Format(error)) if wrong(&error) => Err(Some(Waiting::File(path))),
+                opened => Ok(opened.map(Some).map_err(|error| error.unopened())),
+            },
+            // A journal whose file holds everything goes, and one that builds on another file waits.
+            (Ok(lock), Waiting::Journal(claim)) => Ok(Ok(files::reopen_with(claim, Some(&lock)))),
+            (Ok(lock), Waiting::Remote(session, reached)) => {
+                match files::open_with(&reached.path, Some(lock.key()), new_style) {
+                    Err(files::Error::Format(error)) if wrong(&error) => Err(Some(Waiting::Remote(session, reached))),
+                    opened => {
+                        remote = opened.is_ok().then_some((session, *reached));
+                        Ok(opened.map(Some).map_err(|error| error.unopened()))
+                    }
+                }
+            }
+            (Err(error), waiting) if wrong(&error) => Err(Some(waiting)),
+            (Err(error), _) => Ok(Err(files::Error::Format(error).unopened())),
+        };
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(again) => {
+                let Some(window) = self.windows.get_mut(&id) else { return };
+                window.view.ask_password(Some(Unlock { name, wrong: true }));
+                window.access_stale = true;
+                window.sync(Instant::now());
+                self.unlocking.extend(again.map(|waiting| (id, waiting)));
+                return;
+            }
+        };
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        window.view.ask_password(None);
+        window.access_stale = true;
+        window.sync(Instant::now());
+        let pristine = window.pristine();
+        let parent = window.window.clone();
+        let shown = opened.and_then(|opened| match opened {
+            Some(opened) => {
+                self.open_window(event_loop, Some(opened), false).map(Some).map_err(|error| no_window(&*error))
+            }
+            None => Ok(None),
+        });
+        if let (Ok(Some(shown)), Some((session, reached))) = (&shown, remote)
+            && let Some(window) = self.windows.get_mut(shown)
+        {
+            let now = Instant::now();
+            window.connect(session, reached, &self.proxy, &self.library, now);
+            window.retrust(self.trust.trust(), &self.library);
+            window.sync(now);
+        }
+        match shown {
+            // A window with nothing of its own gives way to the document, as when one is opened in it.
+            Ok(Some(_)) if pristine => {
+                if let Some(mut window) = self.windows.remove(&id) {
+                    self.parting.extend(window.leave());
+                }
+            }
+            Ok(_) => {}
+            Err(why) => alert(Some(&parent), &format!("{name} could not be opened{why}.")),
+        }
+        self.ask_next();
+    }
+
     fn open_path(&mut self, event_loop: &ActiveEventLoop, path: &Path, parent: Option<WindowId>) -> bool {
+        let opened = files::open(path, new_style);
+        if matches!(opened, Err(files::Error::Format(letters_format::Error::Protected))) {
+            // Its password is asked for in the window that asked for it, or in one of its own.
+            let host = parent.map(Ok).unwrap_or_else(|| self.open_window(event_loop, None, true));
+            if let Ok(host) = host {
+                self.locked.push_front(Waiting::File(path.to_owned()));
+                self.ask_in(host);
+                return false;
+            }
+        }
         let parent = parent.and_then(|id| self.windows.get(&id)).map(|window| window.window.clone());
-        let opened = files::open(path, new_style).map_err(|error| error.unopened());
+        let opened = opened.map_err(|error| error.unopened());
         let shown = opened
             .and_then(|opened| self.open_window(event_loop, Some(opened), false).map_err(|error| no_window(&*error)))
             .map(drop);
@@ -4285,6 +4540,11 @@ impl ApplicationHandler<Event> for App {
         }
         let opened = match self.reading.take().map(|reading| reading.join().expect("reading does not panic")) {
             Some(Ok(opened)) => Ok(Some(opened)),
+            // A protected document waits for its password, which the first window asks for.
+            Some(Err(files::Error::Format(letters_format::Error::Protected))) => {
+                self.locked.extend(self.path.clone().map(Waiting::File));
+                Ok(None)
+            }
             // The person reads the plain reason, and the command line the error as it was.
             Some(Err(error)) => {
                 let path = self.path.as_deref().unwrap_or(Path::new("")).display();
@@ -4331,6 +4591,9 @@ impl ApplicationHandler<Event> for App {
         if let Some((origin, id)) = self.from_server.take().filter(|_| shown.is_ok()) {
             let empty = self.windows.iter().find(|(_, window)| window.pristine()).map(|(id, _)| *id);
             self.reach(empty, &origin, id);
+        }
+        if shown.is_ok() {
+            self.ask_next();
         }
         if let Err((said, failure)) = shown {
             if !self.report_launch {
@@ -4612,6 +4875,16 @@ impl ApplicationHandler<Event> for App {
                     window.found_beside(&home, *found, &self.library);
                     window.sync(now);
                 }
+            }
+            Event::Unlocked(id, lock) => self.unlocked(event_loop, id, lock),
+            Event::Relocked(id, lock) => {
+                let Some(window) = self.windows.get_mut(&id) else { return };
+                match lock {
+                    Ok(lock) => window.relock(lock, now),
+                    Err(why) => window.view.refuse_password(&why),
+                }
+                window.access_stale = true;
+                window.sync(now);
             }
             Event::Saved(id) => {
                 if let Some(window) = self.windows.get_mut(&id) {

@@ -80,6 +80,8 @@ pub(crate) struct Input<M> {
     pub value: String,
     pub placeholder: String,
     pub style: TextStyle,
+    /// Whether what is typed is kept from view, as a password is.
+    pub masked: bool,
     pub on_input: Option<Rc<dyn Fn(String) -> M>>,
     pub on_submit: Option<M>,
     pub on_submit_back: Option<M>,

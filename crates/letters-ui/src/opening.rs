@@ -9,6 +9,7 @@ use crate::browsing::Place;
 use crate::chrome::Edge;
 use crate::copying::CopyFormat;
 use crate::notes;
+use crate::protecting::Password;
 use crate::settings::Settings;
 
 /// What the window asks its shell to do. Collect them with `Window::take_requests` after each event.
@@ -241,6 +242,19 @@ pub enum Request {
     /// which is that of the last row the window holds (the server's `?before=`). Answer with
     /// `Window::add_access_log`, or with `Window::refuse_share`.
     AccessLogBefore(u64),
+    /// Protect the document with `password`, or with none take its protection off: write the file anew
+    /// under it. `current` is the password the document has, typed again before its protection comes
+    /// off, and is to be checked first. Answer with `Window::set_protected`, or with
+    /// `Window::refuse_password` when it cannot be done.
+    SetPassword {
+        current: Option<Password>,
+        password: Option<Password>,
+    },
+    /// Open the document that waits for its password (`Window::ask_password`) with this one. Answer with
+    /// `Window::ask_password`: none once it is open, the same again with `wrong` set otherwise.
+    Unlock(Password),
+    /// Let the document that waits for its password be.
+    CancelUnlock,
     /// Sign in to the server at this address, as the person typed it, through the system's browser. Say
     /// how far it has come with `Window::set_sign_in`. Once it is done, say who is signed in where with
     /// `Window::set_servers`, and then that no sign-in is under way with `Window::set_sign_in(None)`.

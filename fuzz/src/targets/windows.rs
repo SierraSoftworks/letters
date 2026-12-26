@@ -80,7 +80,7 @@ impl Desk {
             model.merge(&news).expect("an editor reads what a journal kept");
         }
         let file = opened.home.as_ref().filter(|home| home.written()).map(Home::path);
-        let journal = claim.map(|claim| journals.open(claim, &copy.id, &copy.created, file));
+        let journal = claim.map(|claim| journals.open(claim, &copy.id, &copy.created, file, None));
         Self { app, model, copy, home: opened.home, journal, seen: journalled }
     }
 

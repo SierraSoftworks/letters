@@ -10,7 +10,7 @@ use common::{Scratch, Writer};
 use letters::copies::{self, Linked, Refused};
 use letters::files::{self, Home};
 use letters::pictures;
-use letters_format::Archive;
+use letters_format::{Archive, Cost, Error as FormatError, Lock, RANDOM};
 use letters_model::{Block, BlockKind, Document, Style};
 use letters_ui::CopyFormat;
 
@@ -196,4 +196,40 @@ fn a_chosen_path_gets_the_ending_of_its_format() {
     for (chosen, format, path) in cases {
         assert_eq!(copies::ending(chosen.into(), format), PathBuf::from(path));
     }
+}
+
+#[test]
+fn a_protected_document_is_copied_under_its_password_and_exported_in_the_clear() {
+    let scratch = Scratch::new("copies-protected");
+    let source = scratch.0.join("Roof repairs.let");
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    let lock = Lock::new(b"scaffold lantern goose", cheap, &[7; RANDOM]).unwrap();
+    let mut writer = Writer::new(&letter(), Style::default());
+    writer.copy.lock = Some(lock.clone());
+    writer.save(&Home::new(&source), &letter());
+    let key = Some(lock.key());
+
+    // Without the key nothing is made of it.
+    let output = copies::path(&scratch.0, "Roof repairs copy", CopyFormat::Letters).unwrap();
+    assert!(copies::write(&source, &output, CopyFormat::Letters, false, &Linked::new()).is_err());
+    assert!(!output.exists());
+
+    // A document of its own opens with the password the original has, and not without.
+    let made = copies::write_with(&source, key, &output, CopyFormat::Letters, false, &Linked::new()).unwrap();
+    let sealed = files::sealed(&output).expect("the copy is protected");
+    assert_eq!(made.as_deref(), Some(sealed.id.as_str()));
+    assert_ne!(Some(sealed.id), files::sealed(&source).map(|source| source.id));
+    let unkeyed = files::open(&output, Style::default).map(drop);
+    assert!(matches!(unkeyed, Err(files::Error::Format(FormatError::Protected))));
+    let typed = Lock::open(&sealed.protection.unwrap(), b"scaffold lantern goose").unwrap();
+    assert_eq!(files::open_with(&output, Some(typed.key()), Style::default).unwrap().document, letter());
+
+    let output = copies::path(&scratch.0, "Roof repairs clean", CopyFormat::Clean).unwrap();
+    copies::write_with(&source, key, &output, CopyFormat::Clean, false, &Linked::new()).unwrap();
+    assert!(files::sealed(&output).is_some_and(|clean| clean.protection.is_some()), "a clean copy is one too");
+
+    // No other format can be protected, so an export reads as any other does.
+    let output = copies::path(&scratch.0, "Roof repairs", CopyFormat::Markdown).unwrap();
+    copies::write_with(&source, key, &output, CopyFormat::Markdown, false, &Linked::new()).unwrap();
+    assert!(fs::read_to_string(&output).unwrap().contains("Harland Roofing sent a quote."));
 }

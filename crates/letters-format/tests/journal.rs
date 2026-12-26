@@ -2,8 +2,13 @@
 
 mod common;
 
+use std::io::Cursor;
+
 use common::{Folder, ID, open, paragraph};
-use letters_format::{Error, Journal, Replayed, Save, Saved, Unsaved, WorkingCopy, is_journal, journal_name, save};
+use letters_format::{
+    Archive, Cost, Error, Journal, Lock, RANDOM, Replayed, Save, Saved, Unsaved, WorkingCopy, is_journal, journal_name,
+    save,
+};
 use letters_model::{
     Anchor, BlockId, Document, Model, Note, NoteKind, Notes, Op, Pos, ReplicaId, Revision, Run, Style,
 };
@@ -383,4 +388,125 @@ fn a_journal_of_which_nothing_came_back_is_empty_once_that_is_dropped() {
     journal.keep(&mut state, &left, replayed.edits).unwrap();
     assert!(journal.is_empty(), "no save is owed to it");
     assert_eq!(Unsaved::read(&mut state, &journal_name(ID)).unwrap(), None);
+}
+
+/// A lock on the fixture document, at a cost far below a real password's.
+fn lock(password: &str, seed: u8) -> Lock {
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    Lock::new(password.as_bytes(), cheap, &[seed; RANDOM]).unwrap()
+}
+
+#[test]
+fn a_protected_document_with_no_file_comes_back_with_its_password_and_shows_nothing_without() {
+    let mut state = Folder::default();
+    let mut editor = Model::new(document(), ReplicaId::from(2));
+    let (mut journal, _) = Journal::open(&mut state, ID, CREATED, None).unwrap();
+    journal.set_lock(&mut state, Some(lock("correct horse", 1))).unwrap();
+    editor.apply([Op::InsertText { at: Pos::new("p", 0), text: "A secret title. ".into() }]).unwrap();
+    journal.edits(&mut state, &editor.save()).unwrap();
+    journal.asset(&mut state, "assets/a.png", b"a picture of something").unwrap();
+    journal.notes(&mut state, &note("n")).unwrap();
+
+    let name = journal_name(ID);
+    for shown in ["secret", "Hello", "assets/a.png", "a picture", "Is this right"] {
+        let on_disk = &state.files[&name];
+        assert!(!on_disk.windows(shown.len()).any(|window| window == shown.as_bytes()), "{shown} shows");
+    }
+
+    let mut unsaved = Unsaved::read(&mut state, &name).unwrap().unwrap();
+    assert!(unsaved.is_locked());
+    assert!(matches!(WorkingCopy::recover(&unsaved, ReplicaId::from(3)), Err(Error::Protected)));
+    // The journal itself says how its key can be had, since no file does.
+    let protection = unsaved.protection.clone().unwrap();
+    assert!(matches!(Lock::open(&protection, b"wrong"), Err(Error::WrongPassword)));
+    assert!(matches!(unsaved.unlock(&lock("correct horse", 2)), Err(Error::WrongKey)));
+    unsaved.unlock(&Lock::open(&protection, b"correct horse").unwrap()).unwrap();
+
+    let (copy, _) = recovered(&unsaved);
+    assert_eq!(text(copy.model().doc()), "A secret title. Hello world");
+    assert_eq!(copy.entries.get("assets/a.png").map(Vec::as_slice), Some(&b"a picture of something"[..]));
+    assert_eq!(copy.notes.notes.len(), 1);
+}
+
+#[test]
+fn a_journal_follows_its_document_through_every_change_of_password() {
+    let (first, second) = (lock("correct horse", 1), lock("battery staple", 2));
+    // Protect, change the password, remove the protection: edits journalled before each still come back.
+    let steps = [(None, Some(&first)), (Some(&first), Some(&second)), (Some(&second), None)];
+    for (before, after) in steps {
+        let (mut folder, mut state) = (shared(), Folder::default());
+        let mut session = Session::open(&folder, &mut state, 2);
+        session.journal.set_lock(&mut state, before.cloned()).unwrap();
+        session.copy.lock = before.cloned();
+        session.save(&mut folder, &mut state);
+        session.write(&mut state, "Before. ");
+
+        session.journal.set_lock(&mut state, after.cloned()).unwrap();
+        session.copy.lock = after.cloned();
+        session.write(&mut state, "After. ");
+
+        // The session ends before any save. The file is still under the old key, the journal under the new.
+        let mut file = Archive::open_with(Cursor::new(folder.files[NAME].clone()), before.map(Lock::key)).unwrap();
+        let mut copy = WorkingCopy::open(&mut file, ReplicaId::from(4)).unwrap();
+        let (_, unsaved) = Journal::open(&mut state, ID, CREATED, Some(NAME)).unwrap();
+        let mut unsaved = unsaved.expect("the edits are journalled");
+        assert_eq!(unsaved.is_locked(), after.is_some());
+        if let Some(after) = after {
+            unsaved.unlock(after).unwrap();
+        }
+        assert_eq!(copy.replay(&unsaved).unwrap().refused, None);
+        assert_eq!(text(copy.model().doc()), "After. Before. Hello world");
+    }
+}
+
+#[test]
+fn a_protected_documents_journal_replays_with_the_key_the_document_was_opened_with() {
+    let lock = lock("correct horse", 1);
+    let (mut folder, mut state) = (shared(), Folder::default());
+    let mut session = Session::open(&folder, &mut state, 2);
+    session.journal.set_lock(&mut state, Some(lock.clone())).unwrap();
+    session.copy.lock = Some(lock.clone());
+    session.save(&mut folder, &mut state);
+    session.write(&mut state, "Unsaved. ");
+
+    let mut file = Archive::unlock(Cursor::new(folder.files[NAME].clone()), lock.key()).unwrap();
+    let mut copy = WorkingCopy::open(&mut file, ReplicaId::from(4)).unwrap();
+    let (mut journal, unsaved) = Journal::open(&mut state, ID, CREATED, Some(NAME)).unwrap();
+    let unsaved = unsaved.unwrap();
+    assert_eq!(copy.replay(&unsaved).unwrap().refused, None);
+    assert_eq!(text(copy.model().doc()), "Unsaved. Hello world");
+
+    // A journal that was not given the key cannot count what it holds, and leaves it as it is.
+    let before = state.files[&journal_name(ID)].clone();
+    assert!(matches!(journal.keep(&mut state, &unsaved, 1), Err(Error::Protected)));
+    assert_eq!(state.files[&journal_name(ID)], before);
+}
+
+#[test]
+fn a_journal_opened_again_takes_the_key_its_records_were_sealed_under() {
+    let (held, other) = (lock("correct horse", 1), lock("battery staple", 2));
+    let (mut folder, mut state) = (shared(), Folder::default());
+    let mut session = Session::open(&folder, &mut state, 2);
+    session.journal.set_lock(&mut state, Some(held.clone())).unwrap();
+    session.copy.lock = Some(held.clone());
+    session.save(&mut folder, &mut state);
+    session.write(&mut state, "Unsaved. ");
+
+    // The next session opens the journal before it has said which key the document has.
+    let (mut journal, _) = Journal::open(&mut state, ID, CREATED, Some(NAME)).unwrap();
+    let before = state.files[&journal_name(ID)].clone();
+    assert!(matches!(journal.set_lock(&mut state, Some(other)), Err(Error::WrongKey)));
+    assert_eq!(state.files[&journal_name(ID)], before, "a key that opens nothing changes nothing");
+    journal.set_lock(&mut state, Some(held.clone())).unwrap();
+
+    // What it then records joins what was there, all of it under the one key.
+    let mut editor = Model::new(document(), ReplicaId::from(5));
+    editor.apply([Op::InsertText { at: Pos::new("p", 0), text: "Later. ".into() }]).unwrap();
+    journal.edits(&mut state, &editor.save()).unwrap();
+    let mut unsaved = Unsaved::read(&mut state, &journal_name(ID)).unwrap().unwrap();
+    unsaved.unlock(&held).unwrap();
+    let mut file = Archive::unlock(Cursor::new(folder.files[NAME].clone()), held.key()).unwrap();
+    let mut copy = WorkingCopy::open(&mut file, ReplicaId::from(4)).unwrap();
+    assert_eq!(copy.replay(&unsaved).unwrap().refused, None);
+    assert!(text(copy.model().doc()).contains("Unsaved. "));
 }

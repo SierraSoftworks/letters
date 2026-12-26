@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,9 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use letters_convert::{
     Linked, Loss, PdfInfo, PdfSources, Target, losses_with, markdown_assets, to_docx, to_html, to_markdown, to_pdf_with,
 };
-use letters_format::{ASSETS, Archive, HISTORY, NOTES, OPLOG, Package};
+use letters_format::{ASSETS, Archive, HISTORY, Lock, NOTES, OPLOG, Package, Protection};
 use letters_layout::{Fonts, Uncovered};
 use letters_model::{Block, Body, Model, ReplicaId, Style};
+use letters_ui::Password;
 use serde_json::json;
 
 use crate::chosen;
@@ -27,6 +28,7 @@ use crate::cli::{Export, Format, Import, Output};
 use crate::fallback;
 use crate::files;
 use crate::import::{Choices, Plan, normal};
+use crate::passwords;
 use crate::platform;
 use crate::trust::{self, Trusted};
 
@@ -49,8 +51,17 @@ fn try_export(export: &Export) -> Result<(), String> {
     let name = export.file.display();
     let failed = |error: &dyn std::fmt::Display| format!("{name}: {error}");
     let bytes = fs::read(&export.file).map_err(|error| failed(&error))?;
+    let lock = match files::sealed(&export.file).and_then(|sealed| sealed.protection) {
+        Some(protection) => Some(unlock(export, &protection).map_err(|error| failed(&error))?),
+        None => None,
+    };
+    let key = lock.as_ref().map(Lock::key);
+    let (bytes, _) = files::unsealed(bytes, key).map_err(|error| failed(&error))?;
     let title = export.file.file_stem().unwrap_or_default().to_string_lossy();
-    let exported = exported(bytes, &title, export.to).map_err(|error| failed(&error))?;
+    let mut exported = exported(bytes, &title, export.to).map_err(|error| failed(&error))?;
+    if let (Format::Clean, Some(lock)) = (export.to, &lock) {
+        exported.bytes = protected(&exported.bytes, lock).map_err(|error| failed(&error))?;
+    }
     // An export says what it simplified before it writes.
     for line in &exported.simplified {
         eprintln!("letters: {name}: {line}");
@@ -70,6 +81,33 @@ fn try_export(export: &Export) -> Result<(), String> {
     })?;
     println!("{name} -> {}", output.display());
     Ok(())
+}
+
+/// The lock of the protected document `export` names, from the password in the file it gives or, in a
+/// terminal, the one typed there.
+fn unlock(export: &Export, protection: &Protection) -> Result<Lock, String> {
+    let password = match &export.password {
+        Some(path) => {
+            let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Password::new(text.lines().next().unwrap_or_default().to_owned())
+        }
+        None if io::stdin().is_terminal() => {
+            Password::new(rpassword::prompt_password("Password: ").map_err(|error| error.to_string())?)
+        }
+        None => return Err("it is protected with a password: pass --password-file".into()),
+    };
+    passwords::unlock(protection, &password).map_err(|error| match error {
+        letters_format::Error::WrongPassword => "that password did not open it".to_owned(),
+        error => error.to_string(),
+    })
+}
+
+/// The plain document in `file`, the bytes of a `.let` file, as a file protected under `lock`.
+pub fn protected(file: &[u8], lock: &Lock) -> Result<Vec<u8>, letters_format::Error> {
+    let package = Archive::open(Cursor::new(file))?.package()?;
+    let mut bytes = Cursor::new(Vec::new());
+    letters_format::write_locked(&mut bytes, &package, Some(lock))?;
+    Ok(bytes.into_inner())
 }
 
 /// A document as another format holds it.

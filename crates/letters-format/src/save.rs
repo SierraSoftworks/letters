@@ -6,7 +6,7 @@
 
 use std::io::{self, Cursor};
 
-use crate::{Archive, Error, Manifest, Package, Plan};
+use crate::{Archive, Error, Key, Lock, Manifest, Package, Plan};
 
 /// One folder, as the shell lends it. Names are file names inside it.
 ///
@@ -69,6 +69,18 @@ pub trait Replica {
     /// Called once the file has been replaced, with what it now holds: the package as written, and the
     /// manifest, which also lists the entries carried over.
     fn saved(&mut self, _written: Package, _manifest: &Manifest) {}
+
+    /// The key the file is written under. `None` writes a plain file. A file on disk under another key is
+    /// never replaced, and a plain one is merged and then written under this key.
+    fn lock(&self) -> Option<&Lock> {
+        None
+    }
+
+    /// The key the file on disk is read with: the one it was last read or written under, which is not
+    /// [`Self::lock`] while a password is being set, changed or removed.
+    fn reads(&self) -> Option<&Key> {
+        self.lock().map(Lock::key)
+    }
 
     /// Whether to carry over an entry of the file on disk that the package does not hold. Keeping is the safe
     /// default: it preserves assets that were never loaded and entries that a newer build added.
@@ -134,8 +146,15 @@ pub fn save(files: &mut impl Files, replica: &mut impl Replica, save: &Save) -> 
             base = copy;
             match merged {
                 Ok(()) => {}
-                // Another document, a newer build's file, or changes we cannot merge are never ours to replace.
-                Err(error @ (Error::OtherDocument(_) | Error::NewerFormat(_) | Error::Unmerged)) => {
+                // Another document, a newer build's file, one under a key we lack, or changes we cannot merge
+                // are never ours to replace.
+                Err(
+                    error @ (Error::OtherDocument(_)
+                    | Error::NewerFormat(_)
+                    | Error::Unmerged
+                    | Error::Protected
+                    | Error::WrongKey),
+                ) => {
                     cause = error;
                     break;
                 }
@@ -157,8 +176,8 @@ pub fn save(files: &mut impl Files, replica: &mut impl Replica, save: &Save) -> 
         }
 
         let package = replica.package();
-        let plan = Plan::new(&package, base.as_ref(), |name| replica.keeps(name));
-        if base.as_ref().is_some_and(|base| base.manifest() == &plan.manifest) {
+        let plan = Plan::new(&package, base.as_ref(), |name| replica.keeps(name), replica.lock());
+        if base.as_ref().is_some_and(|base| plan.matches(base)) {
             return Ok(Saved::Unchanged);
         }
         let mut bytes = Cursor::new(Vec::new());
@@ -185,7 +204,7 @@ pub fn save(files: &mut impl Files, replica: &mut impl Replica, save: &Save) -> 
     }
 
     let package = replica.package();
-    let plan = Plan::new(&package, base.as_ref(), |name| replica.keeps(name));
+    let plan = Plan::new(&package, base.as_ref(), |name| replica.keeps(name), replica.lock());
     let mut bytes = Cursor::new(Vec::new());
     plan.write(&mut bytes, base.as_mut())?;
     let copy = free_name(files, &sibling(name, &format!("conflicted copy {}", save.label)));
@@ -206,7 +225,7 @@ fn folder(error: io::Error) -> Error {
 /// A copy of this document that could not be merged is handed back all the same: the conflict copy carries
 /// over its unloaded entries.
 fn open(bytes: Vec<u8>, replica: &mut impl Replica) -> (Option<DiskCopy>, Result<(), Error>) {
-    let mut copy = match Archive::open(Cursor::new(bytes)) {
+    let mut copy = match Archive::open_with(Cursor::new(bytes), replica.reads()) {
         Ok(copy) => copy,
         Err(error) => return (None, Err(error)),
     };

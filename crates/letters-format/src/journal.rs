@@ -8,6 +8,10 @@
 //! The file is `LETJ1\n` and then records: a kind byte, the payload's length as a little-endian `u32`, the
 //! payload, and the first eight bytes of the SHA-256 of all three. A reader skips kinds it does not know and
 //! stops at the first record that does not check out.
+//!
+//! The journal of a password-protected document holds its records sealed under the document's key, and its
+//! header carries the slots that key can be had from, so that a document no file holds yet can still be
+//! brought back with its password.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +20,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::save::{Files, Saved};
-use crate::{Error, hash};
+use crate::{Error, Lock, Protection, hash};
 
 const MAGIC: &[u8] = b"LETJ1\n";
 /// Rises only for a breaking change.
@@ -32,6 +36,10 @@ const EDITS: u8 = b'U';
 const NOTES: u8 = b'N';
 /// A new asset: its name's length as a little-endian `u16`, the name, and its bytes.
 const ASSET: u8 = b'A';
+/// A record of a protected document: another record's kind and payload, sealed under the document's key.
+const SEALED: u8 = b'S';
+/// What sealed records are bound to, in place of an entry's name in a file.
+const PLACE: &str = "journal";
 
 /// The name of a document's journal in the state folder. It is made from a hash, since the id comes from a
 /// file and may hold anything.
@@ -60,6 +68,8 @@ pub struct Journal {
     /// The records in the file, in bytes, and how many bytes left the journal before them.
     len: u64,
     gone: u64,
+    /// The key records are sealed under. See [`Journal::set_lock`].
+    lock: Option<Lock>,
 }
 
 /// What a journal says of its document.
@@ -69,6 +79,8 @@ struct About {
     created: String,
     home: Option<String>,
     whole: bool,
+    /// How the key of the sealed records can be had.
+    protection: Option<Protection>,
 }
 
 impl Journal {
@@ -85,12 +97,13 @@ impl Journal {
         home: Option<&str>,
     ) -> Result<(Self, Option<Unsaved>), Error> {
         let name = journal_name(id);
-        let about = About { id: id.into(), created: created.into(), home: home.map(Into::into), whole: home.is_none() };
-        let mut journal = Self { name, about, head: 0, len: 0, gone: 0 };
+        let (id, created, home) = (id.to_owned(), created.to_owned(), home.map(str::to_owned));
+        let about = About { id: id.clone(), created, whole: home.is_none(), home: home.clone(), protection: None };
+        let mut journal = Self { name, about, head: 0, len: 0, gone: 0, lock: None };
         let Some(bytes) = files.read(&journal.name).map_err(folder)? else { return Ok((journal, None)) };
         // A file that does not start as a journal was cut off as it was made, and held nothing yet.
         let Some(read) = Read::new(&bytes)? else { return Ok((journal, None)) };
-        if read.about.id != id {
+        if read.about.id != id.as_str() {
             return Err(Error::OtherDocument(read.about.id));
         }
         if read.end < bytes.len() {
@@ -99,12 +112,72 @@ impl Journal {
         }
         journal.head = read.head as u64;
         journal.len = (read.end - read.head) as u64;
-        journal.about = About { home: home.map(Into::into).or(read.about.home.clone()), ..read.about.clone() };
+        journal.about = About { home: home.or(read.about.home.clone()), ..read.about.clone() };
         if journal.about.home != read.about.home {
             journal.add(files, HEADER, &journal.about.to_json())?;
         }
         let unsaved = read.unsaved();
         Ok((journal, (!unsaved.is_empty()).then_some(unsaved)))
+    }
+
+    /// Seals what the journal holds, and everything recorded from now on, under the key of `lock`, or
+    /// leaves it plain for `None`. Call it as the document is opened with its key, and again whenever a
+    /// password is set, changed or removed, before the save that writes the file under the new key.
+    ///
+    /// Records sealed under the key held until now, or under the new one by an earlier session, are sealed
+    /// anew. One under any other key cannot be, and answers [`Error::Protected`] or [`Error::WrongKey`] with the journal untouched.
+    pub fn set_lock(&mut self, files: &mut impl Files, lock: Option<Lock>) -> Result<(), Error> {
+        if self.lock == lock {
+            return Ok(());
+        }
+        let was = std::mem::replace(&mut self.lock, lock);
+        self.about.protection = self.lock.as_ref().map(|lock| lock.protection().clone());
+        if self.head == 0 {
+            return Ok(());
+        }
+        let rewritten = (|| {
+            let bytes = files.read(&self.name).map_err(folder)?.unwrap_or_default();
+            let Some(read) = Read::new(&bytes)? else { return Ok(Vec::new()) };
+            let mut kept = Vec::new();
+            for &(kind, payload) in &read.records {
+                let opened;
+                let (kind, payload) = match (kind, &was) {
+                    // A journal opened a moment ago holds what an earlier session sealed under the key
+                    // it is now given, and one whose password changes what it sealed under the last.
+                    (SEALED, _) => {
+                        let keys = [was.as_ref(), self.lock.as_ref()];
+                        let none = if keys.iter().all(Option::is_none) { Error::Protected } else { Error::WrongKey };
+                        let unseal = |lock: &Lock| lock.unseal(PLACE, payload);
+                        opened = keys.into_iter().flatten().find_map(unseal).ok_or(none)?;
+                        opened.split_first().map(|(kind, payload)| (*kind, payload)).ok_or(Error::WrongKey)?
+                    }
+                    plain => (plain.0, payload),
+                };
+                kept.extend(self.record(kind, payload));
+            }
+            Ok(kept)
+        })();
+        let kept = match rewritten {
+            Ok(kept) => kept,
+            Err(error) => {
+                self.about.protection = was.as_ref().map(|lock| lock.protection().clone());
+                self.lock = was;
+                return Err(error);
+            }
+        };
+        let head = self.start();
+        self.replace(files, &[&head[..], &kept].concat())?;
+        // Marks taken before now fall short of what stays, so a later save lets these records go.
+        (self.head, self.gone, self.len) = (head.len() as u64, self.gone + self.len, kept.len() as u64);
+        Ok(())
+    }
+
+    /// A record as this journal writes it: sealed while the document is protected.
+    fn record(&self, kind: u8, payload: &[u8]) -> Vec<u8> {
+        match &self.lock {
+            Some(lock) => record(SEALED, &lock.seal(PLACE, &[&[kind][..], payload].concat())),
+            None => record(kind, payload),
+        }
     }
 
     /// Records edits: what the editor's model holds beyond what it last gave the journal.
@@ -130,12 +203,22 @@ impl Journal {
     /// The journal is replaced in one step: a crash leaves it as it was, or as it is to be. A caller that
     /// wants the dropped records kept copies the file first, under a name that is no journal's.
     pub fn keep(&mut self, files: &mut impl Files, left: &Unsaved, edits: usize) -> Result<(), Error> {
-        let mut kept: Vec<u8> = left.edits.iter().take(edits).flat_map(|edits| record(EDITS, edits)).collect();
+        // What was handed over sealed is counted as it reads once opened.
+        let opened;
+        let left = if left.is_locked() {
+            let mut open = left.clone();
+            open.unlock(self.lock.as_ref().ok_or(Error::Protected)?)?;
+            opened = open;
+            &opened
+        } else {
+            left
+        };
+        let mut kept: Vec<u8> = left.edits.iter().take(edits).flat_map(|edits| self.record(EDITS, edits)).collect();
         if let Some(notes) = &left.notes {
-            kept.extend(record(NOTES, notes.to_json().as_bytes()));
+            kept.extend(self.record(NOTES, notes.to_json().as_bytes()));
         }
         for (name, bytes) in &left.assets {
-            kept.extend(record(ASSET, &asset(name, bytes)?));
+            kept.extend(self.record(ASSET, &asset(name, bytes)?));
         }
         if kept.is_empty() {
             match files.remove(&self.name) {
@@ -208,7 +291,8 @@ impl Journal {
     }
 
     fn add(&mut self, files: &mut impl Files, kind: u8, payload: &[u8]) -> Result<(), Error> {
-        let record = record(kind, payload);
+        // The header says where the document is and is never sealed.
+        let record = if kind == HEADER { record(kind, payload) } else { self.record(kind, payload) };
         if self.head == 0 {
             let head = self.start();
             self.head = head.len() as u64;
@@ -241,6 +325,9 @@ impl About {
             map.insert("home".into(), home.as_str().into());
         }
         map.insert("whole".into(), self.whole.into());
+        if let Some(protection) = &self.protection {
+            map.insert("protection".into(), protection.to_json());
+        }
         Value::Object(map).to_string().into_bytes()
     }
 
@@ -254,7 +341,8 @@ impl About {
         let text = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_owned);
         let (Some(id), Some(created)) = (text("id"), text("created")) else { return Ok(None) };
         let whole = map.get("whole").and_then(Value::as_bool).unwrap_or(false);
-        Ok(Some(Self { id, created, home: text("home"), whole }))
+        let protection = map.get("protection").map(Protection::from_json).transpose()?;
+        Ok(Some(Self { id, created, home: text("home"), whole, protection }))
     }
 }
 
@@ -316,6 +404,7 @@ impl<'a> Read<'a> {
                 HEADER => {
                     if let Some(later) = About::from_json(payload)? {
                         about.home = later.home;
+                        about.protection = later.protection;
                     }
                 }
                 kind => records.push((kind, payload)),
@@ -325,25 +414,12 @@ impl<'a> Read<'a> {
     }
 
     fn unsaved(&self) -> Unsaved {
-        let About { id, created, home, whole } = self.about.clone();
-        let mut unsaved = Unsaved { id, created, home, whole, ..Unsaved::default() };
+        let About { id, created, home, whole, protection } = self.about.clone();
+        let mut unsaved = Unsaved { id, created, home, whole, protection, ..Unsaved::default() };
         for &(kind, payload) in &self.records {
             match kind {
-                EDITS => unsaved.edits.push(payload.to_vec()),
-                // Only the newest notes matter, and notes a newer build wrote differently are left out.
-                NOTES => {
-                    let notes = std::str::from_utf8(payload).ok().and_then(|json| Notes::from_json(json).ok());
-                    unsaved.notes = notes.or(unsaved.notes.take());
-                }
-                ASSET => {
-                    let named = payload.split_at_checked(2).and_then(|(length, rest)| {
-                        let length = u16::from_le_bytes([length[0], length[1]]) as usize;
-                        let (name, bytes) = rest.split_at_checked(length)?;
-                        Some((std::str::from_utf8(name).ok()?.to_owned(), bytes.to_vec()))
-                    });
-                    unsaved.assets.extend(named);
-                }
-                _ => {}
+                SEALED => unsaved.sealed.push(payload.to_vec()),
+                kind => unsaved.take(kind, payload),
             }
         }
         unsaved
@@ -366,6 +442,10 @@ pub struct Unsaved {
     pub(crate) edits: Vec<Vec<u8>>,
     pub(crate) notes: Option<Notes>,
     pub(crate) assets: BTreeMap<String, Vec<u8>>,
+    /// How the key of a protected document's records can be had: what [`Lock::open`] tries a password on.
+    pub protection: Option<Protection>,
+    /// Records still sealed, in the order they were written.
+    sealed: Vec<Vec<u8>>,
 }
 
 impl Unsaved {
@@ -378,6 +458,51 @@ impl Unsaved {
     }
 
     fn is_empty(&self) -> bool {
-        self.edits.is_empty() && self.notes.is_none() && self.assets.is_empty()
+        self.edits.is_empty() && self.notes.is_none() && self.assets.is_empty() && self.sealed.is_empty()
+    }
+
+    /// Whether records are still sealed, so that [`Self::unlock`] is owed before this is replayed.
+    /// [`WorkingCopy::replay`](crate::WorkingCopy::replay) unlocks with the key its document was opened with.
+    pub fn is_locked(&self) -> bool {
+        !self.sealed.is_empty()
+    }
+
+    /// Opens the sealed records. [`Error::WrongKey`] when the key is not theirs, with nothing changed. A
+    /// record damaged further on ends the journal there, as a torn one does.
+    pub fn unlock(&mut self, lock: &Lock) -> Result<(), Error> {
+        let sealed = std::mem::take(&mut self.sealed);
+        for (at, record) in sealed.iter().enumerate() {
+            let opened = lock.unseal(PLACE, record);
+            match opened.as_deref().and_then(<[u8]>::split_first) {
+                Some((kind, payload)) => self.take(*kind, payload),
+                None if at == 0 => {
+                    self.sealed = sealed;
+                    return Err(Error::WrongKey);
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes in one plain record.
+    fn take(&mut self, kind: u8, payload: &[u8]) {
+        match kind {
+            EDITS => self.edits.push(payload.to_vec()),
+            // Only the newest notes matter, and notes a newer build wrote differently are left out.
+            NOTES => {
+                let notes = std::str::from_utf8(payload).ok().and_then(|json| Notes::from_json(json).ok());
+                self.notes = notes.or(self.notes.take());
+            }
+            ASSET => {
+                let named = payload.split_at_checked(2).and_then(|(length, rest)| {
+                    let length = u16::from_le_bytes([length[0], length[1]]) as usize;
+                    let (name, bytes) = rest.split_at_checked(length)?;
+                    Some((std::str::from_utf8(name).ok()?.to_owned(), bytes.to_vec()))
+                });
+                self.assets.extend(named);
+            }
+            _ => {}
+        }
     }
 }

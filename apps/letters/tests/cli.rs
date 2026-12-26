@@ -51,7 +51,10 @@ fn bad_arguments_are_refused() {
 
 #[test]
 fn export_and_import_are_subcommands() {
-    let export = |file: &str, to, output, force| Ok(Command::Export(Export { file: file.into(), to, output, force }));
+    let export_with = |file: &str, to, output, force, password: Option<&str>| {
+        Ok(Command::Export(Export { file: file.into(), to, output, force, password: password.map(PathBuf::from) }))
+    };
+    let export = |file: &str, to, output, force| export_with(file, to, output, force, None);
     let import_with = |paths: &[&str], pictures: &[&str], recursive, json| {
         let list = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
         Ok(Command::Import(Import { paths: list(paths), pictures: list(pictures), recursive, json }))
@@ -66,6 +69,7 @@ fn export_and_import_are_subcommands() {
         ("export a.let --to md --output=-", export("a.let", Format::Markdown, Some(Output::Stdout), false)),
         ("export a.let --to pdf", export("a.let", Format::Pdf, None, false)),
         ("export a.let --to clean", export("a.let", Format::Clean, None, false)),
+        ("export a.let --to md --password-file key", export_with("a.let", Format::Markdown, None, false, Some("key"))),
         ("export --to md -o - -- --odd.let", export("--odd.let", Format::Markdown, Some(Output::Stdout), false)),
         ("import notes", import(&["notes"], false, false)),
         ("import notes a.md --recursive --json", import(&["notes", "a.md"], true, true)),

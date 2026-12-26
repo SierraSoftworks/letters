@@ -6,8 +6,11 @@ use std::path::Path;
 use common::{Scratch, Writer, comment, comments};
 use letters::files::{self, Exchange, Home, Opened, Rest, Working};
 use letters::journal::{self, Aside, Journal, Journals, Why};
+use letters::passwords;
 use letters::platform;
+use letters_format::{Cost, Error as FormatError};
 use letters_model::{Block, BlockKind, Document, Model, Notes, ReplicaId, Revision, Style};
+use letters_ui::Password;
 
 fn document(text: &str) -> Document {
     Document { blocks: vec![Block::text("p0", BlockKind::Paragraph, text)], ..Document::default() }
@@ -46,7 +49,7 @@ impl Desk {
         }
         let file = opened.home.as_ref().filter(|home| home.written()).map(Home::path);
         let aside = claim.as_ref().and_then(|claim| claim.aside().cloned());
-        let journal = claim.map(|claim| journals.open(claim, &copy.id, &copy.created, file));
+        let journal = claim.map(|claim| journals.open(claim, &copy.id, &copy.created, file, copy.lock.as_ref()));
         Self { writer: Writer { model, copy }, home: opened.home, journal, seen: journalled, aside }
     }
 
@@ -272,7 +275,7 @@ fn a_copy_that_became_its_own_document_comes_back_as_that_after_a_crash() {
     let own = platform::document_id();
     desk.writer.copy.fork(own.clone());
     let claim = journal::claim(journals.folder(), &own).expect("nobody has a journal of that id");
-    desk.journal = Some(journals.open(claim, &own, &desk.writer.copy.created, Some(&copied)));
+    desk.journal = Some(journals.open(claim, &own, &desk.writer.copy.created, Some(&copied), None));
     let typed = document("First thoughts, and others in the copy");
     desk.write(&typed);
 
@@ -393,4 +396,69 @@ fn a_journal_with_an_edit_that_does_not_stand_comes_back_up_to_it_and_is_set_asi
         }
         assert!(aside.kept.exists(), "{case}");
     }
+}
+
+#[test]
+fn what_a_protected_document_left_unsaved_waits_for_its_password() {
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    let password = Password::new("scaffold lantern goose");
+    for (case, saved) in [("a document that never reached a file", false), ("a document changed since its save", true)]
+    {
+        let scratch = Scratch::new(&format!("journal-sealed-{saved}"));
+        let path = scratch.0.join("Notes.let");
+        let mut journals = Journals::at(scratch.0.join("unsaved"));
+        let mut desk = Desk::at(&mut journals, new(saved.then_some(&path)));
+        // The password is set before anything is written.
+        let lock = passwords::change(None, None, Some(&password), cheap).unwrap().expect("a lock");
+        desk.writer.copy.lock = Some(lock.clone());
+        desk.journal().seal(Some(lock.clone()));
+        if saved {
+            desk.write(&document("First thoughts"));
+            desk.save();
+        }
+        let typed = document("First thoughts, and second ones");
+        desk.write(&typed);
+
+        // The next session shows nothing of it unasked, and nothing of it lies plain on the disk.
+        let mut journals = crash(desk, journals);
+        assert!(brought_back(&journals).is_empty(), "{case}");
+        let kept = fs::read_dir(journals.folder()).unwrap().flatten().map(|entry| fs::read(entry.path()).unwrap());
+        let plain = |bytes: Vec<u8>| bytes.windows(7).any(|window| window == b"thought");
+        assert!(!kept.into_iter().any(plain), "{case}");
+
+        // The journal says how its key is had, and only the password gives it.
+        let mut claims = journals.orphans();
+        let unsaved = claims[0].unsaved().expect("the journal is still there").clone();
+        let protection = unsaved.protection.clone().expect("a sealed journal says how its key is had");
+        let wrong = passwords::unlock(&protection, &Password::new("not it"));
+        assert!(matches!(wrong, Err(FormatError::WrongPassword)), "{case}");
+        let lock = passwords::unlock(&protection, &password).unwrap();
+        let opened = files::reopen_with(claims.remove(0), Some(&lock)).expect("it comes back with its lock");
+        assert_eq!(opened.document, typed, "{case}");
+        assert_eq!(opened.rest.key(), Some(lock.key()), "{case}");
+
+        // It is saved protected, and the journal goes once a save finds it all in the file.
+        let mut desk =
+            Desk::at(&mut journals, Opened { home: Some(opened.home.unwrap_or(Home::new(&path))), ..opened });
+        assert!(!desk.save() && desk.save() && !desk.journal().owes(), "{case}");
+        let unkeyed = files::open(&path, Style::default).map(drop);
+        assert!(matches!(unkeyed, Err(files::Error::Format(FormatError::Protected))), "{case}");
+        assert_eq!(files::open_with(&path, Some(lock.key()), Style::default).unwrap().document, typed, "{case}");
+        assert!(files::sealed(&path).is_some(), "{case}");
+    }
+}
+
+#[test]
+fn a_password_comes_off_only_with_the_password_typed_again() {
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    let (held, other) = (Password::new("scaffold lantern goose"), Password::new("not it"));
+    let lock = passwords::change(None, None, Some(&held), cheap).unwrap();
+    // The password typed again, and whether the lock comes off.
+    for (typed, off) in [(&held, true), (&other, false)] {
+        let changed = passwords::change(lock.as_ref(), Some(typed), None, cheap);
+        assert_eq!(changed, if off { Ok(None) } else { Err(passwords::NOT_IT.to_owned()) });
+    }
+    // A new password has a new key under it.
+    let next = passwords::change(lock.as_ref(), None, Some(&held), cheap).unwrap();
+    assert_ne!(next.as_ref().map(|lock| lock.key()), lock.as_ref().map(|lock| lock.key()));
 }
