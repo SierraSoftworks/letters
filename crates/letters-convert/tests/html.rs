@@ -188,6 +188,29 @@ fn the_style_is_written_as_css() {
 }
 
 #[test]
+fn emphasis_stands_out_from_a_type_set_in_italics() {
+    let slant = |css: &str, selector: &str| rule(css, selector).contains("font-style: italic").then_some("italic");
+    let mut upright = Style::default();
+    upright.types.get_mut("quote").expect("the style has quotes").italic = false;
+    let mut slanted = Style::default();
+    slanted.types.get_mut("body").expect("the style has body text").italic = true;
+    // A style, a type's selector, the selector of emphasis in it, and whether the type is set in italics.
+    let cases = [
+        ("built in", Style::default(), "blockquote p, blockquote li", "blockquote p em, blockquote li em", true),
+        ("built in", Style::default(), "p, li", "p em, li em", false),
+        ("built in", Style::default(), "h2", "h2 em", false),
+        ("an upright quote", upright, "blockquote p, blockquote li", "blockquote p em, blockquote li em", false),
+        ("slanted body text", slanted, "p, li", "p em, li em", true),
+    ];
+    for (name, style, of, emphasis, italic) in cases {
+        let html = to_html(&document("> A *word*."), &style, "Report", &mut |_| None);
+        let css = stylesheet(&html);
+        assert_eq!(slant(css, of).is_some(), italic, "{name}: {of}");
+        assert_eq!(slant(css, emphasis).is_some(), !italic, "{name}: {emphasis} is set the other way");
+    }
+}
+
+#[test]
 fn a_themed_page_goes_dark_where_its_reader_does() {
     let hex = |color: Color| format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
     let dark = Palette {

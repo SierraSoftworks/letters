@@ -132,6 +132,11 @@ pub fn to_docx(doc: &Document, style: &Style, notes: &Notes, title: &str, assets
         align: None,
         lead: String::new(),
         last: String::new(),
+        slanted: TYPES
+            .iter()
+            .filter(|(key, ..)| style.types.get(*key).is_some_and(|kind| kind.italic))
+            .map(|kind| kind.1)
+            .collect(),
     };
     let comments = writer.plan(doc, notes);
     writer.blocks(&doc.blocks, None);
@@ -440,9 +445,17 @@ struct Writer<'d, 'a> {
     lead: String,
     /// The style of the last paragraph written.
     last: String,
+    /// The styles of the element types the document sets in italics, where emphasis stands upright.
+    slanted: Vec<&'static str>,
 }
 
 impl<'d> Writer<'d, '_> {
+    /// Whether text of a paragraph style is set in italics. A style of no element type follows body text.
+    fn slanted(&self, style: &str) -> bool {
+        let known = TYPES.iter().any(|kind| kind.1 == style);
+        self.slanted.contains(&if known { style } else { TYPES[5].1 })
+    }
+
     /// Lists the comments to write and notes where each sits. A reply follows the comment it answers.
     fn plan(&mut self, doc: &'d Document, notes: &'d Notes) -> Vec<Comment<'d>> {
         let mut comments = Vec::new();
@@ -692,7 +705,8 @@ impl<'d> Writer<'d, '_> {
         let len: usize = runs.iter().map(|run| run.text.len()).sum();
         spans.extend(self.pending.drain(..).map(|comments| (0..len, comments)));
         let mut out = std::mem::take(&mut self.out);
-        inline(runs, &spans, self.lang, self.rtl, &self.labels, &mut self.links, &mut out);
+        let slanted = self.slanted(style);
+        inline(runs, &spans, self.lang, self.rtl, slanted, &self.labels, &mut self.links, &mut out);
         self.out = out;
         self.out.push_str("</w:p>");
     }
@@ -837,7 +851,7 @@ impl<'d> Writer<'d, '_> {
                 let _ = write!(line, "<w:hyperlink w:anchor=\"{HEADING_MARK}{number}\">");
             }
             let text = Run::plain(heading.plain_text().replace('\n', " "));
-            inline(&[text], &[], lang, rtl, &self.labels, &mut self.links, &mut line);
+            inline(&[text], &[], lang, rtl, false, &self.labels, &mut self.links, &mut line);
             if self.listed.contains_key(heading.id.as_str()) {
                 line.push_str("</w:hyperlink>");
             }
@@ -1030,7 +1044,8 @@ impl<'d> Writer<'d, '_> {
                 paragraph(index),
                 if rtl { format!("<w:pPr>{BIDI}</w:pPr>") } else { String::new() },
             );
-            inline(comment.content, &[], None, rtl, &self.labels, &mut self.links, &mut out);
+            let slanted = self.slanted("");
+            inline(comment.content, &[], None, rtl, slanted, &self.labels, &mut self.links, &mut out);
             out.push_str("</w:p></w:comment>");
             let _ = write!(threads, "<w15:commentEx w15:paraId=\"{}\"", paragraph(index));
             if let Some(parent) = comment.parent {
@@ -1105,12 +1120,15 @@ fn turns(runs: &[Run], rtl: bool) -> Vec<(usize, bool)> {
 
 /// Writes runs, with each comment's passage marked around its text. Offsets are bytes into the runs' text.
 /// `lang` is the language of the block around them, where that is not the document's, `rtl` says that
-/// their paragraph reads from the right, and `labels` are those of the figures a run can refer to.
+/// their paragraph reads from the right, `slanted` that its style sets it in italics, and `labels` are those
+/// of the figures a run can refer to.
+#[allow(clippy::too_many_arguments)]
 fn inline(
     runs: &[Run],
     spans: &[(Range<usize>, Range<usize>)],
     lang: Option<&str>,
     rtl: bool,
+    slanted: bool,
     labels: &BTreeMap<BlockId, Label>,
     links: &mut Links<'_>,
     out: &mut String,
@@ -1155,7 +1173,7 @@ fn inline(
             Some(label) => {
                 let (named, mut shown) = (label.shown(), String::new());
                 let side = named.chars().find_map(letters_layout::reads).unwrap_or(false);
-                text(&named, run, false, own, side, &mut shown);
+                text(&named, run, false, own, side, slanted, &mut shown);
                 Some(field(&format!("REF {BOOKMARK}{} \\h", label.number), &shown))
             }
             None => run.marks.contains(&Mark::Math).then(|| equation(&run.text, false)).flatten(),
@@ -1186,7 +1204,7 @@ fn inline(
             }
             match &whole {
                 Some(whole) => out.push_str(whole),
-                None => text(piece, run, open.is_some(), own, turned(at), out),
+                None => text(piece, run, open.is_some(), own, turned(at), slanted, out),
             }
             at += piece.len();
             rest = after;
@@ -1199,8 +1217,9 @@ fn inline(
 }
 
 /// Writes one run of text with its marks, its language where that is not the document's, and that it
-/// reads from the right where `rtl` says so. Marks are direct formatting, as Word's own buttons make.
-fn text(text: &str, run: &Run, linked: bool, lang: Option<&str>, rtl: bool, out: &mut String) {
+/// reads from the right where `rtl` says so. Marks are direct formatting, as Word's own buttons make: in a
+/// paragraph whose style is `slanted`, emphasis stands upright, as on the page and as Word's button leaves it.
+fn text(text: &str, run: &Run, linked: bool, lang: Option<&str>, rtl: bool, slanted: bool, out: &mut String) {
     out.push_str("<w:r>");
     let has = |mark: Mark| run.marks.contains(&mark);
     // A formula comes here only as its source, when it has a mistake in it, and source reads as code.
@@ -1214,7 +1233,7 @@ fn text(text: &str, run: &Run, linked: bool, lang: Option<&str>, rtl: bool, out:
         // In the order Word's schema asks for.
         let formats = [
             (Mark::Bold, "<w:b/><w:bCs/>"),
-            (Mark::Italic, "<w:i/><w:iCs/>"),
+            (Mark::Italic, if slanted { "<w:i w:val=\"0\"/><w:iCs w:val=\"0\"/>" } else { "<w:i/><w:iCs/>" }),
             (Mark::Strike, "<w:strike/>"),
             (Mark::Highlight, "<w:highlight w:val=\"yellow\"/>"),
             (Mark::Underline, "<w:u w:val=\"single\"/>"),
