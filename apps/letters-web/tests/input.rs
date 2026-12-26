@@ -140,6 +140,33 @@ fn shortcuts_are_matched_on_the_character_the_key_types_unmodified() {
 }
 
 #[test]
+fn option_is_alt_on_macos_however_the_browser_reports_it() {
+    // Firefox says AltGraph is held whenever Option is. Chrome and Safari do not.
+    let firefox = |held: Held| Held { alt_graph: true, ..held };
+    let cases = [
+        // (the key, held, the key the editor is offered)
+        ("Backspace", ALT, key(Key::Backspace, false, false, true)),
+        ("Delete", ALT, key(Key::Delete, false, false, true)),
+        ("ArrowLeft", ALT, key(Key::Left, false, false, true)),
+        ("ArrowRight", with(ALT, SHIFT), key(Key::Right, false, true, true)),
+        ("ArrowLeft", CMD, key(Key::Left, true, false, false)),
+        ("Backspace", CMD, key(Key::Backspace, true, false, false)),
+    ];
+    for (name, held, expected) in cases {
+        for held in [held, firefox(held)] {
+            let reply = TextInput::new(true).event(press(name, name, held));
+            assert_eq!(reply, Reply::Key { event: expected.clone(), claim: true }, "{name}, {held:?}");
+        }
+    }
+    // A shortcut with Option is still one, and what Option types is still left to the browser to type.
+    let reply = TextInput::new(true).event(press("ç", "KeyC", firefox(with(CMD, ALT))));
+    assert_eq!(reply, Reply::Key { event: key(Key::Char('c'), true, false, true), claim: false });
+    let mut input = TextInput::new(true);
+    assert!(!matches!(input.event(press("ø", "KeyO", firefox(ALT))), Reply::Key { claim: true, .. }));
+    assert_eq!(input.event(typed("insertText", "ø")), Reply::Text(InputEvent::Insert("ø".into())));
+}
+
+#[test]
 fn the_primary_modifier_is_cmd_on_macos_and_ctrl_elsewhere() {
     let cases = [(CTRL, false, true), (CMD, false, false), (CMD, true, true), (CTRL, true, false)];
     for (held, mac, is_shortcut) in cases {
