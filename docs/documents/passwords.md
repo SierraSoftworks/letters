@@ -34,8 +34,14 @@ document, and opens the same dialog.
 - **From the command line.** `letters export` asks in a terminal, or reads the first line of
   `--password-file`.
 
-A document already on a server keeps the password it has: setting, changing or removing one is done
-on a file of your own.
+## On a server
+
+- **Who.** Those who edit the space a document is in set, change and remove its password, from the
+  same dialog. Someone the document was only shared with cannot.
+- **Others.** Everyone else who has the document open is asked for the new password where they are,
+  and keeps what they wrote meanwhile.
+- **Moving.** A protected document moved to a server goes with its password, and one brought down
+  from a server keeps it.
 
 ## How it is encrypted
 
