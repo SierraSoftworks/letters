@@ -40,6 +40,7 @@ pub mod library;
 pub mod links;
 pub mod measure;
 pub mod menus;
+pub mod passwords;
 pub mod pictures;
 pub mod platform;
 pub mod present;

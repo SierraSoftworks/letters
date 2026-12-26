@@ -35,6 +35,8 @@ const TAG: usize = 16;
 const PREFIX: usize = 19;
 /// How many random bytes [`Lock::new`] takes: a key, a salt and a nonce.
 pub const RANDOM: usize = 32 + 32 + 24;
+/// What a wrapped key is bound to, so that it is never taken for anything else the cipher sealed.
+const SLOT: &[u8] = b"letters key slot";
 
 /// The key that encrypts a protected document. Wiped when dropped, and never printed.
 #[derive(Clone)]
@@ -127,10 +129,10 @@ pub struct Slot {
 }
 
 impl Slot {
-    fn open(&self, id: &str, password: &[u8]) -> Result<Key, Error> {
+    fn open(&self, password: &[u8]) -> Result<Key, Error> {
         let under = self.cost.stretch(password, &self.salt)?;
         let cipher = XChaCha20Poly1305::new((&under.0).into());
-        let wrapped = Payload { msg: &self.wrapped, aad: id.as_bytes() };
+        let wrapped = Payload { msg: &self.wrapped, aad: SLOT };
         let mut key = cipher.decrypt(&XNonce::from(self.nonce), wrapped).map_err(|_| Error::WrongPassword)?;
         let taken = <[u8; 32]>::try_from(key.as_slice()).map(Key).map_err(|_| Error::WrongPassword);
         key.zeroize();
@@ -203,11 +205,14 @@ pub struct Lock {
 }
 
 impl Lock {
-    /// Protects the document `id` under `password`, with a new key. Changing a password is this too: an
-    /// old password then opens nothing written afterwards.
+    /// Protects a document under `password`, with a new key. Changing a password is this too: an old
+    /// password then opens nothing written afterwards.
+    ///
+    /// Nothing here is bound to the document's id, which a copy made by hand trades for its own while it
+    /// keeps its key. The sealed index says which document a file is.
     ///
     /// `random` must come from the system's generator and never be used twice.
-    pub fn new(id: &str, password: &[u8], cost: Cost, random: &[u8; RANDOM]) -> Result<Self, Error> {
+    pub fn new(password: &[u8], cost: Cost, random: &[u8; RANDOM]) -> Result<Self, Error> {
         let (key, rest) = random.split_at(32);
         let (salt, nonce) = rest.split_at(32);
         let key = Key(key.try_into().expect("32 bytes"));
@@ -215,17 +220,17 @@ impl Lock {
         let under = cost.stretch(password, salt)?;
         let cipher = XChaCha20Poly1305::new((&under.0).into());
         let wrapped = cipher
-            .encrypt(&XNonce::from(nonce), Payload { msg: &key.0, aad: id.as_bytes() })
+            .encrypt(&XNonce::from(nonce), Payload { msg: &key.0, aad: SLOT })
             .map_err(|_| Error::Manifest("the key could not be wrapped".into()))?;
         let slot = Slot { cost, salt: salt.to_vec(), nonce, wrapped };
         Ok(Self { key, protection: Protection { slots: vec![slot] } })
     }
 
-    /// Tries `password` on the file of document `id`. This is the slow step: each slot costs what it says.
-    pub fn open(id: &str, protection: &Protection, password: &[u8]) -> Result<Self, Error> {
+    /// Tries `password` on a file's slots. This is the slow step: each slot costs what it says.
+    pub fn open(protection: &Protection, password: &[u8]) -> Result<Self, Error> {
         let mut last = Error::WrongPassword;
         for slot in &protection.slots {
-            match slot.open(id, password) {
+            match slot.open(password) {
                 Ok(key) => return Ok(Self { key, protection: protection.clone() }),
                 Err(error) => last = error,
             }
@@ -253,8 +258,8 @@ impl Lock {
         format!("data/{}", hex(&mac.finalize().into_bytes()[..16]))
     }
 
-    /// Seals the content of the entry stored as `name` in the document `id`.
-    pub(crate) fn seal(&self, id: &str, name: &str, plain: &[u8]) -> Vec<u8> {
+    /// Seals the content of the entry stored as `name`.
+    pub(crate) fn seal(&self, name: &str, plain: &[u8]) -> Vec<u8> {
         // The nonce follows from the place and the content, so the same content seals to the same bytes
         // and no nonce ever meets two contents.
         let mut mac = mac(&self.key.derive("nonces"));
@@ -268,31 +273,31 @@ impl Lock {
         let packed = packed.finish().expect("writing to memory does not fail");
 
         let cipher = XChaCha20Poly1305::new((&self.key.derive("entries")).into());
-        let bound = bound(id, name);
+        let bound = name.as_bytes();
         let mut out = Vec::with_capacity(PREFIX + packed.len() + (packed.len() / CHUNK + 1) * TAG);
         out.extend_from_slice(&prefix);
         // An empty entry is one empty chunk, so that a missing last chunk always shows.
         let chunks: Vec<&[u8]> = if packed.is_empty() { vec![&[]] } else { packed.chunks(CHUNK).collect() };
         for (at, chunk) in chunks.iter().enumerate() {
             let nonce = nonce(&prefix, at, at + 1 == chunks.len());
-            let sealed = cipher.encrypt(&nonce, Payload { msg: chunk, aad: &bound });
+            let sealed = cipher.encrypt(&nonce, Payload { msg: chunk, aad: bound });
             out.extend_from_slice(&sealed.expect("a chunk is far below the cipher's limit"));
         }
         out
     }
 
-    /// The plain content of a sealed entry. `None` when it was not sealed by this key, for this document
-    /// and place, or was changed or cut short since.
-    pub(crate) fn unseal(&self, id: &str, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    /// The plain content of a sealed entry. `None` when it was not sealed by this key for this place, or
+    /// was changed or cut short since.
+    pub(crate) fn unseal(&self, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
         let (prefix, chunks) = sealed.split_at_checked(PREFIX)?;
         let prefix: [u8; PREFIX] = prefix.try_into().ok()?;
         let cipher = XChaCha20Poly1305::new((&self.key.derive("entries")).into());
-        let bound = bound(id, name);
+        let bound = name.as_bytes();
         let chunks: Vec<&[u8]> = chunks.chunks(CHUNK + TAG).collect();
         let mut packed = Vec::with_capacity(sealed.len());
         for (at, chunk) in chunks.iter().enumerate() {
             let nonce = nonce(&prefix, at, at + 1 == chunks.len());
-            packed.extend_from_slice(&cipher.decrypt(&nonce, Payload { msg: chunk, aad: &bound }).ok()?);
+            packed.extend_from_slice(&cipher.decrypt(&nonce, Payload { msg: chunk, aad: bound }).ok()?);
         }
         if chunks.is_empty() {
             return None;
@@ -304,10 +309,6 @@ impl Lock {
 }
 
 /// What every chunk of an entry is bound to: its document and its place.
-fn bound(id: &str, name: &str) -> Vec<u8> {
-    [id.as_bytes(), &[0], name.as_bytes()].concat()
-}
-
 fn nonce(prefix: &[u8; PREFIX], at: usize, last: bool) -> XNonce {
     let mut nonce = [0; 24];
     nonce[..PREFIX].copy_from_slice(prefix);

@@ -18,7 +18,7 @@
     },
     "protection": {
       "type": "object",
-      "description": "Format 2. Each entry is deflated, then sealed in chunks with the cipher under a key derived from the document key, and bound to the document id and its name in the zip. A sealed index entry lists the entries and the SHA-256 of each one's plain content.",
+      "description": "Format 2. Each entry is deflated, then sealed in chunks with the cipher under a key derived from the document key, and bound to its name in the zip. A sealed index entry repeats the id and the creation date, and lists the entries with the SHA-256 of each one's plain content.",
       "required": ["cipher", "chunk", "slots"],
       "properties": {
         "cipher": { "const": "xchacha20-poly1305" },
@@ -37,7 +37,7 @@
               "lanes": { "type": "integer", "minimum": 1, "maximum": 4 },
               "salt": { "type": "string", "pattern": "^([0-9a-f]{2})+$" },
               "nonce": { "type": "string", "pattern": "^[0-9a-f]{48}$" },
-              "wrapped": { "type": "string", "pattern": "^([0-9a-f]{2})+$", "description": "The document key, sealed with the cipher and bound to the document id." }
+              "wrapped": { "type": "string", "pattern": "^([0-9a-f]{2})+$", "description": "The document key, sealed with the cipher under the key the password gives." }
             }
           }
         }

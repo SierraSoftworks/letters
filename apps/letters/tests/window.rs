@@ -272,7 +272,7 @@ fn a_journal_that_would_end_the_app_is_set_aside_and_its_document_opens_as_saved
     };
     let mut journals = Journals::at(&unsaved);
     let claim = journal::claim(&unsaved, &id).expect("nobody has the document's journal");
-    journals.open(claim, &id, &created, Some(&file)).edits(edit.to_vec());
+    journals.open(claim, &id, &created, Some(&file), None).edits(edit.to_vec());
     drop(journals);
     let journal = |name: &String| is_journal(name).then(|| fs::read(unsaved.join(name)).unwrap());
     let [left] = &desk.folder.names("Ada/.letters/unsaved").iter().filter_map(journal).collect::<Vec<_>>()[..] else {

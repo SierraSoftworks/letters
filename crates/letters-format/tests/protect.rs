@@ -16,7 +16,7 @@ const CHEAP: Cost = Cost { memory_kib: 64, passes: 1, lanes: 1 };
 
 /// A lock on the fixture document. `seed` stands in for the system's random bytes.
 fn lock(password: &str, seed: u8) -> Lock {
-    Lock::new(ID, password.as_bytes(), CHEAP, &[seed; RANDOM]).unwrap()
+    Lock::new(password.as_bytes(), CHEAP, &[seed; RANDOM]).unwrap()
 }
 
 fn sealed(package: &Package, lock: &Lock) -> Vec<u8> {
@@ -69,7 +69,7 @@ fn text_on_disk(folder: &Folder, name: &str, key: Option<&Key>) -> String {
 fn a_protected_file_opens_with_its_password_and_holds_everything() {
     let file = sealed(&package(), &lock("correct horse", 1));
     let seen = peek(Cursor::new(&file)).unwrap();
-    let opened = Lock::open(&seen.id, &seen.protection.unwrap(), b"correct horse").unwrap();
+    let opened = Lock::open(&seen.protection.unwrap(), b"correct horse").unwrap();
     assert_eq!(unlock(&file, opened.key()).unwrap().package().unwrap(), package());
 }
 
@@ -104,9 +104,7 @@ fn what_does_not_open_a_protected_file() {
     let protection = peek(Cursor::new(&file)).unwrap().protection.unwrap();
 
     assert!(matches!(Archive::open(Cursor::new(&file)), Err(Error::Protected)));
-    assert!(matches!(Lock::open(ID, &protection, b"wrong"), Err(Error::WrongPassword)));
-    // The slot is bound to its document, so it opens nothing when moved into another file.
-    assert!(matches!(Lock::open("another-id", &protection, b"correct horse"), Err(Error::WrongPassword)));
+    assert!(matches!(Lock::open(&protection, b"wrong"), Err(Error::WrongPassword)));
     assert!(matches!(unlock(&file, lock("correct horse", 2).key()), Err(Error::WrongKey)));
     assert!(matches!(unlock(&file, &Key::from_bytes([0; 32])), Err(Error::WrongKey)));
 }
@@ -119,7 +117,7 @@ fn a_file_that_asks_for_too_much_work_is_refused_before_any_is_spent() {
         Some(manifest.map_or(content, |text| text.replace("\"memory_kib\": 64", "\"memory_kib\": 4294967295").into()))
     });
     let protection = peek(Cursor::new(&greedy)).unwrap().protection.unwrap();
-    assert!(matches!(Lock::open(ID, &protection, b"correct horse"), Err(Error::Manifest(_))));
+    assert!(matches!(Lock::open(&protection, b"correct horse"), Err(Error::Manifest(_))));
 }
 
 #[test]
@@ -213,6 +211,39 @@ fn a_protected_document_reopens_with_its_lock_and_keeps_saving_protected() {
     let mut laptop = WorkingCopy::open(&mut archive, ReplicaId::from(2)).unwrap();
     assert_eq!(laptop.lock.as_ref(), Some(&lock));
     assert!(matches!(save_from(&mut folder, &mut laptop, "laptop"), Saved::Unchanged));
+}
+
+#[test]
+fn a_protected_file_says_under_its_key_which_document_it_is() {
+    let lock = lock("correct horse", 1);
+    let file = sealed(&package(), &lock);
+    // The manifest is in the clear, where anyone can write another document's id.
+    let other = rezip(&file, |name, content| {
+        let renamed = String::from_utf8(content.clone()).ok().filter(|_| name == "manifest.json");
+        Some(renamed.map_or(content, |manifest| manifest.replace(ID, "another-id").into_bytes()))
+    });
+    assert_eq!(peek(Cursor::new(&other)).unwrap().id, "another-id");
+    assert!(matches!(unlock(&other, lock.key()), Err(Error::Manifest(_))));
+}
+
+#[test]
+fn a_copy_made_by_hand_becomes_its_own_document_and_keeps_its_password() {
+    let mut folder = Folder::default();
+    let lock = lock("correct horse", 1);
+    let mut copy = new_copy();
+    copy.lock = Some(lock.clone());
+    save_from(&mut folder, &mut copy, "desk");
+
+    // The file is copied by hand, and the copy written in.
+    let mut archive = unlock(&folder.files[NAME], lock.key()).unwrap();
+    let mut twin = WorkingCopy::open(&mut archive, ReplicaId::from(2)).unwrap();
+    twin.fork("its-own-id");
+    assert!(matches!(save_from(&mut folder, &mut twin, "laptop"), Saved::Written));
+
+    let seen = peek(Cursor::new(&folder.files[NAME])).unwrap();
+    assert_eq!(seen.id, "its-own-id");
+    let opened = Lock::open(&seen.protection.unwrap(), b"correct horse").unwrap();
+    assert_eq!(text_on_disk(&folder, NAME, Some(opened.key())), "Hello world");
 }
 
 #[test]

@@ -271,6 +271,11 @@ enum Message {
         key: u64,
         home: String,
     },
+    /// The document's key from now on, or that it has none.
+    Sealed {
+        key: u64,
+        lock: Option<letters_format::Lock>,
+    },
     Close {
         key: u64,
         forget: bool,
@@ -306,7 +311,15 @@ impl Journals {
 
     /// Opens the journal a window claimed for its document, which is saved at `home` if it has a file.
     /// A document with no file has a journal that stands alone: its first edits are its whole history.
-    pub fn open(&mut self, mut claim: Claim, id: &str, created: &str, home: Option<&Path>) -> Journal {
+    /// `lock` is the key of a protected document, which its journal is sealed under.
+    pub fn open(
+        &mut self,
+        mut claim: Claim,
+        id: &str,
+        created: &str,
+        home: Option<&Path>,
+        lock: Option<&letters_format::Lock>,
+    ) -> Journal {
         let folder = &self.folder;
         // The thread starts with the first journal, which is after the first frame.
         let (sender, _) = self.writer.get_or_insert_with(|| {
@@ -327,6 +340,9 @@ impl Journals {
         };
         let home = journal.home.as_deref().map(told);
         journal.send(Message::Open { key: journal.key, claim, id: id.into(), created: created.into(), home });
+        if lock.is_some() {
+            journal.seal(lock.cloned());
+        }
         // What came back from a journal that was set aside is this one's first record.
         if let Some(edits) = start {
             journal.edits(edits);
@@ -425,6 +441,12 @@ impl Journal {
         }
     }
 
+    /// Has the journal sealed under the key of `lock`, with what it holds, or left plain: as its
+    /// document is opened with a key, and whenever a password is set, changed or taken off.
+    pub fn seal(&mut self, lock: Option<letters_format::Lock>) {
+        self.send(Message::Sealed { key: self.key, lock });
+    }
+
     /// Has the journal deleted when it closes, for a document that is not worth a file.
     pub fn forget(&mut self) {
         self.forget = true;
@@ -476,6 +498,9 @@ fn write(mut folder: Folder, messages: Receiver<Message>) {
             }
             Message::Moved { key, home } => {
                 open.get_mut(&key).map_or(Ok(()), |journal| journal.records.moved(&mut folder, &home))
+            }
+            Message::Sealed { key, lock } => {
+                open.get_mut(&key).map_or(Ok(()), |journal| journal.records.set_lock(&mut folder, lock))
             }
             Message::Close { key, forget } => {
                 if let Some(journal) = open.remove(&key).filter(|_| forget) {

@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 
-use letters_format::{Archive, HISTORY, NOTES};
+use letters_format::{Archive, HISTORY, Key, Lock, NOTES};
 use letters_model::{Document, Style};
 use letters_ui::CopyFormat;
 
@@ -130,8 +130,22 @@ pub fn write(
     replace: bool,
     linked: &Linked,
 ) -> Result<Option<String>, Refused> {
+    write_with(source, None, output, format, replace, linked)
+}
+
+/// As [`write`], with the `key` of a protected document. A document of its own is protected as this one
+/// is, under the same password. A file in another format is not, since no other format can be.
+pub fn write_with(
+    source: &Path,
+    key: Option<&Key>,
+    output: &Path,
+    format: CopyFormat,
+    replace: bool,
+    linked: &Linked,
+) -> Result<Option<String>, Refused> {
     let file = fs::read(source).map_err(|error| unmade(&error))?;
-    put(file, output, format, replace, linked)
+    let (file, lock) = files::unsealed(file, key).map_err(|error| unmade(&error))?;
+    put(file, lock.as_ref(), output, format, replace, linked)
 }
 
 /// Writes a copy of the document as an older version of it read: `version`, with the pictures the file
@@ -145,8 +159,22 @@ pub fn write_version(
     replace: bool,
     linked: &Linked,
 ) -> Result<Option<String>, Refused> {
+    write_version_with(source, None, version, output, format, replace, linked)
+}
+
+/// As [`write_version`], with the `key` of a protected document: see [`write_with`].
+pub fn write_version_with(
+    source: &Path,
+    key: Option<&Key>,
+    version: (Document, Style),
+    output: &Path,
+    format: CopyFormat,
+    replace: bool,
+    linked: &Linked,
+) -> Result<Option<String>, Refused> {
     let failed = unmade;
     let file = fs::read(source).map_err(|error| failed(&error))?;
+    let (file, lock) = files::unsealed(file, key).map_err(|error| failed(&error))?;
     let mut package =
         Archive::open(Cursor::new(file)).and_then(|mut file| file.package()).map_err(|error| failed(&error))?;
     let (document, style) = version;
@@ -159,12 +187,14 @@ pub fn write_version(
     }
     let mut bytes = Cursor::new(Vec::new());
     letters_format::write(&mut bytes, &package).map_err(|error| failed(&error))?;
-    put(bytes.into_inner(), output, format, replace, linked)
+    put(bytes.into_inner(), lock.as_ref(), output, format, replace, linked)
 }
 
-/// Writes a copy of the document in `file`, the bytes of a `.let` file.
+/// Writes a copy of the document in `file`, the bytes of a plain `.let` file. A document of its own is
+/// written under `lock`.
 fn put(
     file: Vec<u8>,
+    lock: Option<&Lock>,
     output: &Path,
     format: CopyFormat,
     replace: bool,
@@ -188,7 +218,7 @@ fn put(
             Archive::open(Cursor::new(file)).and_then(|mut file| file.package()).map_err(|error| failed(&error))?;
         (package.id, package.created) = (platform::document_id(), platform::now_rfc3339());
         let mut bytes = Cursor::new(Vec::new());
-        letters_format::write(&mut bytes, &package).map_err(|error| failed(&error))?;
+        letters_format::write_locked(&mut bytes, &package, lock).map_err(|error| failed(&error))?;
         convert::write(output, bytes.get_ref(), false).map_err(|error| refused(output, error))?;
         return Ok(Some(package.id));
     };

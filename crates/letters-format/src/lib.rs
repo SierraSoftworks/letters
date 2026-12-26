@@ -176,6 +176,7 @@ impl Manifest {
             (name.clone(), Value::Object(entry))
         };
         let mut map = Map::new();
+        map.insert("id".into(), self.id.as_str().into());
         map.insert("created".into(), self.created.as_str().into());
         map.insert("entries".into(), self.hashes.iter().map(place).collect());
         pretty(Value::Object(map))
@@ -285,11 +286,12 @@ impl<R: Read + Seek> Archive<R> {
         let lock = Lock::with_key(protection, key.ok_or(Error::Protected)?.clone());
         // The index is the first thing the key is tried on, so a wrong key shows here and nowhere else.
         let index = raw(&mut zip, &lock.name(protect::INDEX))?.ok_or(Error::WrongKey)?;
-        let index = lock.unseal(&id, protect::INDEX, &index).ok_or(Error::WrongKey)?;
+        let index = lock.unseal(protect::INDEX, &index).ok_or(Error::WrongKey)?;
         let bad = |message: &str| Error::Manifest(message.into());
         let index: Value = serde_json::from_slice(&index).map_err(|e| Error::Manifest(e.to_string()))?;
-        if index["created"] != created.as_str() {
-            return Err(bad("the creation date was changed"));
+        // The manifest is in the clear, so the index says again whose document this is.
+        if index["id"] != id.as_str() || index["created"] != created.as_str() {
+            return Err(bad("the document's id or creation date was changed"));
         }
         let entries = index["entries"].as_object().ok_or_else(|| bad("expected entries"))?;
         let mut hashes = BTreeMap::new();
@@ -347,7 +349,7 @@ impl<R: Read + Seek> Archive<R> {
         let place = self.place(name);
         let mut bytes = raw_at(&mut self.zip, place)?.ok_or_else(|| Error::Missing(name.into()))?;
         if let Some(Sealed { lock, at }) = &self.sealed {
-            let unsealed = lock.unseal(&self.manifest.id, &at[name], &bytes);
+            let unsealed = lock.unseal(&at[name], &bytes);
             bytes = unsealed.ok_or_else(|| Error::HashMismatch(name.into()))?;
         }
         if &hash(&bytes) != expected {
@@ -514,7 +516,6 @@ impl<'a> Plan<'a> {
             .compression_method(CompressionMethod::Stored)
             .last_modified_time(zip::DateTime::default());
         let deflated = stored.compression_method(CompressionMethod::Deflated);
-        let id = self.manifest.id.as_str();
 
         let mut zip = ZipWriter::new(writer);
         // The mimetype comes first and uncompressed, so the file can be recognised from its first bytes.
@@ -524,7 +525,7 @@ impl<'a> Plan<'a> {
         zip.write_all(self.manifest.to_json(self.lock.map(Lock::protection)).as_bytes())?;
         if let Some(lock) = self.lock {
             zip.start_file(lock.name(protect::INDEX), stored)?;
-            zip.write_all(&lock.seal(id, protect::INDEX, self.manifest.to_index(lock).as_bytes()))?;
+            zip.write_all(&lock.seal(protect::INDEX, self.manifest.to_index(lock).as_bytes()))?;
         }
         for (name, hash) in &self.manifest.hashes {
             // An entry is copied as it lies only from a file under the same key, or from plain to plain.
@@ -549,7 +550,7 @@ impl<'a> Plan<'a> {
             match self.lock {
                 Some(lock) => {
                     let place = lock.name(name);
-                    let sealed = lock.seal(id, &place, bytes);
+                    let sealed = lock.seal(&place, bytes);
                     zip.start_file(place, stored)?;
                     zip.write_all(&sealed)?;
                 }

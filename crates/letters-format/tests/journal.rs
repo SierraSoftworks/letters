@@ -393,7 +393,7 @@ fn a_journal_of_which_nothing_came_back_is_empty_once_that_is_dropped() {
 /// A lock on the fixture document, at a cost far below a real password's.
 fn lock(password: &str, seed: u8) -> Lock {
     let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
-    Lock::new(ID, password.as_bytes(), cheap, &[seed; RANDOM]).unwrap()
+    Lock::new(password.as_bytes(), cheap, &[seed; RANDOM]).unwrap()
 }
 
 #[test]
@@ -418,9 +418,9 @@ fn a_protected_document_with_no_file_comes_back_with_its_password_and_shows_noth
     assert!(matches!(WorkingCopy::recover(&unsaved, ReplicaId::from(3)), Err(Error::Protected)));
     // The journal itself says how its key can be had, since no file does.
     let protection = unsaved.protection.clone().unwrap();
-    assert!(matches!(Lock::open(ID, &protection, b"wrong"), Err(Error::WrongPassword)));
+    assert!(matches!(Lock::open(&protection, b"wrong"), Err(Error::WrongPassword)));
     assert!(matches!(unsaved.unlock(&lock("correct horse", 2)), Err(Error::WrongKey)));
-    unsaved.unlock(&Lock::open(ID, &protection, b"correct horse").unwrap()).unwrap();
+    unsaved.unlock(&Lock::open(&protection, b"correct horse").unwrap()).unwrap();
 
     let (copy, _) = recovered(&unsaved);
     assert_eq!(text(copy.model().doc()), "A secret title. Hello world");

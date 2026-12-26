@@ -90,7 +90,7 @@ fn pictures_are_decoded_on_other_threads_no_wider_than_asked() {
         decoder.decode((*name).to_owned(), Source::Bytes(bytes.clone()), *within, tell);
     }
     // No such document, so no picture in it.
-    let gone = Source::Document(Scratch::new("pictures-decoder").0.join("Gone.let"));
+    let gone = Source::Document(Scratch::new("pictures-decoder").0.join("Gone.let"), None);
     let tell =
         move |name, image: Option<letters_render::image::Image>| done.send((name, image.map(|_| (0, 0)))).unwrap();
     decoder.decode("assets/gone.png".to_owned(), gone, 100, tell);

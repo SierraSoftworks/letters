@@ -147,7 +147,7 @@ impl Journal {
                     (SEALED, _) => {
                         let keys = [was.as_ref(), self.lock.as_ref()];
                         let none = if keys.iter().all(Option::is_none) { Error::Protected } else { Error::WrongKey };
-                        let unseal = |lock: &Lock| lock.unseal(&self.about.id, PLACE, payload);
+                        let unseal = |lock: &Lock| lock.unseal(PLACE, payload);
                         opened = keys.into_iter().flatten().find_map(unseal).ok_or(none)?;
                         opened.split_first().map(|(kind, payload)| (*kind, payload)).ok_or(Error::WrongKey)?
                     }
@@ -175,7 +175,7 @@ impl Journal {
     /// A record as this journal writes it: sealed while the document is protected.
     fn record(&self, kind: u8, payload: &[u8]) -> Vec<u8> {
         match &self.lock {
-            Some(lock) => record(SEALED, &lock.seal(&self.about.id, PLACE, &[&[kind][..], payload].concat())),
+            Some(lock) => record(SEALED, &lock.seal(PLACE, &[&[kind][..], payload].concat())),
             None => record(kind, payload),
         }
     }
@@ -472,7 +472,7 @@ impl Unsaved {
     pub fn unlock(&mut self, lock: &Lock) -> Result<(), Error> {
         let sealed = std::mem::take(&mut self.sealed);
         for (at, record) in sealed.iter().enumerate() {
-            let opened = lock.unseal(&self.id, PLACE, record);
+            let opened = lock.unseal(PLACE, record);
             match opened.as_deref().and_then(<[u8]>::split_first) {
                 Some((kind, payload)) => self.take(*kind, payload),
                 None if at == 0 => {

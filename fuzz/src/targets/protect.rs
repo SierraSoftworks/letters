@@ -13,19 +13,19 @@ use crate::input::Script;
 const CHEAP: Cost = Cost { memory_kib: 8, passes: 1, lanes: 1 };
 const PASSWORD: &[u8] = b"fuzz";
 
-fn lock(id: &str) -> Lock {
-    Lock::new(id, PASSWORD, CHEAP, &[7; RANDOM]).expect("the least cost is allowed")
+fn lock() -> Lock {
+    Lock::new(PASSWORD, CHEAP, &[7; RANDOM]).expect("the least cost is allowed")
 }
 
 pub fn run(data: &[u8]) {
     let mut script = Script::new(data);
     let file = zipped(&entries(&mut script));
     let Ok(seen) = peek(Cursor::new(&file)) else { return };
-    let lock = lock(&seen.id);
+    let lock = lock();
     if let Some(protection) = &seen.protection {
         // A file sets its own cost, so only one that asks for little is tried.
         if protection.slots.iter().all(|slot| slot.cost.memory_kib <= 64 && slot.cost.passes <= 2) {
-            let _ = Lock::open(&seen.id, protection, PASSWORD);
+            let _ = Lock::open(protection, PASSWORD);
         }
     }
     let _ = Archive::unlock(Cursor::new(&file), &Key::from_bytes([0; 32]));
@@ -48,6 +48,6 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let package =
         Archive::open(Cursor::new(&plain[..])).and_then(|mut archive| archive.package()).expect("a sound file");
     let mut sealed = Cursor::new(Vec::new());
-    write_locked(&mut sealed, &package, Some(&lock(&package.id))).expect("a sound file is written");
+    write_locked(&mut sealed, &package, Some(&lock())).expect("a sound file is written");
     vec![spelled(&unzipped(sealed.get_ref())), spelled(&unzipped(plain))]
 }
