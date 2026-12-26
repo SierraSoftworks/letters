@@ -27,11 +27,10 @@ pub struct Held {
 
 /// `mac` selects Cmd as the primary modifier and lets Option type characters.
 pub fn modifiers(held: Held, mac: bool) -> Modifiers {
-    Modifiers {
-        primary: !held.alt_graph && if mac { held.meta } else { held.ctrl },
-        shift: held.shift,
-        alt: !held.alt_graph && held.alt,
-    }
+    // Firefox reports Option as AltGraph on macOS, where it is also the Alt of shortcuts. Elsewhere AltGr
+    // only types.
+    let types = held.alt_graph && !mac;
+    Modifiers { primary: !types && if mac { held.meta } else { held.ctrl }, shift: held.shift, alt: !types && held.alt }
 }
 
 /// One event on the hidden input, reduced to what the rules read.
