@@ -24,6 +24,8 @@ const CARD_WIDTH: f32 = 544.0;
 const ROWS: f32 = 6.5;
 /// What the list of a format's losses is called.
 const LOSSES: &str = "Simplified in this copy";
+/// What is listed for a protected document copied to a format that cannot be.
+pub const UNPROTECTED: &str = "The password is left off: anyone can open the file";
 /// The height of a line of the losses, for placing the card.
 const LOSS_HEIGHT: f32 = 18.0;
 
@@ -162,6 +164,14 @@ impl Copy {
     pub fn weigh(&mut self, document: &Document, notes: &Notes, shown: &dyn Fn(&str) -> bool) {
         let lost = self.format.target().map(|to| losses_with(document, notes, to, shown)).unwrap_or_default();
         self.simplified = lost.iter().map(worded).collect();
+    }
+
+    /// Adds for a document with a password that a file in another format has none: only a document can be
+    /// protected, which its copies are.
+    pub fn bare(&mut self) {
+        if !matches!(self.format, CopyFormat::Letters | CopyFormat::Clean) {
+            self.simplified.push(UNPROTECTED.to_owned());
+        }
     }
 
     /// Whether the copy is of an earlier version, which only the history has to show.

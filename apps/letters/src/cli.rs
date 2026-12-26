@@ -26,6 +26,8 @@ Export writes FILE as Markdown, one HTML file, a Word document or a PDF, beside 
                            document of its own without history or comments
   -o, --output PATH        Where to write, or - for standard output
   -f, --force              Replace the output if it is already there
+      --password-file PATH The file whose first line is the password of a protected FILE. Without it
+                           the password is asked for. A clean copy stays protected, other formats are not
 
 Import makes a document beside each Markdown or Word file, leaves the original alone and prints one line
 per file:
@@ -65,6 +67,9 @@ pub struct Export {
     pub output: Option<Output>,
     /// Whether to replace an output that is already there.
     pub force: bool,
+    /// The file that holds the password of a protected document. A password is never an argument, which
+    /// other programs and the shell's history can read.
+    pub password: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +203,7 @@ fn classify(arg: &OsString, only_paths: bool) -> Arg<'_> {
 }
 
 fn parse_export(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
-    let (mut file, mut to, mut output, mut force) = (None, None, None, false);
+    let (mut file, mut to, mut output, mut force, mut password) = (None, None, None, false, None);
     let mut only_paths = false;
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -226,6 +231,7 @@ fn parse_export(args: impl Iterator<Item = OsString>) -> Result<Command, String>
                 let path = value(inline, name)?;
                 output = Some(if path == "-" { Output::Stdout } else { Output::File(path.into()) });
             }
+            Arg::Flag(name @ "--password-file", inline) => password = Some(PathBuf::from(value(inline, name)?)),
             Arg::Flag(name, _) => return Err(format!("export: unknown option {name}")),
             Arg::Path if file.is_some() => return Err("export takes one file at a time".into()),
             Arg::Path => file = Some(PathBuf::from(arg)),
@@ -233,7 +239,7 @@ fn parse_export(args: impl Iterator<Item = OsString>) -> Result<Command, String>
     }
     let file = file.ok_or("export needs the file to export")?;
     let to = to.ok_or("export needs --to md, html, docx, pdf or clean")?;
-    Ok(Command::Export(Export { file, to, output, force }))
+    Ok(Command::Export(Export { file, to, output, force, password }))
 }
 
 fn parse_import(args: impl Iterator<Item = OsString>) -> Result<Command, String> {

@@ -1811,6 +1811,9 @@ impl EditorApp {
             Some(Err(_)) => {}
             None => copy.weigh(self.editor.doc(), &self.margin.notes, &shown),
         }
+        if self.protecting.protected() {
+            copy.bare();
+        }
     }
 
     /// What the name field and its flyout ask for.

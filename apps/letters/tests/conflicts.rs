@@ -50,7 +50,7 @@ fn exchange(writer: &mut Writer, home: &Home, others: &[PathBuf]) -> Exchange {
 
 fn found(path: &Path, id: &str) -> Vec<String> {
     let name = |copy: conflicts::Copy| copy.path.file_name().unwrap().to_string_lossy().into_owned();
-    conflicts::beside(path, id).into_iter().map(name).collect()
+    conflicts::beside(path, id, None).into_iter().map(name).collect()
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn a_copy_is_a_conflict_while_it_holds_what_the_document_lacks() {
     ada.save(&home, &paragraphs(&["One, says Ada", "Two"]));
 
     let adds = |ada: &Writer| -> Vec<bool> {
-        conflicts::beside(&path, &ada.copy.id).iter().map(|copy| copy.adds_to(&ada.model)).collect()
+        conflicts::beside(&path, &ada.copy.id, None).iter().map(|copy| copy.adds_to(&ada.model)).collect()
     };
     assert_eq!(adds(&ada), [true, false], "only the copy that was written in is a conflict");
     exchange(&mut ada, &home, &[edited]);
@@ -158,7 +158,7 @@ fn an_open_conflict_copy_finds_its_original_and_is_saved_into_it() {
     let (mut desk, _) = writer(&copy);
     let id = desk.copy.id.clone();
 
-    let original = conflicts::original(&copy, &id).expect("the file the copy is named after");
+    let original = conflicts::original(&copy, &id, None).expect("the file the copy is named after");
     assert_eq!(original.path, path);
     assert!(original.related_to(&desk.model), "the two began as one document");
     // (a file, why nothing is found for it)
@@ -171,7 +171,7 @@ fn an_open_conflict_copy_finds_its_original_and_is_saved_into_it() {
         (folder.0.join("Plan (conflicted copy 2026-11-15 desk).let"), "its original is another document"),
     ];
     for (file, why) in none {
-        assert!(conflicts::original(&file, &id).is_none(), "{}: {why}", file.display());
+        assert!(conflicts::original(&file, &id, None).is_none(), "{}: {why}", file.display());
     }
 
     // The copy's writer carries on in the original, where a save merges the two.
@@ -198,9 +198,9 @@ fn a_copy_made_by_hand_finds_the_file_it_was_copied_from() {
     let other = create(&folder, "Minutes.let", &["Another document"]);
     let other_id = writer(&other).0.copy.id.clone();
 
-    assert_eq!(conflicts::twin(&by_hand, &id, &[]), Some(real(&path)));
+    assert_eq!(conflicts::twin(&by_hand, &id, &[], None), Some(real(&path)));
     // One in another folder is only known by the documents the person has opened.
-    assert_eq!(conflicts::twin(&elsewhere, &id, std::slice::from_ref(&path)), Some(real(&path)));
+    assert_eq!(conflicts::twin(&elsewhere, &id, std::slice::from_ref(&path), None), Some(real(&path)));
     // (a file and the document it holds, why it was copied from nothing)
     let none = [
         (&elsewhere, &id, "nothing says where its original is"),
@@ -208,19 +208,23 @@ fn a_copy_made_by_hand_finds_the_file_it_was_copied_from() {
         (&other, &other_id, "no other file holds this document"),
     ];
     for (file, id, why) in none {
-        assert_eq!(conflicts::twin(file, id, &[]), None, "{}: {why}", file.display());
+        assert_eq!(conflicts::twin(file, id, &[], None), None, "{}: {why}", file.display());
     }
     // The original keeps what it is, where the system says that it was there first.
     let made = |path: &Path| fs::metadata(path).and_then(|file| file.created()).ok();
     if made(&path).zip(made(&by_hand)).is_some_and(|(first, second)| first < second) {
-        assert_eq!(conflicts::twin(&path, &id, std::slice::from_ref(&elsewhere)), None);
+        assert_eq!(conflicts::twin(&path, &id, std::slice::from_ref(&elsewhere), None), None);
     }
     // And once it was carried on, whenever the file that now holds it was made.
     let (mut ada, home) = writer(&path);
     ada.save(&home, &paragraphs(&["One, says Ada", "Two"]));
-    assert_eq!(conflicts::twin(&path, &id, std::slice::from_ref(&elsewhere)), None, "it holds what its copies lack");
-    assert_eq!(conflicts::twin(&by_hand, &id, &[]), Some(real(&path)), "and a copy is left behind");
+    assert_eq!(
+        conflicts::twin(&path, &id, std::slice::from_ref(&elsewhere), None),
+        None,
+        "it holds what its copies lack"
+    );
+    assert_eq!(conflicts::twin(&by_hand, &id, &[], None), Some(real(&path)), "and a copy is left behind");
     // A file that was moved left nothing behind to be a copy of.
     fs::remove_file(&path).unwrap();
-    assert_eq!(conflicts::twin(&by_hand, &id, &[path]), None);
+    assert_eq!(conflicts::twin(&by_hand, &id, &[path], None), None);
 }

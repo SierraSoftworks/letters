@@ -224,6 +224,10 @@ fn a_protected_document_is_copied_under_its_password_and_exported_in_the_clear()
     let typed = Lock::open(&sealed.protection.unwrap(), b"scaffold lantern goose").unwrap();
     assert_eq!(files::open_with(&output, Some(typed.key()), Style::default).unwrap().document, letter());
 
+    let output = copies::path(&scratch.0, "Roof repairs clean", CopyFormat::Clean).unwrap();
+    copies::write_with(&source, key, &output, CopyFormat::Clean, false, &Linked::new()).unwrap();
+    assert!(files::sealed(&output).is_some_and(|clean| clean.protection.is_some()), "a clean copy is one too");
+
     // No other format can be protected, so an export reads as any other does.
     let output = copies::path(&scratch.0, "Roof repairs", CopyFormat::Markdown).unwrap();
     copies::write_with(&source, key, &output, CopyFormat::Markdown, false, &Linked::new()).unwrap();

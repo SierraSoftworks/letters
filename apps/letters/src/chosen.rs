@@ -20,7 +20,7 @@ use std::thread;
 
 use fontdb::{Database, Source};
 use letters_fonts::library;
-use letters_format::Archive;
+use letters_format::{Archive, Key};
 use letters_layout::Named;
 use letters_model::{Style, StyleFont};
 use letters_render::{Font, FontBytes};
@@ -47,6 +47,8 @@ pub struct Ask {
     pub unsaved: HashMap<String, Vec<u8>>,
     /// The document's file, which holds the rest.
     pub file: Option<PathBuf>,
+    /// The key that file is read with, when it is protected.
+    pub key: Option<Key>,
     /// Every face its style can ask for, when the library's may be fetched and kept with the document.
     /// `None` for a document that is only read, or is not trusted.
     pub keep: Option<Vec<Named>>,
@@ -190,7 +192,8 @@ impl Chosen {
             return Some(face.clone());
         }
         let read = || {
-            let mut archive = Archive::open(BufReader::new(fs::File::open(ask.file.as_ref()?).ok()?)).ok()?;
+            let mut archive =
+                Archive::open_with(BufReader::new(fs::File::open(ask.file.as_ref()?).ok()?), ask.key.as_ref()).ok()?;
             archive.read(asset).ok()?
         };
         let bytes = ask.unsaved.get(asset).cloned().or_else(read)?;

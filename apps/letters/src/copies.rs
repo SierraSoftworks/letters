@@ -223,7 +223,10 @@ fn put(
         return Ok(Some(package.id));
     };
     let mut linked = |address: &str| linked.get(address).cloned();
-    let exported = convert::exported_with(file, &title, to, &mut linked).map_err(|error| failed(&error))?;
+    let mut exported = convert::exported_with(file, &title, to, &mut linked).map_err(|error| failed(&error))?;
+    if let (true, Some(lock)) = (document(format), lock) {
+        exported.bytes = convert::protected(&exported.bytes, lock).map_err(|error| failed(&error))?;
+    }
     for line in &exported.simplified {
         eprintln!("letters: {}: {line}", output.display());
     }

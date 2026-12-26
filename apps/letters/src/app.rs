@@ -1509,7 +1509,8 @@ impl DocWindow {
         let held = |name: &str| self.assets.get(name).or_else(|| self.copy.as_ref()?.entries.get(name)).cloned();
         let unsaved = listed.iter().filter_map(|font| Some((font.asset.clone(), held(&font.asset)?))).collect();
         let file = self.file().map(Path::to_owned);
-        Some(chosen::Ask { named: self.fonts_named.clone(), listed, unsaved, file, keep: keeps.then_some(faces) })
+        let (named, key) = (self.fonts_named.clone(), self.file_key.clone());
+        Some(chosen::Ask { named, listed, unsaved, file, key, keep: keeps.then_some(faces) })
     }
 
     /// Takes what was found of the document's fonts: sets its text in the faces, keeps the font files that
@@ -2207,8 +2208,9 @@ impl DocWindow {
         let (window, proxy) = (self.window.id(), proxy.clone());
         let recent = || library.recents().into_iter().map(|recent| recent.path).collect::<Vec<_>>();
         let known = (!std::mem::replace(&mut self.twinned, true)).then(recent);
+        let key = self.file_key.clone();
         thread::spawn(move || {
-            let found = conflicts::look(&home, &id, known.as_deref());
+            let found = conflicts::look(&home, &id, known.as_deref(), key.as_ref());
             let _ = proxy.send_event(Event::Beside(window, home, Box::new(found)));
         });
     }

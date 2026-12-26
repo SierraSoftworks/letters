@@ -12,7 +12,7 @@ use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use letters_format::{Archive, OPLOG, conflict_copy_of};
+use letters_format::{Archive, Key, OPLOG, conflict_copy_of};
 use letters_model::{Model, ReplicaId};
 
 use crate::files::EXTENSION;
@@ -57,9 +57,9 @@ pub struct Beside {
 ///
 /// With `known`, the paths of other documents the person has, the file it was copied from by hand is
 /// looked for too, which reads every document beside it.
-pub fn look(home: &Path, id: &str, known: Option<&[PathBuf]>) -> Beside {
-    let twin = known.and_then(|known| twin(home, id, known));
-    Beside { copies: beside(home, id), original: original(home, id), twin }
+pub fn look(home: &Path, id: &str, known: Option<&[PathBuf]>, key: Option<&Key>) -> Beside {
+    let twin = known.and_then(|known| twin(home, id, known, key));
+    Beside { copies: beside(home, id, key), original: original(home, id, key), twin }
 }
 
 /// Whether a file's name is the one a sync tool gives a conflict copy.
@@ -78,7 +78,7 @@ fn copy_by_name(path: &Path) -> bool {
 /// holds all of the other's and more. Where the two read alike, it is the one the system says was made
 /// first. When a file was made says nothing once it was saved again, since a save puts a new file in
 /// its place.
-pub fn twin(home: &Path, id: &str, known: &[PathBuf]) -> Option<PathBuf> {
+pub fn twin(home: &Path, id: &str, known: &[PathBuf], key: Option<&Key>) -> Option<PathBuf> {
     if copy_by_name(home) {
         return None;
     }
@@ -89,11 +89,11 @@ pub fn twin(home: &Path, id: &str, known: &[PathBuf]) -> Option<PathBuf> {
     let elsewhere = known.iter().filter(|path| path.parent() != Some(folder)).cloned();
     let others = beside.filter(document).chain(elsewhere).filter_map(|path| fs::canonicalize(path).ok());
     let mut twins =
-        others.filter(|real| *real != own && !copy_by_name(real)).filter_map(|real| read(real, id)).peekable();
+        others.filter(|real| *real != own && !copy_by_name(real)).filter_map(|real| read(real, id, key)).peekable();
     // Its own history is read only when there is a file to tell it from.
     twins.peek()?;
     // Nobody may vouch for this file, and its history is loaded here whatever the window does with it.
-    let history = Some(read(own.clone(), id)?.history).filter(|history| crate::strangers::stands(history))?;
+    let history = Some(read(own.clone(), id, key)?.history).filter(|history| crate::strangers::stands(history))?;
     let model = Model::load(&history, ReplicaId::new("twin")).ok()?;
     let made = |path: &Path| fs::metadata(path).and_then(|file| file.created()).ok();
     let born = made(&own);
@@ -107,9 +107,10 @@ pub fn twin(home: &Path, id: &str, known: &[PathBuf]) -> Option<PathBuf> {
     twins.find(copied).map(|twin| twin.path)
 }
 
-/// Reads the file at `path` as one side of a conflict, if it holds the document `id`.
-fn read(path: PathBuf, id: &str) -> Option<Copy> {
-    let mut archive = Archive::open(BufReader::new(fs::File::open(&path).ok()?)).ok()?;
+/// Reads the file at `path` as one side of a conflict, if it holds the document `id`. A protected file
+/// is read with `key`, the document's own: a copy under another password is not one this can merge.
+fn read(path: PathBuf, id: &str, key: Option<&Key>) -> Option<Copy> {
+    let mut archive = Archive::open_with(BufReader::new(fs::File::open(&path).ok()?), key).ok()?;
     (archive.manifest().id == id).then_some(())?;
     let history = archive.read(OPLOG).ok()??;
     Some(Copy { path, history })
@@ -117,9 +118,9 @@ fn read(path: PathBuf, id: &str) -> Option<Copy> {
 
 /// The file that the one at `home`, which holds the document `id`, is a conflict copy of: the one beside
 /// it that its name points to, if that holds the same document.
-pub fn original(home: &Path, id: &str) -> Option<Copy> {
+pub fn original(home: &Path, id: &str, key: Option<&Key>) -> Option<Copy> {
     let named = conflict_copy_of(home.file_name()?.to_str()?)?;
-    read(home.with_file_name(named), id)
+    read(home.with_file_name(named), id, key)
 }
 
 /// The conflict copies of the document `id` that lie beside its file at `home`, in the order of their
@@ -127,14 +128,14 @@ pub fn original(home: &Path, id: &str) -> Option<Copy> {
 ///
 /// A name alone proves nothing: a file that is named like a copy and is another document, or cannot be
 /// read yet, is left out.
-pub fn beside(home: &Path, id: &str) -> Vec<Copy> {
+pub fn beside(home: &Path, id: &str, key: Option<&Key>) -> Vec<Copy> {
     let Some(own) = home.file_name().and_then(OsStr::to_str) else { return Vec::new() };
     let folder = home.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
     let copy = |path: PathBuf| {
         let name = path.file_name()?.to_str()?;
         (conflict_copy_of(name).as_deref() == Some(own)).then_some(())?;
-        read(path, id)
+        read(path, id, key)
     };
     let mut copies: Vec<Copy> = entries.flatten().filter_map(|entry| copy(entry.path())).collect();
     copies.sort_by(|a, b| a.path.cmp(&b.path));

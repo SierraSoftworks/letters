@@ -128,6 +128,7 @@ semver = "1"
 # The menu bar on macOS, by Tauri's authors: winit has none beyond its default. macOS only, so no GTK.
 muda = { version = "0.21", default-features = false }
 getrandom = "0.4"
+rpassword = "7"
 # What the server keeps of a share link's passphrase, so that whoever reads its store guesses slowly.
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 # A password-protected file: the cipher its entries are sealed with, the keyed hashes that name and bind them,

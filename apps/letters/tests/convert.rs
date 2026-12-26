@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
@@ -16,7 +16,7 @@ use hayro::hayro_syntax::object::{Array, Dict, String as Bytes};
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::{Affine, BezPath};
 use letters::{fallback, trust};
-use letters_format::{Archive, OPLOG, Package};
+use letters_format::{Archive, Cost, Lock, OPLOG, Package, RANDOM};
 use letters_layout::Uncovered;
 use letters_model::{
     Anchor, Block, BlockKind, Body, Document, Mark, Model, Note, NoteKind, Notes, Op, Pos, Preview, ReplicaId, Run,
@@ -53,6 +53,8 @@ impl Folder {
         // written: their style, or what they trust.
         let mut command = Command::new(env!("CARGO_BIN_EXE_letters"));
         command.args(args).current_dir(&self.0).env("HOME", &self.0).env("USERPROFILE", &self.0);
+        // No terminal to ask a password in.
+        command.stdin(Stdio::null());
         let output = command.output().unwrap();
         Ran::from(output)
     }
@@ -165,6 +167,36 @@ fn export_never_replaces_a_file_unasked() {
     let forced = folder.letters(&["export", "Rates.let", "--to", "md", "--force"]);
     assert!(forced.ok, "{}", forced.stderr);
     assert!(fs::read_to_string(folder.path("Rates.md")).unwrap().starts_with("# Rates"));
+}
+
+#[test]
+fn export_of_a_protected_document_takes_its_password_from_a_file() {
+    let folder = Folder::new("protected");
+    let plain = fs::read(rates(&folder)).unwrap();
+    let cheap = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+    let lock = Lock::new(b"scaffold lantern goose", cheap, &[7; RANDOM]).unwrap();
+    folder.write("Rates.let", letters::convert::protected(&plain, &lock).unwrap());
+    folder.write("right", "scaffold lantern goose\n");
+    folder.write("wrong", "scaffold lantern geese\n");
+
+    // What fails, and what the person is told to do about it.
+    for (password, said) in [(None, "--password-file"), (Some("wrong"), "password"), (Some("missing"), "missing")] {
+        let mut args = vec!["export", "Rates.let", "--to", "md"];
+        args.extend(password.into_iter().flat_map(|file| ["--password-file", file]));
+        let run = folder.letters(&args);
+        assert!(!run.ok && run.stderr.contains(said), "{password:?}: {}", run.stderr);
+        assert!(!folder.path("Rates.md").exists(), "{password:?}");
+    }
+
+    let run = folder.letters(&["export", "Rates.let", "--to", "md", "--password-file", "right"]);
+    assert!(run.ok, "{}", run.stderr);
+    assert!(fs::read_to_string(folder.path("Rates.md")).unwrap().contains("Rates change in January."));
+
+    // A clean copy is still a document, so it keeps the password.
+    let run = folder.letters(&["export", "Rates.let", "--to", "clean", "--password-file", "right"]);
+    assert!(run.ok, "{}", run.stderr);
+    let clean = letters::files::sealed(&folder.path("Rates clean.let"));
+    assert!(clean.is_some_and(|clean| clean.protection.is_some()));
 }
 
 #[test]

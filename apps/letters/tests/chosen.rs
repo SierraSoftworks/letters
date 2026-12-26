@@ -72,6 +72,7 @@ fn written(style: &Style, stored: &[(String, Vec<u8>)]) -> Ask {
         listed: style.fonts(),
         unsaved: stored.iter().cloned().collect(),
         file: None,
+        key: None,
         keep: Some(faces),
     }
 }

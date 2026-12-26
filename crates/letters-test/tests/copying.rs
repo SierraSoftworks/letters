@@ -479,3 +479,19 @@ fn a_shell_that_lists_no_folders_is_left_to_say_where_the_copy_goes() {
     window.click(Role::Button, "Export");
     assert_eq!(window.ui().take_requests(), [copy("Cottage renovation", CopyFormat::Markdown, None, false)]);
 }
+
+#[test]
+fn the_card_says_which_formats_leave_a_password_off() {
+    // Only a document can be protected, so only its copies keep the password.
+    let cases = [("Clean copy", false), ("Word", true), ("PDF", true), ("Web page", true), ("Markdown", true)];
+    for protected in [true, false] {
+        let mut window = annotated();
+        window.ui().set_protected(Some(protected));
+        window.key("Mod+Shift+S");
+        assert!(window.find(Role::List, LOSSES).is_none(), "a copy keeps the password");
+        for (format, left_off) in cases {
+            let listed = simplified(window.click(Role::Button, format)).join("\n").to_lowercase();
+            assert_eq!(listed.contains("password"), protected && left_off, "{format}: {listed:?}");
+        }
+    }
+}
