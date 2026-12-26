@@ -130,6 +130,12 @@ muda = { version = "0.21", default-features = false }
 getrandom = "0.4"
 # What the server keeps of a share link's passphrase, so that whoever reads its store guesses slowly.
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# A password-protected file: the cipher its entries are sealed with, the keyed hashes that name and bind them,
+# the compression under the cipher, and wiping keys from memory. All pure Rust, as the core needs.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hmac = "0.13"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zeroize = "1"
 # The person's time zone, for the dates the landing card shows. No time zone reaches the core.
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Older system dictionaries are not in UTF-8. The app reads them: nothing in the core needs this.

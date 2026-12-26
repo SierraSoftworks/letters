@@ -16,7 +16,7 @@ use letters_model::{
 
 use crate::journal::Unsaved;
 use crate::save::{DiskCopy, Replica};
-use crate::{Archive, DOCUMENT, Error, HISTORY, Manifest, NOTES, Package, STYLE};
+use crate::{Archive, DOCUMENT, Error, HISTORY, Key, Lock, Manifest, NOTES, Package, STYLE};
 
 /// The entry that holds the document's history, as [`Model::save`] writes it.
 pub const OPLOG: &str = "history/oplog";
@@ -84,6 +84,12 @@ pub struct WorkingCopy {
     /// What a wary copy reads a whole history with in place of [`Model::check`], which contains a panic
     /// only where panics unwind. An app whose panics end the process has a safer place to run it.
     pub check: Check,
+    /// The key the document is saved under. `None` saves a plain file. Set one with [`Lock::new`] to protect
+    /// the document and to change its password, and clear it to remove the protection: the next save
+    /// rewrites the file.
+    pub lock: Option<Lock>,
+    /// The key the file was last read or written under, which a save reads it with.
+    held: Option<Key>,
 }
 
 impl WorkingCopy {
@@ -107,6 +113,8 @@ impl WorkingCopy {
             history: None,
             was: None,
             wary: false,
+            lock: None,
+            held: None,
             check: Model::check,
         }
     }
@@ -152,6 +160,8 @@ impl WorkingCopy {
             history,
             was: None,
             wary: wary.is_some(),
+            lock: file.lock().cloned(),
+            held: file.lock().map(Lock::key).cloned(),
             check: wary.unwrap_or(Model::check),
         })
     }
@@ -397,6 +407,16 @@ impl WorkingCopy {
         if unsaved.id != self.id {
             return Err(Error::OtherDocument(unsaved.id.clone()));
         }
+        // A protected document's journal is sealed under the key the document was opened with.
+        let opened;
+        let unsaved = if unsaved.is_locked() {
+            let mut open = unsaved.clone();
+            open.unlock(self.lock.as_ref().ok_or(Error::Protected)?)?;
+            opened = open;
+            &opened
+        } else {
+            unsaved
+        };
         let held = |model: &Model, edits: &[u8]| {
             Ok::<_, HistoryError>(matches!(model.compare(edits)?, Some(Ordering::Greater | Ordering::Equal)))
         };
@@ -454,6 +474,10 @@ impl WorkingCopy {
     /// It comes back as far as [`Self::replay`] gets, which the answer tells beside it. Fails with
     /// [`Error::History`] when the journal's first edits, which hold the document, do not stand.
     pub fn recover(unsaved: &Unsaved, replica: ReplicaId) -> Result<Option<(Self, Replayed)>, Error> {
+        // A protected document's journal is unlocked first, and the copy is given its lock afterwards.
+        if unsaved.is_locked() {
+            return Err(Error::Protected);
+        }
         let Some(first) = unsaved.edits.first().filter(|_| unsaved.whole) else { return Ok(None) };
         // A journal is read after a crash, which may be why it ended: it is checked whoever wrote it.
         Model::check(first).map_err(Error::History)?;
@@ -469,6 +493,8 @@ impl WorkingCopy {
             history: None,
             was: None,
             wary: true,
+            lock: None,
+            held: None,
             check: Model::check,
         };
         let replayed = copy.replay(unsaved)?;
@@ -486,10 +512,19 @@ impl Replica for WorkingCopy {
         self.was.as_deref()
     }
 
+    fn lock(&self) -> Option<&Lock> {
+        self.lock.as_ref()
+    }
+
+    fn reads(&self) -> Option<&Key> {
+        self.held.as_ref().or(self.lock.as_ref().map(Lock::key))
+    }
+
     fn merge(&mut self, disk: &mut DiskCopy) -> Result<(), Error> {
         if disk.manifest().id == self.id {
             self.was = None;
         }
+        self.held = disk.lock().map(Lock::key).cloned();
         let held = &disk.manifest().hashes;
         if held != &self.seen {
             self.take_in(Theirs::read(disk, self.model.replica(), false, self.checks())?, true)?;
@@ -529,6 +564,7 @@ impl Replica for WorkingCopy {
 
     fn saved(&mut self, mut written: Package, manifest: &Manifest) {
         self.seen = manifest.hashes.clone();
+        self.held = self.lock.as_ref().map(Lock::key).cloned();
         if written.entries.contains_key(STYLE) {
             self.unread_style = None;
         }

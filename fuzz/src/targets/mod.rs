@@ -15,6 +15,7 @@ mod markdown;
 mod maths;
 mod model;
 mod page;
+mod protect;
 mod save;
 mod spell;
 mod sync;
@@ -114,6 +115,12 @@ pub const TARGETS: &[Target] = &[
         about: "whatever a fetched page holds, what a link preview reads of it is short plain text",
         run: page::run,
         seeds: page::seeds,
+    },
+    Target {
+        name: "protect",
+        about: "a password-protected .let file opens under its key or is refused, and is written back as it was read",
+        run: protect::run,
+        seeds: protect::seeds,
     },
     Target {
         name: "save",

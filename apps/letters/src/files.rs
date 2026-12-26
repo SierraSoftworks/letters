@@ -59,8 +59,8 @@ impl Error {
 /// What is wrong with a file that was read, to end a sentence. The detail is for the log.
 fn unfit(error: &letters_format::Error) -> &'static str {
     use letters_format::Error::{
-        Document, HashMismatch, History, Manifest, Missing, NewerFormat, NotLetters, Notes, OtherDocument, Style,
-        Unmerged, Zip,
+        Document, HashMismatch, History, Manifest, Missing, NewerFormat, NotLetters, Notes, OtherDocument, Protected,
+        Style, Unmerged, WrongKey, WrongPassword, Zip,
     };
     eprintln!("letters: {error}");
     match error {
@@ -70,6 +70,9 @@ fn unfit(error: &letters_format::Error) -> &'static str {
         History(_) => " because its history cannot be read",
         OtherDocument(_) => " because the file holds a different document",
         Unmerged => " because the file holds changes that Letters could not take in",
+        Protected => " because it is protected by a password",
+        WrongPassword => " because that password did not open it",
+        WrongKey => " because its password was changed somewhere else",
         // What a folder refused is said by the one who knows what it was asked.
         _ => "",
     }

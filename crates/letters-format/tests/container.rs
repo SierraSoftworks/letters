@@ -66,7 +66,7 @@ fn damaged_files_are_refused() {
     let not_letters = rezip(&good, |name, content| (name != "mimetype").then_some(content));
     let no_manifest = rezip(&good, |name, content| (name != "manifest.json").then_some(content));
     let newer = rezip(&good, |name, content| {
-        Some(if name == "manifest.json" { br#"{"format": 2}"#.to_vec() } else { content })
+        Some(if name == "manifest.json" { br#"{"format": 3}"#.to_vec() } else { content })
     });
 
     let open = |file: &[u8]| Archive::open(Cursor::new(file.to_vec())).and_then(|mut a| a.document());
@@ -75,7 +75,7 @@ fn damaged_files_are_refused() {
     assert!(matches!(open(&tampered), Err(Error::HashMismatch(_))));
     assert!(matches!(open(&not_letters), Err(Error::NotLetters)));
     assert!(matches!(open(&no_manifest), Err(Error::Missing(_))));
-    assert!(matches!(open(&newer), Err(Error::NewerFormat(2))));
+    assert!(matches!(open(&newer), Err(Error::NewerFormat(3))));
 }
 
 #[test]

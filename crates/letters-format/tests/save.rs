@@ -133,12 +133,12 @@ fn a_file_that_cannot_be_replaced_gets_a_conflict_copy() {
 fn a_file_that_is_not_ours_to_replace_is_left_alone() {
     let other = Package { id: "another-document".into(), ..package() };
     let newer = rezip(&bytes(&package()), |name, content| {
-        Some(if name == "manifest.json" { br#"{"format": 2}"#.to_vec() } else { content })
+        Some(if name == "manifest.json" { br#"{"format": 3}"#.to_vec() } else { content })
     });
     type Expected = fn(&Error) -> bool;
     let cases: [(Vec<u8>, Expected); 2] = [
         (bytes(&other), |cause| matches!(cause, Error::OtherDocument(id) if id == "another-document")),
-        (newer, |cause| matches!(cause, Error::NewerFormat(2))),
+        (newer, |cause| matches!(cause, Error::NewerFormat(3))),
     ];
     for (original, expected) in cases {
         let mut folder = Folder::default();
