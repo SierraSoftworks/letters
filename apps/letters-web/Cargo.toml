@@ -34,6 +34,8 @@ letters-api.workspace = true
 serde_json.workspace = true
 # The document's line to its server: what to send over the page's socket, and what to merge.
 letters-sync.workspace = true
+# Wipes a protected document's key when the page lets go of it.
+zeroize.workspace = true
 
 accesskit.workspace = true
 wasm-bindgen.workspace = true
@@ -86,6 +88,9 @@ web-sys = { workspace = true, features = [
   "WebSocket",
   "WheelEvent",
   "Window",
+  "Worker",
+  "WorkerOptions",
+  "WorkerType",
   "console",
 ] }
 

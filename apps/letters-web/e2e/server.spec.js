@@ -43,6 +43,8 @@ const served = async () => {
     },
     /** Has the device do something: `join <id>` or `write <text>`. */
     device: (line) => child.stdin.write(`${line}\n`),
+    /** Seals a document's file under a password, as another writer of the folder would. Whether it did. */
+    protect: (file, password) => (child.stdin.write(`protect ${file} ${password}\n`), next()),
     /** The text of the device's copy, a block each, once what is on its way has arrived. */
     texts: () => (child.stdin.write("texts\n"), next()),
     stop: () => child.stdin.end(),
@@ -270,6 +272,48 @@ test("text in a language the server keeps a dictionary for is checked against it
     expect(fetched.map((response) => new URL(response.url()).pathname).sort()).toEqual(["/api/v1/dictionaries/de-DE/aff", "/api/v1/dictionaries/de-DE/dic"]);
     expect(fetched.map((response) => response.status())).toEqual([200, 200]);
     expect(await page.evaluate(() => window.blocked)).toEqual([]);
+  } finally {
+    server.stop();
+  }
+});
+
+test("a protected document opens in the page for whoever types its password", async ({ browser }) => {
+  const PHRASE = "scaffold lantern goose";
+  const server = await served();
+  try {
+    const [ada, grace] = [await server.browser(browser, "ada"), await server.browser(browser, "grace")];
+    const made = await ada.request.post("/api/v1/spaces/family/documents", { data: { name: "Sealed" }, headers: { origin: server.url } });
+    const { id } = await made.json();
+    expect(await server.protect("family/Sealed.let", PHRASE)).toBe(true);
+
+    // The page comes with nothing of the document, and asks for its password.
+    const page = await ada.newPage();
+    await page.goto(`/d/${id}`);
+    const password = page.getByRole("dialog", { name: "Password" });
+    await expect(password).toBeAttached({ timeout: 60_000 });
+    await page.keyboard.type("not it");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("alert", { name: "That password did not open this document." })).toBeAttached();
+
+    // The right one is made a key of here and handed over, and the page is in session.
+    await page.keyboard.type(PHRASE);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.letters?.frames > 0 && window.letters.live, undefined, { timeout: 60_000 });
+    await expect(password).toHaveCount(0);
+    await page.keyboard.type("Behind the password");
+    expect(await page.evaluate(() => window.blocked)).toEqual([]);
+
+    // Another sign-in has the folder and not the key: it is asked too, and then reads what was written.
+    const other = await grace.newPage();
+    await other.goto(`/d/${id}`);
+    await expect(other.getByRole("dialog", { name: "Password" })).toBeAttached({ timeout: 60_000 });
+    expect(await shown(other)).not.toContain("Behind the password");
+    await other.keyboard.type(PHRASE);
+    await other.keyboard.press("Enter");
+    // The page is read again with the document in it.
+    await expect(other.getByRole("dialog", { name: "Password" })).toHaveCount(0, { timeout: 60_000 });
+    await other.waitForFunction(() => window.letters?.frames > 0 && window.letters.live, undefined, { timeout: 60_000 });
+    await expect.poll(() => shown(other), { timeout: 60_000 }).toContain("Behind the password");
   } finally {
     server.stop();
   }

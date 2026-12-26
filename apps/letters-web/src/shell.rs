@@ -26,8 +26,8 @@ use letters_sync::{Client, Link, Local, Progress, Role};
 use letters_trust::{HttpsUrl, LinkDecision, Origin, Trust};
 use letters_ui::{
     Access, Appearance, Connection, CopyFormat, Cursor, Edge, FontOffer, FontSource, Keys, LinkPreviewFound, Named,
-    Notice, Peer, PictureState, Request, SaveState, Scheme, Settings, Shared, TrustedSource, Uncovered, Window as View,
-    WordList, tokens,
+    Notice, Password, Peer, PictureState, Request, SaveState, Scheme, Settings, Shared, TrustedSource, Uncovered,
+    Unlock, Window as View, WordList, tokens,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{Clamped, JsCast};
@@ -36,7 +36,7 @@ use web_sys::{
     BinaryType, Blob, BlobPropertyBag, CanvasRenderingContext2d, ClipboardEvent, CompositionEvent, DragEvent, Element,
     Event, EventTarget, File, FileList, HtmlAnchorElement, HtmlCanvasElement, HtmlElement, HtmlIFrameElement,
     HtmlInputElement, HtmlTextAreaElement, ImageData, KeyboardEvent, MediaQueryList, MouseEvent, PointerEvent, Url,
-    WebSocket, WheelEvent, Window,
+    WebSocket, WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
 use crate::browser::{self, Browser};
@@ -45,6 +45,7 @@ use crate::faces::{self, Face};
 use crate::input::{Around, Clipboard, Dom, Finger, Gesture, Held, Reply, TextInput, Touch, modifiers};
 use crate::mirror::{Act, Mirror, Page};
 use crate::page;
+use zeroize::Zeroizing;
 
 /// The distance one line of a mouse wheel scrolls, in logical pixels.
 const WHEEL_LINE: f32 = 40.0;
@@ -191,6 +192,10 @@ pub struct Shell {
     /// What the server behind the page says of the document on it. `None` for a page with no server, and
     /// once the person has opened a file of their own in the server's document's place.
     server: Option<Opened>,
+    /// The key of a protected document of the person's own, which its file is written under.
+    lock: Option<Locked>,
+    /// The document that waits for its password, while the window asks for it.
+    waiting: Option<Waiting>,
     /// The pictures the document links to that the server fetched, by the address each link is written
     /// as, for a PDF to show what the window shows.
     linked: HashMap<String, Vec<u8>>,
@@ -438,6 +443,8 @@ impl Shell {
                 on_beat: callback(shell, Self::beat),
                 beat_timer: None,
                 saving: false,
+                lock: None,
+                waiting: None,
                 save_state: SaveState::default(),
                 session: None,
                 written: view.edits(),
@@ -598,7 +605,27 @@ impl Shell {
             }
         }
         shell.borrow_mut().fetch_fonts();
-        shell.borrow_mut().go_online();
+        {
+            let mut shell = shell.borrow_mut();
+            let locked = shell.server.as_ref().filter(|server| server.locked).map(|server| {
+                let protection = server.protection.as_ref().map(ToString::to_string).unwrap_or_default();
+                (server.name.clone(), protection)
+            });
+            match locked {
+                // A protected document came empty: its password is asked for, and nothing is joined yet.
+                Some((name, protection)) => {
+                    shell.view.ask_password(Some(Unlock { name, wrong: false }));
+                    shell.waiting = Some(Waiting::Served { protection });
+                }
+                None => {
+                    // Only a document of the person's own can be given a password here.
+                    if shell.server.is_none() {
+                        shell.view.set_protected(Some(false));
+                    }
+                    shell.go_online();
+                }
+            }
+        }
         shell.borrow_mut().ask_settings();
         Ok(shell)
     }
@@ -829,7 +856,7 @@ impl Shell {
             Source::Copy | Source::Version(..) => self.platform.identity(),
         });
         let identity = identity.map(|identity| identity.into_iter().map(JsValue::from).collect::<Array>());
-        let asked: [JsValue; 10] = [
+        let asked: [JsValue; 12] = [
             format.into(),
             title.as_str().into(),
             document.into(),
@@ -840,6 +867,9 @@ impl Shell {
             assets.into(),
             history.into(),
             identity.into(),
+            // A document's own file, and every copy of it, is written under its password.
+            self.lock.as_ref().filter(|_| kept).map(|lock| Uint8Array::from(&lock.key[..])).into(),
+            self.lock.as_ref().filter(|_| kept).map(|lock| lock.protection.as_str()).into(),
         ];
         let retry = again.checked_sub(1).map(|again| (source, title.clone(), again));
         self.ask("exported", asked.into_iter().collect(), move |shell, made| {
@@ -1275,6 +1305,172 @@ impl Shell {
         });
     }
 
+    // Passwords
+
+    /// Derives a key from `password` in a worker of its own, which ends with the answer: the key of what
+    /// a file says of its `protection`, or without one a new key and the protection to write beside it.
+    /// `then` is handed the worker's answer, or why there is none in words that end a sentence.
+    fn derive(
+        &mut self,
+        password: &Password,
+        protection: Option<&str>,
+        then: impl FnOnce(&mut Self, Result<JsValue, String>) + 'static,
+    ) {
+        const UNFETCHED: &str = "the part of Letters that does it could not be fetched";
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let Ok(worker) = Worker::new_with_options(&format!("{}unlock.js", self.base), &options) else {
+            return then(self, Err(UNFETCHED.to_owned()));
+        };
+        self.exporting += 1;
+        let (shell, then) = (self.me.clone(), Rc::new(RefCell::new(Some(then))));
+        let answered = move |worker: Worker, answer: Result<JsValue, String>| {
+            worker.terminate();
+            let (Some(shell), Some(then)) = (shell.upgrade(), then.borrow_mut().take()) else { return };
+            let mut shell = shell.borrow_mut();
+            shell.exporting -= 1;
+            then(&mut shell, answer);
+            shell.arrived();
+        };
+        let (heard, failed) = (answered.clone(), answered);
+        let (hears, fails) = (worker.clone(), worker.clone());
+        let heard = Closure::once_into_js(move |event: web_sys::MessageEvent| {
+            let said = event.data();
+            let error = Reflect::get(&said, &"error".into()).ok().and_then(|error| error.as_string());
+            heard(hears, error.map_or(Ok(said), Err));
+        });
+        let failed = Closure::once_into_js(move |_: Event| failed(fails, Err(UNFETCHED.to_owned())));
+        worker.set_onmessage(Some(heard.unchecked_ref()));
+        worker.set_onerror(Some(failed.unchecked_ref()));
+        let asked = Object::new();
+        // A plain object always takes a key.
+        let _ = Reflect::set(&asked, &"password".into(), &password.expose().into());
+        if let Some(protection) = protection {
+            let _ = Reflect::set(&asked, &"protection".into(), &protection.into());
+        }
+        if worker.post_message(&asked).is_err() {
+            worker.set_onmessage(None);
+            worker.terminate();
+        }
+    }
+
+    /// Tries the password typed into the window's prompt on the document that waits for it.
+    fn unlock(&mut self, password: Password) {
+        let Some(waiting) = self.waiting.take() else { return self.view.ask_password(None) };
+        let protection = match &waiting {
+            Waiting::File { protection, .. } | Waiting::Served { protection } => protection.clone(),
+        };
+        self.derive(&password, Some(&protection.clone()), move |shell, answer| {
+            let name = match &waiting {
+                Waiting::File { name, .. } => name.clone(),
+                Waiting::Served { .. } => shell.server.as_ref().map(|server| server.name.clone()).unwrap_or_default(),
+            };
+            let key = answer.map(|said| Reflect::get(&said, &"key".into()).unwrap_or_default());
+            let key = match key {
+                Ok(key) if key.is_undefined() || key.is_null() => {
+                    shell.view.ask_password(Some(Unlock { name, wrong: true }));
+                    shell.waiting = Some(waiting);
+                    return;
+                }
+                Ok(key) => Zeroizing::new(Uint8Array::new(&key).to_vec()),
+                Err(why) => {
+                    shell.view.ask_password(None);
+                    return shell.say(format!("\u{201c}{name}\u{201d} could not be opened: {why}."));
+                }
+            };
+            match waiting {
+                Waiting::File { file, .. } => {
+                    let asked = Array::of2(&file, &Uint8Array::from(&key[..]));
+                    shell.ask("opened", asked, move |shell, file| {
+                        shell.view.ask_password(None);
+                        match file.and_then(|file| shell.show_file(&name, &file)) {
+                            Ok(()) => {
+                                shell.lock = Some(Locked { key, protection });
+                                shell.view.set_protected(Some(true));
+                            }
+                            Err(why) => shell.say(format!("\u{201c}{name}\u{201d} could not be opened: {why}.")),
+                        }
+                    });
+                }
+                Waiting::Served { .. } => shell.hand_key(&name, &key),
+            }
+        });
+    }
+
+    /// Hands the server the key of its protected document, which it keeps for this sign-in, and reads
+    /// the page again: the server then sends the document with it. The password stays in this browser.
+    fn hand_key(&mut self, name: &str, key: &[u8]) {
+        let Some(id) = self.server.as_ref().map(|server| server.id.clone()) else { return };
+        let mut unlock = letters_api::Unlock { key: key.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let body = Zeroizing::new(serde_json::to_vec(&unlock).unwrap_or_default());
+        zeroize::Zeroize::zeroize(&mut unlock.key);
+        let asked = browser::ask(&self.window, "POST", &paths::unlock(&id), Some((letters_api::JSON, &body)));
+        let (shell, name) = (self.me.clone(), name.to_owned());
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = asked.await;
+            let Some(shell) = shell.upgrade() else { return };
+            let mut shell = shell.borrow_mut();
+            match answer {
+                Ok(_) => _ = shell.window.location().reload(),
+                Err(refusal) => {
+                    shell.view.ask_password(None);
+                    shell.say(format!("\u{201c}{name}\u{201d} could not be opened: {}", refusal.message));
+                }
+            }
+            shell.sync();
+        });
+    }
+
+    /// Gives the person's own document a password, another one, or none, as the Password dialog asks.
+    /// `current` is the password typed again where one was asked for, which has to be the document's.
+    fn protect(&mut self, current: Option<Password>, password: Option<Password>) {
+        const NOT_IT: &str = "That is not this document\u{2019}s password.";
+        if self.server.is_some() {
+            return self.view.refuse_password("A document on a server keeps the password it has.");
+        }
+        if let (Some(held), Some(current)) = (&self.lock, current) {
+            let protection = held.protection.clone();
+            return self.derive(&current, Some(&protection), move |shell, answer| {
+                let key = answer.map(|said| Reflect::get(&said, &"key".into()).unwrap_or_default());
+                let same = key.map(|key| {
+                    let typed = Zeroizing::new(Uint8Array::new(&key).to_vec());
+                    !key.is_undefined() && shell.lock.as_ref().is_some_and(|held| *held.key == *typed)
+                });
+                match same {
+                    Ok(true) => shell.relock(password),
+                    Ok(false) => shell.view.refuse_password(NOT_IT),
+                    Err(why) => shell.view.refuse_password(&format!("The password could not be checked: {why}.")),
+                }
+            });
+        }
+        self.relock(password);
+    }
+
+    /// Puts the document under a new key for `password`, or under none, and saves its file so.
+    fn relock(&mut self, password: Option<Password>) {
+        let Some(password) = password else {
+            self.lock = None;
+            self.view.set_protected(Some(false));
+            return self.save();
+        };
+        // Every new password has a new key under it, so that the old password opens nothing written since.
+        self.derive(&password, None, |shell, answer| {
+            let made: Result<Array, String> = answer.and_then(|said| {
+                let made = Reflect::get(&said, &"made".into()).unwrap_or_default();
+                made.dyn_into().map_err(|_| "the answer could not be read".to_owned())
+            });
+            match made.map(|made| (Uint8Array::new(&made.get(0)).to_vec(), made.get(1).as_string())) {
+                Ok((key, Some(protection))) => {
+                    shell.lock = Some(Locked { key: Zeroizing::new(key), protection });
+                    shell.view.set_protected(Some(true));
+                    shell.save();
+                }
+                Ok((_, None)) => shell.view.refuse_password("The document could not be protected."),
+                Err(why) => shell.view.refuse_password(&format!("The document could not be protected: {why}.")),
+            }
+        });
+    }
+
     /// Whether a share link alone leads the person to the document. What they take of it is then the
     /// document as it stands, and the window shows them none of its past (`page::served_on`). A courtesy:
     /// the history is on the page.
@@ -1321,11 +1517,22 @@ impl Shell {
             shell.exporting -= 1;
             let failed = |name: &str, why: String| format!("\u{201c}{name}\u{201d} could not be opened: {why}.");
             match read {
-                Ok(read) => shell.ask("opened", Array::of1(&Uint8Array::new(&read)), move |shell, file| {
-                    if let Err(why) = file.and_then(|file| shell.show_file(&name, &file)) {
-                        shell.say(failed(&name, why));
-                    }
-                }),
+                Ok(read) => {
+                    let read = Uint8Array::new(&read);
+                    shell.ask("opened", Array::of1(&read), move |shell, file| match file {
+                        // A protected file says only how it is protected, and waits for its password.
+                        Ok(said) if said.length() == 1 => {
+                            let protection = said.get(0).as_string().unwrap_or_default();
+                            shell.view.ask_password(Some(Unlock { name: name.clone(), wrong: false }));
+                            shell.waiting = Some(Waiting::File { name, file: read, protection });
+                        }
+                        file => {
+                            if let Err(why) = file.and_then(|file| shell.show_file(&name, &file)) {
+                                shell.say(failed(&name, why));
+                            }
+                        }
+                    })
+                }
                 Err(error) => shell.say(failed(&name, said(&error))),
             }
             shell.arrived();
@@ -1376,6 +1583,9 @@ impl Shell {
         });
         self.go_offline();
         (self.kept, self.identity, self.server) = (view.edits(), Some(identity), None);
+        // A file of the person's own can be given a password. One that has one is told by who opened it.
+        self.lock = None;
+        view.set_protected(Some(false));
         self.linked.clear();
         (self.session, self.written, self.rested) = (session, self.kept, None);
         self.save_state = SaveState::default();
@@ -1526,6 +1736,17 @@ impl Shell {
                 },
                 Request::New => self.start_document(),
                 Request::Save => self.save(),
+                Request::Unlock(password) => self.unlock(password),
+                Request::CancelUnlock => match self.waiting.take() {
+                    // There is nothing to show of a server's document without its password.
+                    Some(Waiting::Served { .. }) => {
+                        let listed =
+                            self.folder().and_then(|(space, folder)| Some(paths::folder_page(&space?, &folder)));
+                        self.leave(listed.unwrap_or_else(|| paths::HOME_PAGE.to_owned()));
+                    }
+                    Some(Waiting::File { .. }) | None => {}
+                },
+                Request::SetPassword { current, password } => self.protect(current, password),
                 Request::Paste { plain } => self.paste_later(plain),
                 Request::Print => self.print(),
                 Request::Asset(name) => self.load(name),
@@ -3362,6 +3583,20 @@ fn reason(refusal: &letters_api::Error) -> String {
     let said = refusal.message.trim().trim_end_matches('.');
     let mut letters = said.chars();
     letters.next().map(|first| first.to_lowercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// The key of a protected document and what its file says of its protection, as the exports take them.
+struct Locked {
+    key: Zeroizing<Vec<u8>>,
+    protection: String,
+}
+
+/// A protected document that waits for its password.
+enum Waiting {
+    /// A file the person chose: its name, its bytes and what it says of its protection.
+    File { name: String, file: Uint8Array, protection: String },
+    /// The server's document on the page, which the server sent empty.
+    Served { protection: String },
 }
 
 /// Where the server keeps a picture of the document `id`, by the name the document has for it.

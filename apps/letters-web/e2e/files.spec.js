@@ -217,3 +217,43 @@ test("a file that is no document is said to be none, and the page stays as it is
   await alert.dismiss();
   expect(await texts(page)).toEqual(shown);
 });
+
+test("a document is given a password, and its file opens with that password alone", async ({ page }) => {
+  const PHRASE = "scaffold lantern goose";
+  const password = page.getByRole("dialog", { name: "Password" });
+  await page.keyboard.type("Kept under a password");
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  await page.keyboard.type("Password");
+  await rested(page);
+  await page.keyboard.press("Enter");
+  await expect(password).toBeAttached();
+  await page.keyboard.type(PHRASE);
+  await page.keyboard.press("Tab");
+  await page.keyboard.type(PHRASE);
+  // The file is written anew under the password, which takes a moment to make a key of.
+  const file = await saved(page, "Enter");
+  await expect(password).toHaveCount(0);
+  expect(JSON.parse(entry(file.buffer, "manifest.json")).format).toBe(2);
+  expect(entry(file.buffer, "document.json")).toBeUndefined();
+  expect(file.buffer.includes("Kept under a password")).toBe(false);
+
+  // Opened again, it waits for its password, and says so of a wrong one.
+  await ready(page);
+  await drop(page, [file]);
+  await expect(password).toBeAttached();
+  expect(await texts(page)).not.toContain("Kept under a password");
+  await page.keyboard.type("not it");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert", { name: "That password did not open this document." })).toBeAttached();
+  await page.keyboard.type(PHRASE);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => texts(page)).toContain("Kept under a password");
+  await expect(password).toHaveCount(0);
+
+  // What is saved from here on stays under the password, as the same document.
+  await page.keyboard.type("And more. ");
+  const again = await saved(page);
+  expect(JSON.parse(entry(again.buffer, "manifest.json")).format).toBe(2);
+  expect(again.buffer.includes("And more.")).toBe(false);
+  expect(identity(again)).toEqual(identity(file));
+});
