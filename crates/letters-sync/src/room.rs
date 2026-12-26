@@ -22,7 +22,7 @@ use std::io::{Read, Seek};
 use std::mem;
 
 use letters_format::{
-    ASSETS, Error, Files, Journal, Reading, Replayed, Save, Saved, Stamp, WorkingCopy, hash, journal_name,
+    ASSETS, Error, Files, Journal, Lock, Reading, Replayed, Save, Saved, Stamp, WorkingCopy, hash, journal_name,
 };
 use letters_model::{Extent, Notes, Revision, Style};
 
@@ -364,6 +364,15 @@ impl Room {
         }
         let told = self.tell_news(&before, state, now);
         merged.and(told)
+    }
+
+    /// Gives the document the lock it is written under from now on, or takes its lock off: the journal
+    /// is sealed anew at once, and the file with the next save, which the host asks for with
+    /// [`Room::flush`]. A journal that cannot be sealed anew leaves the room as it was.
+    pub fn relock(&mut self, lock: Option<Lock>, state: &mut impl Files) -> Result<(), Error> {
+        self.journal.set_lock(state, lock.clone())?;
+        self.copy.lock = lock;
+        Ok(())
     }
 
     /// Saves now, whatever is due: before the host renders the file or moves it to the trash. Like

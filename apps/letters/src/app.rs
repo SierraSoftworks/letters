@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
-use letters_format::{Cost, Key, Lock, Replica as _, WorkingCopy};
+use letters_format::{Cost, Key, Lock, Protection, Replica as _, WorkingCopy};
 use letters_frame::Lights;
 use letters_layout::Named;
 use letters_model::{BlockId, Change, Model, Notes, ReplicaId, Revision, Selection, Style, TagKind};
@@ -191,7 +191,7 @@ pub enum Event {
     MadeThere(WindowId, (String, u64), Result<Entered, (Box<Plan>, String)>),
     /// The document a window kept in this file, as it was written at this time, was handed to a server to
     /// keep from now on and the server's copy is here to open, or it was not, with a sentence on why.
-    Carried(WindowId, (PathBuf, Option<SystemTime>), Result<Entered, String>),
+    Carried(WindowId, Box<(PathBuf, Option<SystemTime>, Option<Lock>)>, Result<Entered, String>),
     /// The socket of this number, to the server of a window's document, has something to say.
     Heard(WindowId, Said),
     /// A picture of this name, which the copy of a window's document lacked, was asked of the document's
@@ -221,6 +221,9 @@ enum Waiting {
     Journal(Claim),
     /// A server's document, whose copy on this device is the file to open.
     Remote(Arc<Session>, Box<Reached>),
+    /// A server's document that is open in the window that asks, by its name: its password was set or
+    /// changed elsewhere, and this is how the server says it opens now.
+    Changed(String, Protection),
 }
 
 impl Waiting {
@@ -228,6 +231,7 @@ impl Waiting {
     fn name(&self) -> String {
         let home = match self {
             Self::Remote(_, reached) => return reached.opened.name.clone(),
+            Self::Changed(name, _) => return name.clone(),
             Self::File(path) => Some(path.clone()),
             Self::Journal(claim) => claim.unsaved().and_then(|unsaved| unsaved.home.as_deref()).map(PathBuf::from),
         };
@@ -864,6 +868,12 @@ struct DocWindow {
     lock: Option<Lock>,
     /// A lock the copy is to be given when the save that has it is done.
     relock: Option<Option<Lock>>,
+    /// The document's server did not take the line's key, and is being asked how the document opens now.
+    locked_out: bool,
+    /// How the server says the document opens now, where that is with a password not typed here yet.
+    changed: Option<Protection>,
+    /// The server was asked how the document stands before its password was last set here.
+    outdated: bool,
     /// The editor's revision that the copy has seen all of.
     sent: Option<Revision>,
     /// The style the copy was last given, which tells a change made here from one a save merged in.
@@ -1771,6 +1781,7 @@ impl DocWindow {
         });
         self.recopy(library);
         self.recomment();
+        self.offer_password();
         self.located = None;
         self.relocate(library);
         self.go_online(now);
@@ -1900,6 +1911,13 @@ impl DocWindow {
                 Told::Progress => stands = true,
                 // Said below, with where each of them is now.
                 Told::Peers => {}
+                Told::Locked => {
+                    // The server says how the document opens now, which decides what is asked here.
+                    self.locked_out = true;
+                    if let Some(remote) = self.remote.as_mut().filter(|remote| !remote.asks.contains(&Placing::Look)) {
+                        remote.asks.push(Placing::Look);
+                    }
+                }
             }
         }
         // With the server caught up with, what others wrote since the last visit is all here.
@@ -1919,13 +1937,26 @@ impl DocWindow {
         let remote = self.remote.as_mut()?;
         remote.placing = false;
         let said = placed.opened.is_some();
+        let mut opens = None;
         if let Some(now) = placed.opened {
             let opened = &mut remote.opened;
             (opened.name, opened.named, opened.space, opened.path) = (now.name, now.named, now.space, now.path);
             // What the person may do holds while there is no line, and says whether they share it.
             (opened.role, opened.allows) = (now.role, now.allows);
+            opens = Some(now.protection.as_ref().and_then(|protection| Protection::from_json(protection).ok()));
+            opened.protection = now.protection;
             self.place.call(&remote.opened.name);
         }
+        // An answer from before a password was set here says nothing of how the document opens now.
+        match std::mem::take(&mut self.outdated) {
+            true => remote.asks.push(Placing::Look),
+            false => {
+                if let Some(opens) = opens {
+                    self.opens_with(opens);
+                }
+            }
+        }
+        let remote = self.remote.as_mut()?;
         if let Some(shelves) = placed.shelves.filter(|shelves| *shelves != remote.shelves) {
             remote.shelves = shelves;
             // The bar lists them, whether or not the document is where it was.
@@ -1946,6 +1977,34 @@ impl DocWindow {
         }
         self.retitle();
         self.remote.as_mut().filter(|_| said && self.keeps).and_then(Remote::lately)
+    }
+
+    /// Takes how the server says the document opens now: with the password of `theirs`, or with none.
+    /// A password that was taken off elsewhere comes off the copy here. One that was set or changed
+    /// elsewhere is asked for once the line is refused for it.
+    fn opens_with(&mut self, theirs: Option<Protection>) {
+        let now = Instant::now();
+        let refused = std::mem::take(&mut self.locked_out);
+        // The copy says what it is under once it is read.
+        if self.id.is_none() {
+            self.locked_out = refused;
+            return;
+        }
+        let ours = self.lock.as_ref().map(Lock::protection);
+        match theirs {
+            None if ours.is_some() => {
+                self.relock(None, now);
+                if refused {
+                    self.try_again(now);
+                }
+            }
+            Some(theirs) if refused && ours != Some(&theirs) => self.changed = Some(theirs),
+            // The key the line has is the document's, and the server did not take it this once.
+            _ if refused => self.view.set_notice(Some(
+                "The server could not open this protected document just now. What you write is kept here.",
+            )),
+            _ => {}
+        }
     }
 
     /// Starts reading what the first paint did not need, on another thread.
@@ -2044,11 +2103,7 @@ impl DocWindow {
                 if let Some(remote) = &mut self.remote {
                     remote.line.unlock(self.file_key.clone());
                 }
-                // A password is offered for a document this device keeps. One a server keeps open for
-                // several people has none.
-                if self.keeps && self.remote.is_none() {
-                    self.view.set_protected(Some(self.lock.is_some()));
-                }
+                self.offer_password();
                 self.copy = Some(copy);
                 self.recomment();
                 Ok(())
@@ -2502,16 +2557,35 @@ impl DocWindow {
         alert(Some(&self.window), message);
     }
 
+    /// Says whether the document has a password, where the person may set one: for a document this
+    /// device keeps, and for a server's where they edit the space it is in. Whoever a share led to a
+    /// document is offered none.
+    fn offer_password(&mut self) {
+        let theirs = |remote: &Remote| remote.opened.space.is_some() && remote.opened.role.edits();
+        let may = self.keeps && self.id.is_some() && self.remote.as_ref().is_none_or(theirs);
+        self.view.set_protected(may.then_some(self.lock.is_some()));
+    }
+
     /// Starts making the lock the document has from now on, off this thread: one for `password`, or
     /// none. `current` is the password typed again where the window asked for it.
     fn protect(&mut self, current: Option<Password>, password: Option<Password>, proxy: &EventLoopProxy<Event>) {
         // The copy has the lock that is typed against, and is given the new one.
-        if self.id.is_none() || self.remote.is_some() {
+        if self.id.is_none() {
             return self.view.refuse_password("The document is still being read. Try again in a moment.");
         }
         let (id, proxy, held) = (self.window.id(), proxy.clone(), self.lock.clone());
+        // A server's document is sealed anew there first, and here once the server has done so: the
+        // others who have it open are then asked for the new password.
+        let theirs = self.remote.as_ref().map(|remote| (remote.line.session().clone(), remote.opened.id.clone()));
         thread::spawn(move || {
             let lock = passwords::change(held.as_ref(), current.as_ref(), password.as_ref(), Cost::DEFAULT);
+            let lock = lock.and_then(|lock| match theirs {
+                Some((session, document)) => match session.protect(&document, lock.as_ref()) {
+                    Ok(()) => Ok(lock),
+                    Err(refused) => Err(connected::sentence(&refused)),
+                },
+                None => Ok(lock),
+            });
             let _ = proxy.send_event(Event::Relocked(id, lock));
         });
     }
@@ -2523,13 +2597,19 @@ impl DocWindow {
         if let Some(journal) = &mut self.journal {
             journal.seal(lock.clone());
         }
+        // The line hands the server the key the document has now before its next socket.
+        if let Some(remote) = &mut self.remote {
+            remote.line.unlock(lock.as_ref().map(|lock| lock.key().clone()));
+            remote.opened.protection = lock.as_ref().map(|lock| lock.protection().to_json());
+            self.outdated = remote.placing;
+        }
         match &mut self.copy {
             Some(copy) => copy.lock = lock,
             None => self.relock = Some(lock),
         }
         // The file is written anew under the lock, though nothing in the document changed.
         (self.marks, self.save_at) = (true, Some(now));
-        self.view.set_protected(Some(self.lock.is_some()));
+        self.offer_password();
     }
 
     /// Saves and says so if that fails. Returns whether everything is on disk.
@@ -2669,6 +2749,9 @@ impl App {
             file_key: rest.key().cloned(),
             lock: None,
             relock: None,
+            locked_out: false,
+            changed: None,
+            outdated: false,
             seen: self.seen.clone(),
             marked: None,
             telling: Telling::default(),
@@ -3034,7 +3117,14 @@ impl App {
                 Request::Unlock(password) => self.unlock(event_loop, id, password),
                 Request::CancelUnlock => {
                     // A journal that is let be stays where it is, and is offered when the app next starts.
-                    self.unlocking.remove(&id);
+                    let let_be = self.unlocking.remove(&id);
+                    if let (Some(Waiting::Changed(..)), Some(window)) = (let_be, self.windows.get_mut(&id)) {
+                        window.view.set_notice(Some(
+                            "This document\u{2019}s password was changed. What you write is kept here, and reaches \
+                             the server once you open the document again and type the new password.",
+                        ));
+                        window.sync(now);
+                    }
                     self.ask_next();
                 }
                 Request::SignIn { server } => self.sign_in(id, &server, now),
@@ -3544,15 +3634,18 @@ impl App {
         // A document that still goes by its first heading takes its name at the server as it would here.
         let name = (!window.place.naming()).then(|| window.name());
         let written = fs::metadata(&file).and_then(|file| file.modified()).ok();
+        // A protected document goes with its key, and is the server's under the password it has.
+        let lock = window.lock.clone();
         let (proxy, home) = (self.proxy.clone(), self.home.clone());
         thread::spawn(move || {
-            let carried = connected::carry(&session, &space, &folder, name.as_deref(), &file, &home);
+            let key = lock.as_ref().map(Lock::key);
+            let carried = connected::carry(&session, &space, &folder, name.as_deref(), (&file, key), &home);
             let carried = match carried {
                 Ok(reached) => Ok(Box::new((session, reached))),
                 Err(connected::Unreached::Refused(refused)) => Err(connected::sentence(&refused)),
                 Err(other) => Err(format!("The document could not be moved to the server: {other}.")),
             };
-            let _ = proxy.send_event(Event::Carried(id, (file, written), carried));
+            let _ = proxy.send_event(Event::Carried(id, Box::new((file, written, lock)), carried));
         });
         true
     }
@@ -3565,7 +3658,7 @@ impl App {
         &mut self,
         event_loop: &ActiveEventLoop,
         id: WindowId,
-        (file, written): (PathBuf, Option<SystemTime>),
+        (file, written, lock): (PathBuf, Option<SystemTime>, Option<Lock>),
         carried: Result<Entered, String>,
         now: Instant,
     ) {
@@ -3589,12 +3682,12 @@ impl App {
         let window = self.windows.get_mut(&id).filter(|window| shows(window));
         let mut whole = window.is_none_or(|window| window.save_now(false, library, journals).is_ok());
         if whole && fs::metadata(&file).and_then(|file| file.modified()).ok() != written {
-            whole = connected::merge_onto(&entered.1, &file)
+            whole = connected::merge_onto(&entered.1, &file, lock.as_ref().map(Lock::key))
                 .inspect_err(|error| eprintln!("letters: later edits did not reach the server's copy: {error}"))
                 .is_ok();
         }
         let (origin, document) = (entered.0.server().origin().to_owned(), entered.1.opened.id.clone());
-        self.reached(event_loop, Some(id), Ok(entered), now);
+        self.reached_with(event_loop, Some(id), Ok(entered), lock, now);
         let opened = |window: &DocWindow| {
             window
                 .remote
@@ -3739,6 +3832,19 @@ impl App {
         entered: Result<Box<(Arc<Session>, Reached)>, Option<String>>,
         now: Instant,
     ) {
+        self.reached_with(event_loop, asker, entered, None, now);
+    }
+
+    /// As [`Self::reached`], with the lock of a protected document whose password was typed here
+    /// already, as that of one this device just handed over was.
+    fn reached_with(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        asker: Option<WindowId>,
+        entered: Result<Box<(Arc<Session>, Reached)>, Option<String>>,
+        lock: Option<Lock>,
+        now: Instant,
+    ) {
         // The sign-in the window that asked may have waited for is over, however it ended.
         if let Some(id) = asker
             && self.signing.remove(&id).is_some_and(|signing| signing.shown)
@@ -3763,7 +3869,7 @@ impl App {
                 window.sync(now);
                 return Ok(true);
             }
-            if files::sealed(&reached.path).is_some() {
+            if lock.is_none() && files::sealed(&reached.path).is_some() {
                 self.sessions.insert(session.server().origin().to_owned(), session.clone());
                 // Its password is asked for in the window that asked for it, or in one of its own.
                 let host = asker.filter(|id| self.windows.contains_key(id)).map(Ok);
@@ -3774,7 +3880,7 @@ impl App {
                 self.ask_in(host);
                 return Ok(false);
             }
-            let opened = files::open(&reached.path, new_style)
+            let opened = files::open_with(&reached.path, lock.as_ref().map(Lock::key), new_style)
                 .map_err(|error| Some(format!("Its copy on this device could not be opened{}.", error.unopened())))?;
             let id = self
                 .open_window(event_loop, Some(opened), false)
@@ -3832,6 +3938,7 @@ impl App {
             Some(Waiting::File(path)) => files::sealed(path).and_then(|peek| peek.protection),
             Some(Waiting::Journal(claim)) => claim.unsaved().and_then(|unsaved| unsaved.protection.clone()),
             Some(Waiting::Remote(_, reached)) => files::sealed(&reached.path).and_then(|peek| peek.protection),
+            Some(Waiting::Changed(_, protection)) => Some(protection.clone()),
             None => return,
         };
         let Some(protection) = said else {
@@ -3876,6 +3983,18 @@ impl App {
                         Ok(opened.map(Some).map_err(|error| error.unopened()))
                     }
                 }
+            }
+            // The document is open here: its copy is sealed as the server's is, and the line starts again.
+            (Ok(lock), Waiting::Changed(..)) => {
+                let now = Instant::now();
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.ask_password(None);
+                    window.relock(Some(lock), now);
+                    window.try_again(now);
+                    window.access_stale = true;
+                    window.sync(now);
+                }
+                return self.ask_next();
             }
             (Err(error), waiting) if wrong(&error) => Err(Some(waiting)),
             (Err(error), _) => Ok(Err(files::Error::Format(error).unopened())),
@@ -5004,7 +5123,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::MadeThere(id, source, brought) => self.made_there(event_loop, id, source, brought, now),
-            Event::Carried(id, file, carried) => self.carried(event_loop, id, file, carried, now),
+            Event::Carried(id, file, carried) => self.carried(event_loop, id, *file, carried, now),
             Event::Heard(id, said) => {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.heard(said, now);
@@ -5015,6 +5134,14 @@ impl ApplicationHandler<Event> for App {
             Event::Placed(id, answers, placed) => {
                 if let Some(window) = self.windows.get_mut(&id) {
                     let lately = window.placed(answers, *placed, &self.library);
+                    // A password that was changed elsewhere is asked for where the document is open.
+                    if !self.unlocking.contains_key(&id)
+                        && let Some(protection) = window.changed.take()
+                    {
+                        window.view.ask_password(Some(Unlock { name: window.name(), wrong: false }));
+                        window.access_stale = true;
+                        self.unlocking.insert(id, Waiting::Changed(window.name(), protection));
+                    }
                     window.sync(now);
                     // A list that cannot be written costs a row on a card.
                     let _ = lately.map(|lately| servers::opened(&self.home, lately));

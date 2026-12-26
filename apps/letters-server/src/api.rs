@@ -9,16 +9,16 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use letters_api::{
     Action, Allows, Code, Entry, EntryKind, Fetch, Listing, Move, NewDocument, NewFolder, Opened, PROTOCOL, Person,
-    Preview, Rename, Renewal, Role, Server, Settings, Space, Tag, Token, Trashed, Trust, Unlock, paths,
+    Preview, Protect, Rename, Renewal, Role, Server, Settings, Space, Tag, Token, Trashed, Trust, Unlock, paths,
 };
-use letters_format::{ASSETS, Archive, Key, MIMETYPE, NOTES, Reading, STYLE, file_name};
+use letters_format::{ASSETS, Archive, Key, Lock, MIMETYPE, NOTES, Protection, Reading, STYLE, file_name};
 use letters_model::{Document, ReplicaId};
 use serde::Deserialize;
 use serde_json::Value;
@@ -78,6 +78,7 @@ pub fn routes() -> Router<Shared> {
             get(file).put(merge_file).layer(DefaultBodyLimit::max(limits.document as usize)),
         )
         .route("/api/v1/documents/{id}/unlock", post(unlock).delete(lock))
+        .route("/api/v1/documents/{id}/protection", post(protect).delete(unprotect))
         .route("/api/v1/documents/{id}/rename", post(rename))
         .route("/api/v1/documents/{id}/move", post(relocate))
         .route("/api/v1/documents/{id}/trash", post(trash))
@@ -248,11 +249,14 @@ async fn keep_document(
     who: Signed,
     Path(space): Path<String>,
     Query(brought): Query<Brought>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Answer<Json<Entry>> {
     let file = body.map_err(|rejection| unread(rejection, "The document is larger than the server takes."))?;
+    // A protected file comes with its key, which is read out of the request and into a key at once.
+    let key = headers.get(letters_api::KEY_HEADER).map(|key| key_of(key.as_bytes())).transpose()?;
     app.telemetry.record(Event::DocumentMade);
-    blocking(move || app.keep_document(&who, &space, &brought.path, &brought.name, &file).map(Json)).await
+    blocking(move || app.keep_document(&who, &space, &brought.path, &brought.name, &file, key.as_ref()).map(Json)).await
 }
 
 /// The file in a space to make a document of.
@@ -331,6 +335,47 @@ async fn unlock(
 async fn lock(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<String>) -> Answer<StatusCode> {
     app.keys.forget(&who.session, &id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST`: the password the document has from now on, as the key and the slots a device made of it.
+async fn protect(
+    State(app): State<Shared>,
+    who: Signed,
+    Path(id): Path<String>,
+    Json(mut protect): Json<Protect>,
+) -> Answer<StatusCode> {
+    let key = key_of(protect.key.as_bytes());
+    protect.key.zeroize();
+    let lock = Lock::with_key(
+        Protection::from_json(&protect.protection)
+            .map_err(|_| Refusal::invalid("That does not say how a password opens the document."))?,
+        key?,
+    );
+    blocking(move || app.protect(&who, &id, Some(lock))).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE`: takes the document's password off.
+async fn unprotect(State(app): State<Shared>, who: Signed, Path(id): Path<String>) -> Answer<StatusCode> {
+    blocking(move || app.protect(&who, &id, None)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reads a key that came as 64 hexadecimal digits.
+fn key_of(digits: &[u8]) -> Answer<Key> {
+    let mut bytes = [0; 32];
+    let read = digits.len() == 64
+        && digits.chunks(2).zip(&mut bytes).fold(true, |sound, (pair, byte)| {
+            let digit = std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok());
+            *byte = digit.unwrap_or_default();
+            sound && digit.is_some()
+        });
+    let key = Key::from_bytes(bytes);
+    bytes.zeroize();
+    match read {
+        true => Ok(key),
+        false => Err(Refusal::invalid("A key is 64 hexadecimal digits.")),
+    }
 }
 
 async fn file(State(app): State<Shared>, Reader(who): Reader, Path(id): Path<String>) -> Answer<Response> {
@@ -772,26 +817,83 @@ impl App {
     /// as `name`, or as the first of "name 2" and so on that is free. It keeps its history and takes an
     /// id of its own, so that the file it came from, and any copy of that, is another document from here
     /// on and merges into nothing the server holds.
-    pub fn keep_document(&self, who: &Signed, space: &str, folder: &str, name: &str, file: &[u8]) -> Answer<Entry> {
+    ///
+    /// A protected file comes with its `key`, and stays protected under the password it has: the sign-in
+    /// that handed it over has the document unlocked from the start.
+    pub fn keep_document(
+        &self,
+        who: &Signed,
+        space: &str,
+        folder: &str,
+        name: &str,
+        file: &[u8],
+        key: Option<&Key>,
+    ) -> Answer<Entry> {
         let (space, role) = self.space(who, space)?;
         if !role.edits() {
             return Err(Refusal::forbidden("You can read this space, but not add to it."));
         }
         let (root, folder) = (self.root(who, space)?, Place::parse(folder)?);
         let unread = |error| match error {
-            letters_format::Error::Protected => Refusal::invalid(
-                "A document protected with a password cannot be handed to a server yet. Take its password \
-                 off, and set it again once the document is on the server.",
-            ),
+            letters_format::Error::Protected => Refusal::locked(),
+            letters_format::Error::WrongKey => Refusal::forbidden("That password did not open this document."),
             _ => Refusal::invalid("That file could not be read as a Letters document."),
         };
-        let mut theirs = Archive::open(std::io::Cursor::new(file)).map_err(unread)?;
+        let mut theirs = Archive::open_with(std::io::Cursor::new(file), key).map_err(unread)?;
+        let lock = theirs.lock().cloned();
         // Whoever wrote it, its history is tried before any room loads it.
         read(&mut theirs)?;
         let mut package = theirs.package().map_err(unread)?;
         package.id = ids::document_id();
-        let place = self.library.take(&root, &folder, name, &package)?;
+        // The key moves to guarded memory, where the file is sealed from and the sign-in finds it again.
+        // With no place free there the file is sealed all the same, and its password is asked for next.
+        let lock = lock.map(|lock| {
+            self.keys.keep(&who.session, &package.id, lock.key(), who.ends);
+            match self.key(who, &package.id) {
+                Some(kept) => Lock::with_key(lock.protection().clone(), kept),
+                None => lock,
+            }
+        });
+        let place = self.library.take(&root, &folder, name, &package, lock.as_ref())?;
         self.entry(who, &space.told(role), &root, &place)
+    }
+
+    /// Gives the document `id` the lock it is kept under from now on, or takes its lock off. That is for
+    /// those who edit its space to say, and of a document that has a password only by a sign-in that
+    /// handed its key over.
+    /// Every other sign-in that has the document open joins again, and is asked for the new password.
+    pub fn protect(self: &Arc<Self>, who: &Signed, id: &str, lock: Option<Lock>) -> Answer<()> {
+        let found = self.locate(who, id)?;
+        // As with who it is shared with: someone a share led to the document does not lock it to the rest.
+        if !found.space.as_ref().is_some_and(|space| crate::shares::may_share(space.role)) {
+            return Err(Refusal::forbidden(
+                "Only those who edit a document's space set, change or remove its password.",
+            ));
+        }
+        let held = self.key(who, id);
+        // The new key is kept in guarded memory before the room is given it from there.
+        let lock = match lock {
+            Some(lock) => {
+                if !self.keys.keep(&who.session, id, lock.key(), who.ends) {
+                    return Err(Refusal::new(
+                        Code::Unavailable,
+                        "The server has no memory to keep the key in just now.",
+                    ));
+                }
+                let kept = self.key(who, id).ok_or_else(Refusal::locked)?;
+                Some(Lock::with_key(lock.protection().clone(), kept))
+            }
+            None => None,
+        };
+        let sealed = lock.is_some();
+        let done = self.rooms.relock(self, (&found.root, &found.place), held.as_ref(), lock, &who.session);
+        match (&done, held) {
+            (Ok(()), _) if sealed => {}
+            // The document keeps the key it had, and so does the sign-in.
+            (Err(_), Some(held)) => drop(self.keys.keep(&who.session, id, &held, who.ends)),
+            _ => self.keys.forget(&who.session, id),
+        }
+        done
     }
 
     pub fn new_folder(&self, who: &Signed, space: &str, new: &NewFolder) -> Answer<Entry> {
@@ -1060,20 +1162,7 @@ impl App {
     /// Takes the key of the protected document `id` from `who`, once it has opened the file.
     pub fn unlock(&self, who: &Signed, id: &str, unlock: &Unlock) -> Answer<()> {
         let found = self.locate(who, id)?;
-        let mut bytes = [0; 32];
-        let read = unlock.key.len() == 64 && unlock.key.is_ascii();
-        let digits = unlock.key.as_bytes().chunks(2).zip(&mut bytes);
-        let read = read
-            && digits.fold(true, |sound, (pair, byte)| {
-                let digit = std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok());
-                *byte = digit.unwrap_or_default();
-                sound && digit.is_some()
-            });
-        let key = Key::from_bytes(bytes);
-        bytes.zeroize();
-        if !read {
-            return Err(Refusal::invalid("A key is 64 hexadecimal digits."));
-        }
+        let key = key_of(unlock.key.as_bytes())?;
         match self.library.open_with(&found.root, &found.place, Some(&key)) {
             Ok(file) if file.lock().is_none() => return Ok(()),
             Ok(_) => {}

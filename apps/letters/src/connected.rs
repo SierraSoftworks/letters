@@ -226,7 +226,8 @@ pub fn bring(
 /// brings the server's copy here to open: a move to the server, which leaves the file for whoever asked
 /// to put away. The server keeps all of it, the history, the notes and the pictures too, under an id of
 /// its own: called `name` or by the next name after it that is free, or left for its first heading to
-/// name with none. This waits on the network.
+/// name with none. A protected file goes with its `key`, and the server keeps it under the password it
+/// has. This waits on the network.
 ///
 /// The server holds all of it when this returns: the file is the only other place the document is, so
 /// whatever keeps the server from taking it leaves no document behind there.
@@ -235,11 +236,12 @@ pub fn carry(
     space: &str,
     folder: &str,
     name: Option<&str>,
-    file: &Path,
+    (file, key): (&Path, Option<&Key>),
     home: &Path,
 ) -> Result<Reached, Unreached> {
     let bytes = fs::read(file).map_err(Unreached::Unkept)?;
-    let kept = session.keep_document(space, folder, name.unwrap_or_default(), &bytes).map_err(|refused| {
+    let place = (space, folder, name.unwrap_or_default());
+    let kept = session.keep_document(place, &bytes, key).map_err(|refused| {
         // A server from before it took documents whole has no such address.
         match refused {
             Refused::Status(404 | 405) => Refused::Said(letters_api::Error::new(
@@ -259,14 +261,15 @@ pub fn carry(
 /// Merges the document in `file` into the copy of the document the server made of it, for what was
 /// written in the file after the server was handed it: the copy then owes the server that, as it would
 /// work done offline, and the line sends it when the document is opened.
-pub fn merge_onto(reached: &Reached, file: &Path) -> io::Result<()> {
+pub fn merge_onto(reached: &Reached, file: &Path, key: Option<&Key>) -> io::Result<()> {
     let other = |error: &dyn fmt::Display| io::Error::other(error.to_string());
-    let opened = files::open(&reached.path, Default::default).map_err(|error| other(&error))?;
+    let opened = files::open_with(&reached.path, key, Default::default).map_err(|error| other(&error))?;
     let home = opened.home.ok_or_else(|| other(&"the copy has no file"))?;
     let replica = ReplicaId::new(&crate::platform::block_id());
     // The server made the copy of this person's own file a moment ago: its history is no stranger's.
     let Working { mut copy, .. } = opened.rest.read(replica, None, |_| false).map_err(|error| other(&error))?;
-    let mut theirs = Archive::open(io::BufReader::new(fs::File::open(file)?)).map_err(|error| other(&error))?;
+    let mut theirs =
+        Archive::open_with(io::BufReader::new(fs::File::open(file)?), key).map_err(|error| other(&error))?;
     copy.merge_from(&mut theirs).map_err(|error| other(&error))?;
     home.save(&mut copy).map(drop).map_err(|error| other(&error))
 }
@@ -644,6 +647,10 @@ pub enum Told {
     Progress,
     /// [`Line::peers`] changed.
     Peers,
+    /// The server opens the document with another password than the line has the key of, or with none
+    /// where the line has none to give. The line waits: hand it the key with [`Line::unlock`] and call
+    /// [`Line::start`].
+    Locked,
 }
 
 /// What a line's window hands back to [`Line::heard`].
@@ -966,6 +973,11 @@ impl Line {
                     Closed::Refused(404) => Some(Refusal::Gone),
                     _ => None,
                 };
+                // Its password was set or changed elsewhere: asking again with the same key mends nothing.
+                if closed == Closed::Refused(423) {
+                    self.sync.stop();
+                    return [vec![Told::Locked, Told::Link], self.drain()].concat();
+                }
                 self.denied = closed == Closed::Refused(401);
                 if self.ended.is_some() {
                     self.sync.stop();

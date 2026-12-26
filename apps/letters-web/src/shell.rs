@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::convert::Infallible;
+use std::future::Future;
 use std::mem;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -196,6 +197,10 @@ pub struct Shell {
     lock: Option<Locked>,
     /// The document that waits for its password, while the window asks for it.
     waiting: Option<Waiting>,
+    /// Whether the socket that is open or was last asked for opened, and whether the server was asked
+    /// how the document opens since one last did.
+    joined: bool,
+    asked_how: bool,
     /// The pictures the document links to that the server fetched, by the address each link is written
     /// as, for a PDF to show what the window shows.
     linked: HashMap<String, Vec<u8>>,
@@ -445,6 +450,8 @@ impl Shell {
                 saving: false,
                 lock: None,
                 waiting: None,
+                joined: false,
+                asked_how: false,
                 save_state: SaveState::default(),
                 session: None,
                 written: view.edits(),
@@ -618,10 +625,9 @@ impl Shell {
                     shell.waiting = Some(Waiting::Served { protection });
                 }
                 None => {
-                    // Only a document of the person's own can be given a password here.
-                    if shell.server.is_none() {
-                        shell.view.set_protected(Some(false));
-                    }
+                    // A password is offered for a document of the person's own, and for a server's to
+                    // those who edit the space it is in.
+                    shell.offer_password();
                     shell.go_online();
                 }
             }
@@ -1411,6 +1417,12 @@ impl Shell {
             let Some(shell) = shell.upgrade() else { return };
             let mut shell = shell.borrow_mut();
             match answer {
+                // A page that has the document keeps what was written on it, and asks for its socket again.
+                Ok(_) if shell.client.is_some() => {
+                    shell.view.ask_password(None);
+                    shell.offer_password();
+                    shell.tell(|client, _, now| client.start(now));
+                }
                 Ok(_) => _ = shell.window.location().reload(),
                 Err(refusal) => {
                     shell.view.ask_password(None);
@@ -1421,12 +1433,125 @@ impl Shell {
         });
     }
 
+    /// Says whether the document has a password, where the person may set one: for a document of their
+    /// own, and for a server's where they edit the space it is in.
+    fn offer_password(&mut self) {
+        let protected = match &self.server {
+            None => Some(self.lock.is_some()),
+            Some(server) => (server.space.is_some() && server.role.edits()).then_some(server.protection.is_some()),
+        };
+        self.view.set_protected(protected);
+    }
+
+    /// Gives a server's document a password, another one, or none. The server is handed the new key and
+    /// how the password opens it, and the password stays in this browser. `current` is tried first: the
+    /// server takes its key only if it opens the document.
+    fn protect_served(&mut self, current: Option<Password>, password: Option<Password>) {
+        const NOT_IT: &str = "That is not this document\u{2019}s password.";
+        let Some(server) = &self.server else { return };
+        let (id, held) = (server.id.clone(), server.protection.as_ref().map(ToString::to_string));
+        if let (Some(held), Some(current)) = (held, current) {
+            return self.derive(&current, Some(&held), move |shell, answer| {
+                let key = answer.map(|said| Reflect::get(&said, &"key".into()).unwrap_or_default());
+                match key {
+                    Ok(key) if key.is_undefined() || key.is_null() => shell.view.refuse_password(NOT_IT),
+                    Ok(_) => shell.protect_served(None, password),
+                    Err(why) => shell.view.refuse_password(&format!("The password could not be checked: {why}.")),
+                }
+            });
+        }
+        let Some(password) = password else {
+            let asked = browser::ask(&self.window, "DELETE", &paths::protection(&id), None);
+            return self.sealed_at_server(asked, None);
+        };
+        // Every new password has a new key under it, so that the old password opens nothing written since.
+        self.derive(&password, None, move |shell, answer| {
+            let made: Result<Array, String> = answer.and_then(|said| {
+                let made = Reflect::get(&said, &"made".into()).unwrap_or_default();
+                made.dyn_into().map_err(|_| "the answer could not be read".to_owned())
+            });
+            let made =
+                made.map(|made| (Zeroizing::new(Uint8Array::new(&made.get(0)).to_vec()), made.get(1).as_string()));
+            let protection = match made {
+                Ok((key, Some(protection))) => {
+                    serde_json::from_str(&protection).ok().map(|protection| (key, protection))
+                }
+                Ok((_, None)) => None,
+                Err(why) => return shell.view.refuse_password(&format!("The document could not be protected: {why}.")),
+            };
+            let Some((key, protection)) = protection else {
+                return shell.view.refuse_password("The document could not be protected.");
+            };
+            let protection: serde_json::Value = protection;
+            let mut protect = letters_api::Protect {
+                key: key.iter().map(|byte| format!("{byte:02x}")).collect(),
+                protection: protection.clone(),
+            };
+            let body = Zeroizing::new(serde_json::to_vec(&protect).unwrap_or_default());
+            zeroize::Zeroize::zeroize(&mut protect.key);
+            let asked = browser::ask(&shell.window, "POST", &paths::protection(&id), Some((letters_api::JSON, &body)));
+            shell.sealed_at_server(asked, Some(protection));
+        });
+    }
+
+    /// Takes the server's answer to a password that was set or taken off: the dialog is told how the
+    /// document is protected now, or why it is as it was.
+    fn sealed_at_server(
+        &mut self,
+        asked: impl Future<Output = Result<Vec<u8>, letters_api::Error>> + 'static,
+        protection: Option<serde_json::Value>,
+    ) {
+        let shell = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = asked.await;
+            let Some(shell) = shell.upgrade() else { return };
+            let mut shell = shell.borrow_mut();
+            match answer {
+                Ok(_) => {
+                    if let Some(server) = &mut shell.server {
+                        server.protection = protection;
+                    }
+                    shell.offer_password();
+                }
+                Err(refusal) => shell.view.refuse_password(&refusal.message),
+            }
+            shell.sync();
+        });
+    }
+
+    /// Asks the server how its document opens now, after a socket it would not open: with a password
+    /// that was set or changed elsewhere, which is then asked for here, over the document as it stands.
+    fn ask_how_it_opens(&mut self) {
+        let Some(id) = self.server.as_ref().map(|server| server.id.clone()) else { return };
+        if self.waiting.is_some() || std::mem::replace(&mut self.asked_how, true) {
+            return;
+        }
+        let asked = browser::ask(&self.window, "GET", &paths::document(&id), None);
+        let shell = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let said = asked.await.ok().and_then(|said| serde_json::from_slice::<Opened>(&said).ok());
+            let (Some(shell), Some(said)) = (shell.upgrade(), said) else { return };
+            let mut shell = shell.borrow_mut();
+            let Some(server) = &mut shell.server else { return };
+            server.protection.clone_from(&said.protection);
+            let name = server.name.clone();
+            match said.protection.filter(|_| said.locked) {
+                Some(protection) => {
+                    shell.view.ask_password(Some(Unlock { name, wrong: false }));
+                    shell.waiting = Some(Waiting::Served { protection: protection.to_string() });
+                }
+                None => shell.offer_password(),
+            }
+            shell.sync();
+        });
+    }
+
     /// Gives the person's own document a password, another one, or none, as the Password dialog asks.
     /// `current` is the password typed again where one was asked for, which has to be the document's.
     fn protect(&mut self, current: Option<Password>, password: Option<Password>) {
         const NOT_IT: &str = "That is not this document\u{2019}s password.";
         if self.server.is_some() {
-            return self.view.refuse_password("A document on a server keeps the password it has.");
+            return self.protect_served(current, password);
         }
         if let (Some(held), Some(current)) = (&self.lock, current) {
             let protection = held.protection.clone();
@@ -2754,6 +2879,7 @@ impl Shell {
     /// Opens the socket the client asked for.
     fn connect(&mut self) {
         self.hang_up();
+        self.joined = false;
         self.sockets += 1;
         let line = self.server.as_ref().and_then(|server| line(&self.window, &server.socket, &self.me, self.sockets));
         match line {
@@ -3526,7 +3652,11 @@ fn line(window: &Window, path: &str, shell: &Weak<RefCell<Shell>>, number: u32) 
         Some(heard)
     };
     let heard = [
-        hear("open", |shell, _| shell.tell(|client, local, now| client.opened(local, now)))?,
+        hear("open", |shell, _| {
+            shell.asked_how = false;
+            shell.joined = true;
+            shell.tell(|client, local, now| client.opened(local, now));
+        })?,
         hear("message", |shell, event| {
             let frame = Reflect::get(&event, &"data".into()).map(|data| Uint8Array::new(&data).to_vec());
             shell.tell(|client, local, now| client.received(&frame.unwrap_or_default(), local, now));
@@ -3535,6 +3665,10 @@ fn line(window: &Window, path: &str, shell: &Weak<RefCell<Shell>>, number: u32) 
         hear("close", |shell, _| {
             shell.hung = shell.socket.take();
             shell.tell(|client, _, now| client.closed(now));
+            // The server may open the document with another password now, which no socket says.
+            if !std::mem::take(&mut shell.joined) {
+                shell.ask_how_it_opens();
+            }
         })?,
     ];
     Some(Line { socket, number, _heard: heard })

@@ -8,8 +8,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use letters_api::{Exchange, Renewal, Seen, Token, Unlock, paths};
-use letters_format::Key;
+use letters_api::{Exchange, KEY_HEADER, Protect, Renewal, Seen, Token, Unlock, paths};
+use letters_format::{Key, Lock};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::config::{AutoHeaderValue, Config};
@@ -171,12 +171,26 @@ impl Client {
     /// Hands the server the key of the protected document `id`, which it keeps for this sign-in. The
     /// password it was derived from stays on this device.
     pub fn unlock(&self, token: &str, id: &str, key: &Key) -> Result<(), Refused> {
-        let mut unlock = Unlock { key: key.with(|key| key.iter().map(|byte| format!("{byte:02x}")).collect()) };
+        let mut unlock = Unlock { key: hex(key) };
         let body = serde_json::to_vec(&unlock).map_err(|error| Refused::Unreachable(error.to_string()));
         unlock.key.zeroize();
         let mut body = body?;
         let sent =
             self.call(Verb::Post, &paths::unlock(id), Some(token), Some((letters_api::JSON, &body)), LIMIT, ANSWER);
+        body.zeroize();
+        sent.map(drop)
+    }
+
+    /// Gives the document `id` the password `lock` was made of from here on, or takes its password off.
+    /// The server is handed the key and how a password opens it, and never the password.
+    pub fn protect(&self, token: &str, id: &str, lock: Option<&Lock>) -> Result<(), Refused> {
+        let Some(lock) = lock else { return self.delete(token, &paths::protection(id)) };
+        let mut protect = Protect { key: hex(lock.key()), protection: lock.protection().to_json() };
+        let body = serde_json::to_vec(&protect).map_err(|error| Refused::Unreachable(error.to_string()));
+        protect.key.zeroize();
+        let mut body = body?;
+        let path = paths::protection(id);
+        let sent = self.call(Verb::Post, &path, Some(token), Some((letters_api::JSON, &body)), LIMIT, ANSWER);
         body.zeroize();
         sent.map(drop)
     }
@@ -221,17 +235,22 @@ impl Client {
         self.call(Verb::Put, &paths::file(id), Some(token), body, CARRYING, ANSWER).map(drop)
     }
 
-    /// Hands the server a `.let` file to keep as a document in `folder` of a space, called `name`.
+    /// Hands the server a `.let` file to keep as a document in `folder` of a space, called `name`. A
+    /// protected file goes with its `key`, and is kept under the password it has.
     pub fn keep_document(
         &self,
         token: &str,
-        space: &str,
-        folder: &str,
-        name: &str,
+        (space, folder, name): (&str, &str, &str),
         bytes: &[u8],
+        key: Option<&Key>,
     ) -> Result<letters_api::Entry, Refused> {
         let body = Some((letters_format::MIMETYPE, bytes));
-        read(&self.call(Verb::Post, &paths::keep_document(space, folder, name), Some(token), body, CARRYING, ANSWER)?)
+        let mut key = key.map(hex);
+        let said: Vec<(&str, &str)> = key.iter().map(|key| (KEY_HEADER, key.as_str())).collect();
+        let path = paths::keep_document(space, folder, name);
+        let kept = self.call_with(Verb::Post, &path, Some(token), body, &said, CARRYING, ANSWER);
+        key.zeroize();
+        read(&kept?)
     }
 
     fn send<T: DeserializeOwned>(
@@ -256,6 +275,21 @@ impl Client {
         within: Duration,
         most: u64,
     ) -> Result<Vec<u8>, Refused> {
+        self.call_with(verb, path, token, body, &[], within, most)
+    }
+
+    /// As [`Self::call`], with the headers `said` besides.
+    #[allow(clippy::too_many_arguments)]
+    fn call_with(
+        &self,
+        verb: Verb,
+        path: &str,
+        token: Option<&str>,
+        body: Body<'_>,
+        said: &[(&str, &str)],
+        within: Duration,
+        most: u64,
+    ) -> Result<Vec<u8>, Refused> {
         // An agent for each call: it keeps no connection and remembers nothing between them.
         let agent = Agent::new_with_config(config(&self.roots, within));
         let url = format!("{}{path}", self.origin);
@@ -268,6 +302,7 @@ impl Client {
             Verb::Post | Verb::Put => {
                 let request = if verb == Verb::Post { agent.post(&url) } else { agent.put(&url) };
                 let request = bearer.iter().fold(request, |request, bearer| request.header("authorization", bearer));
+                let request = said.iter().fold(request, |request, (name, value)| request.header(*name, *value));
                 match body {
                     Some((kind, bytes)) => request.content_type(kind).send(bytes),
                     None => request.send_empty(),
@@ -323,4 +358,9 @@ fn config(roots: &Roots, within: Duration) -> Config {
         .timeout_global(Some(within))
         .tls_config(TlsConfig::builder().root_certs(roots).build())
         .build()
+}
+
+/// A key as the 64 hexadecimal digits a server reads it from. Wipe them once they are sent.
+fn hex(key: &Key) -> String {
+    key.with(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
 }

@@ -263,6 +263,12 @@ pub fn unlock(id: &str) -> String {
     format!("{}/unlock", document(id))
 }
 
+/// `POST` a [`Protect`](crate::Protect) to set or change the password of a document, and `DELETE` to take
+/// it off. The sign-in has handed over the key the document has now, where it has one.
+pub fn protection(id: &str) -> String {
+    format!("{}/protection", document(id))
+}
+
 /// The document's socket, which speaks what `letters-sync` writes. A browser's cookie or the desktop
 /// app's bearer header opens it.
 pub fn socket(id: &str) -> String {

@@ -228,8 +228,19 @@ impl Session {
 
     /// Hands the server a `.let` file of this device to keep as a document in `folder` of a space, with
     /// its history: called `name`, or by the next name after it that is free, or "Untitled" with none.
-    pub fn keep_document(&self, space: &str, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, Refused> {
-        self.ask(|server, token| server.keep_document(token, space, folder, name, bytes))
+    /// A protected file goes with its `key`.
+    pub fn keep_document(
+        &self,
+        place: (&str, &str, &str),
+        bytes: &[u8],
+        key: Option<&letters_format::Key>,
+    ) -> Result<Entry, Refused> {
+        self.ask(|server, token| server.keep_document(token, place, bytes, key))
+    }
+
+    /// Gives a document the password `lock` was made of, or takes its password off.
+    pub fn protect(&self, id: &str, lock: Option<&letters_format::Lock>) -> Result<(), Refused> {
+        self.ask(|server, token| server.protect(token, id, lock))
     }
 
     /// Makes a document of a Markdown or Word file a space keeps at `path`, beside the file.

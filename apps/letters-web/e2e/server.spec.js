@@ -318,3 +318,46 @@ test("a protected document opens in the page for whoever types its password", as
     server.stop();
   }
 });
+
+test("a password set in one page is asked for in the other, which keeps what it shows", async ({ browser }) => {
+  const PHRASE = "scaffold lantern goose";
+  const server = await served();
+  try {
+    const [ada, grace] = [await server.browser(browser, "ada"), await server.browser(browser, "grace")];
+    const made = await ada.request.post("/api/v1/spaces/family/documents", { data: { name: "Shared" }, headers: { origin: server.url } });
+    const { id } = await made.json();
+    const [page, other] = [await open(ada, id), await open(grace, id)];
+    await page.keyboard.type("Before the password");
+    await expect.poll(() => shown(other), { timeout: 60_000 }).toContain("Before the password");
+
+    // Ada gives the server's document a password: the key is made here and the server seals the file.
+    const password = page.getByRole("dialog", { name: "Password" });
+    await page.keyboard.press("ControlOrMeta+Shift+p");
+    await page.keyboard.type("Password");
+    await rested(page);
+    await page.keyboard.press("Enter");
+    await expect(password).toBeAttached();
+    await page.keyboard.type(PHRASE);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(PHRASE);
+    await page.keyboard.press("Enter");
+    await expect(password).toHaveCount(0, { timeout: 60_000 });
+    const said = await (await grace.request.get(`/api/v1/documents/${id}`)).json();
+    expect(said.locked && Boolean(said.protection)).toBe(true);
+    expect(await page.evaluate(() => window.letters.live)).toBe(true);
+
+    // Grace is asked for it where she is, with the document still on her page.
+    const asked = other.getByRole("dialog", { name: "Password" });
+    await expect(asked).toBeAttached({ timeout: 90_000 });
+    expect(await shown(other)).toContain("Before the password");
+    await other.keyboard.type(PHRASE);
+    await other.keyboard.press("Enter");
+    await expect(asked).toHaveCount(0, { timeout: 60_000 });
+    await other.waitForFunction(() => window.letters.live, undefined, { timeout: 60_000 });
+    await page.keyboard.type(" and after");
+    await expect.poll(() => shown(other), { timeout: 60_000 }).toContain("and after");
+    expect(await page.evaluate(() => window.blocked)).toEqual([]);
+  } finally {
+    server.stop();
+  }
+});

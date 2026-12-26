@@ -10,8 +10,8 @@ use std::iter;
 use std::sync::Mutex;
 
 use letters_format::{
-    ASSETS, Archive, Files, HISTORY, Key, NOTES, OPLOG, Package, Peek, Reading, Replica, Save, Saved, WorkingCopy,
-    conflict_copy_of, file_name, hash,
+    ASSETS, Archive, Files, HISTORY, Key, Lock, NOTES, OPLOG, Package, Peek, Reading, Replica, Save, Saved,
+    WorkingCopy, conflict_copy_of, file_name, hash,
 };
 use letters_model::{Block, BlockId, BlockKind, Document, Model, NoteKind, Notes, Op, ReplicaId, Style};
 use serde::{Deserialize, Serialize};
@@ -303,10 +303,18 @@ impl Library {
     /// the first of "stem 2" and so on that is free, and says where it is.
     /// Keeps a document a device handed over whole, in the folder at `place`: as `name`, or as the first of
     /// "name 2" and so on that is free. With no name it is "Untitled", as a document that was started here.
-    pub fn take(&self, root: &Root, place: &Place, name: &str, package: &Package) -> Answer<Place> {
+    /// A protected one is sealed under `lock`.
+    pub fn take(
+        &self,
+        root: &Root,
+        place: &Place,
+        name: &str,
+        package: &Package,
+        lock: Option<&Lock>,
+    ) -> Answer<Place> {
         let stem = file_name(name).unwrap_or_else(|| UNTITLED.into());
         let mut bytes = Cursor::new(Vec::new());
-        letters_format::write(&mut bytes, package)?;
+        letters_format::write_locked(&mut bytes, package, lock)?;
         self.keep(root, place, &stem, &bytes.into_inner(), true)
     }
 

@@ -243,6 +243,19 @@ pub struct Unlock {
     pub key: String,
 }
 
+/// The password a document has from now on, sent to [`paths::protection`](crate::paths::protection) by
+/// someone who edits the document's space. The device makes both from the password, which never reaches the server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protect {
+    /// The 32 bytes of the key the document is sealed under from now on, as 64 hexadecimal digits.
+    pub key: String,
+    /// How a password opens that key, as the document's manifest then says it.
+    pub protection: serde_json::Value,
+}
+
+/// The header that carries the key of a protected file a device hands over, as 64 hexadecimal digits.
+pub const KEY_HEADER: &str = "letters-key";
+
 /// Where the person read a document up to, sent to [`paths::seen`](crate::paths::seen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {

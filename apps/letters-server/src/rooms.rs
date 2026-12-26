@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use letters_api::{Action, Code, Role};
-use letters_format::{ASSETS, Archive, Error, Files, Key, Reading, Save, Saved, Unsaved, is_journal};
+use letters_format::{ASSETS, Archive, Error, Files, Key, Lock, Reading, Save, Saved, Unsaved, is_journal};
 use letters_sync::{Access, ClientMessage, LOOK_EVERY, Outbound, Refusal as Ended, Room, SessionId, SetAside};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
@@ -343,6 +343,42 @@ impl Rooms {
             Ok(())
         };
         self.within(app, (root, place), key, handed).map(|_| ())
+    }
+
+    /// Gives the document at `place` the lock it is kept under from now on, or takes its lock off, and
+    /// writes its file so at once. `held` is the key of the lock it has, from the sign-in `signed` that
+    /// asks. Every session of another sign-in is ended, and joins again with the new key or not at all.
+    pub fn relock(
+        &self,
+        app: &Shared,
+        (root, place): (&Root, &Place),
+        held: Option<&Key>,
+        lock: Option<Lock>,
+        signed: &str,
+    ) -> Answer<()> {
+        let relocked = |hosted: &mut Hosted, now: u64| {
+            let unsaved = || Refusal::new(Code::Unavailable, "The document cannot be saved just now. Try again.");
+            if hosted.lost || hosted.parked {
+                return Err(unsaved());
+            }
+            let was = hosted.room.copy().lock.clone();
+            hosted.room.relock(lock.clone(), &mut hosted.state).map_err(failed)?;
+            hosted.save_through(now);
+            // The file says in the clear how it is opened, and the room is believed only once it says so.
+            let (folder, name) = place.split();
+            let said = root.folder(&folder).and_then(|folder| folder.open(name)).ok();
+            let said = said.and_then(|file| letters_format::peek(BufReader::new(file)).ok());
+            let wanted = lock.as_ref().map(Lock::protection);
+            if said.is_none_or(|said| said.protection.as_ref() != wanted) {
+                let _ = hosted.room.relock(was, &mut hosted.state);
+                return Err(unsaved());
+            }
+            let others = hosted.seats.iter().filter(|(_, seated)| seated.signed != signed);
+            let others: Vec<SessionId> = others.map(|(session, _)| *session).collect();
+            others.into_iter().for_each(|session| hosted.room.dismiss(session, Ended::AccessChanged));
+            Ok(())
+        };
+        self.within(app, (root, place), held, relocked).map(|_| ())
     }
 
     /// Does `work`, which moves or renames the file or folder at `from` to `to`, or throws it away when
