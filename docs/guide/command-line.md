@@ -24,6 +24,7 @@ Writes one document in another format, beside it unless told otherwise.
 | `--to FORMAT` | `md`, `html` (one file), `docx` or `pdf`, or `clean` for a `.let` without history or comments. |
 | `-o`, `--output PATH` | Where to write, or `-` for standard output. |
 | `-f`, `--force` | Replace the output if it is already there. |
+| `--password-file PATH` | Read the [password](../documents/passwords.md) of a protected document from the first line of `PATH`. Without it, a terminal is asked. |
 
 ```sh
 letters export --to pdf -o report.pdf notes.let

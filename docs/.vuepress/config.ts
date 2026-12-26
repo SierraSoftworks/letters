@@ -46,6 +46,7 @@ const sections = {
             { link: "/documents/reviewing.md" },
             { link: "/documents/converting.md" },
             { link: "/documents/safe-mode.md" },
+            { link: "/documents/passwords.md" },
         ],
     },
     sharing: {
