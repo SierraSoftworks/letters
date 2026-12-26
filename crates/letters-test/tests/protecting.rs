@@ -168,3 +168,24 @@ fn the_dialog_is_offered_where_a_password_can_be_set() {
         assert!(window.find(Role::MenuItem, "Password").is_none(), "{told:?}");
     }
 }
+
+#[test]
+fn a_meter_under_the_fields_says_how_well_the_new_password_holds() {
+    let cases = [("roof", "Weak"), ("roofplan2026", "Fair"), (PHRASE, "Strong")];
+    for (typed, strength) in cases {
+        let mut window = kept(false);
+        open(&mut window);
+        let empty = window.find(Role::Meter, "Password strength").expect("the meter, before anything is typed");
+        fill(&mut window, "New password", typed);
+        let meter = window.find(Role::Meter, &format!("Password strength: {strength}"));
+        let meter = meter.unwrap_or_else(|| panic!("{typed:?} reads as {strength}"));
+        let below = field(&mut window, "Repeat password").bounds;
+        assert!(meter.bounds.y >= below.y + below.height, "{typed:?}: under both fields");
+        assert_eq!(meter.bounds.y, empty.bounds.y, "{typed:?}: the dialog does not move as it fills");
+
+        // It stays while the two passwords differ, which is said beside it.
+        fill(&mut window, "Repeat password", "something else");
+        assert!(said(&mut window, Role::Alert, "The two passwords are not the same."));
+        assert!(window.find(Role::Meter, &format!("Password strength: {strength}")).is_some(), "{typed:?}");
+    }
+}

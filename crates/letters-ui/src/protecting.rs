@@ -19,6 +19,8 @@ use crate::widgets::{Button, Popover, TextField};
 use crate::window::Message;
 
 const WIDTH: f32 = 440.0;
+/// What the strength meter is called.
+const STRENGTH: &str = "Password strength";
 /// The dialog's name, whatever it asks.
 pub(crate) const TITLE: &str = "Password";
 const CURRENT: &str = "Current password";
@@ -258,14 +260,18 @@ impl Protecting {
         let title = if protected { "Change password" } else { "Set a password" };
         let new = Element::from(self.field(NEW, &self.new, Protect::Set)).key("password-new").takes_focus();
         let again = self.field(AGAIN, &self.again, Protect::Set).invalid(self.differs());
-        let hint = self.hint().map(|(said, ink)| Element::paragraph(said, quiet()).fg(ink));
+        let differs = self.differs().then(|| {
+            let said = "The two passwords are not the same.";
+            Element::paragraph(said, quiet()).fg(tokens::DANGER).role(Role::Alert).label(said)
+        });
         let set = Button::new(title).primary().disabled(self.busy || !self.settable()).on_press(send(Protect::Set));
         let setting = Element::column()
             .gap(tokens::SPACE_SM)
             .child(Element::text(title, TextStyle::control().weight(600)))
             .child(new)
             .child(again)
-            .children(hint)
+            .children(differs)
+            .child(self.meter())
             .child(Element::row().justify(Justify::End).child(set));
         // Taking the password off asks for it again: the document is open, and whoever sits at it may
         // not be the one who opened it.
@@ -308,17 +314,31 @@ impl Protecting {
         !self.again.is_empty() && self.new != self.again
     }
 
-    /// What is said under the new password: that the two differ, or how well the password holds.
-    fn hint(&self) -> Option<(&'static str, tokens::Color)> {
-        if self.differs() {
-            return Some(("The two passwords are not the same.", tokens::DANGER));
-        }
-        let said = match strength(&self.new)? {
-            Strength::Weak => "Easy to guess. Four or more unrelated words make a strong password.",
-            Strength::Fair => "Fair. A longer password, such as a few unrelated words, holds better.",
-            Strength::Strong => "Strong.",
+    /// How well the new password holds, under the two fields: three bars that fill and take colour as it
+    /// gets stronger, and a line that says how to make it so. The bars are there before anything is
+    /// typed, so that the dialog does not move as they appear.
+    fn meter(&self) -> Element<Message> {
+        let strength = strength(&self.new);
+        let (filled, ink, name, advice) = match strength {
+            None => (0, tokens::LINE_STRONG, "", "Use four or more unrelated words."),
+            Some(Strength::Weak) => (1, tokens::DANGER, "Weak", "Easy to guess. Use four or more unrelated words."),
+            Some(Strength::Fair) => (2, tokens::WARN, "Fair", "A few more unrelated words make it strong."),
+            Some(Strength::Strong) => (3, tokens::OK, "Strong", "Hard to guess."),
         };
-        Some((said, tokens::FG_MUTED))
+        let bar = |nth: usize| {
+            let ink = if nth < filled { ink } else { tokens::LINE_STRONG };
+            Element::row().grow(1.0).height(4.0).radius(tokens::RADIUS_FULL).bg(ink)
+        };
+        let bars = Element::row().gap(tokens::SPACE_XS).children((0..3).map(bar));
+        let label = match name {
+            "" => STRENGTH.to_owned(),
+            name => format!("{STRENGTH}: {name}"),
+        };
+        let line = Element::row()
+            .gap(tokens::SPACE_XS)
+            .children((!name.is_empty()).then(|| Element::text(name, quiet().weight(600)).fg(ink)))
+            .child(Element::paragraph(advice, quiet()).fg(tokens::FG_MUTED).grow(1.0));
+        Element::column().gap(tokens::SPACE_XS).role(Role::Meter).label(label).child(bars).child(line)
     }
 
     /// The wait for the shell, or why it refused.
