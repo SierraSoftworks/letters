@@ -139,7 +139,7 @@ async fn what_documents_say_is_found_after_the_page() {
     // A look that goes on from where another stopped reads the rest alone. It goes on just before the last
     // document that says the word, whichever that is: their order hangs on the second each was written in.
     let lines = inside(&mut ben, "boiler", "").await;
-    let last = lines.iter().filter(|line| !line["row"].is_null() || !line["also"].is_null()).next_back().unwrap();
+    let last = lines.iter().rfind(|line| !line["row"].is_null() || !line["also"].is_null()).unwrap();
     let from = last["looked"].as_u64().unwrap() - 1;
     let rest = inside(&mut ben, "boiler", &format!("&from={from}&found=1")).await;
     assert_eq!(rest.first().unwrap()["looked"].as_u64(), Some(from));
