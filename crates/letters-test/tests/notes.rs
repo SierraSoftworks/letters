@@ -131,7 +131,10 @@ fn reading(window: &mut Harness) -> Option<String> {
 /// The tools over the selection, and the names of the buttons on them.
 fn tools(window: &mut Harness) -> Option<(Found, Vec<Found>)> {
     let bar = window.find(Role::Toolbar, "Selection")?;
-    let on = |found: &Found| found.role == Role::Button && bar.bounds.contains(found.center());
+    // The line of writing stats above the text may lie under them.
+    let on = |found: &Found| {
+        found.role == Role::Button && found.name != "Writing stats" && bar.bounds.contains(found.center())
+    };
     let buttons = window.controls().into_iter().filter(on).collect();
     Some((bar, buttons))
 }

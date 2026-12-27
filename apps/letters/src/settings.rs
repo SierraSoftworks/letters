@@ -6,6 +6,7 @@
 //! accent = "#1f8a5b"
 //! zoom = 150           # The page's size while it is edited, in percent.
 //! page_width = "wide"  # or "full". Left out, the page is as wide as its paper's text.
+//! stats = false        # Keeps the writing stats off the page. Left out, they show.
 //!
 //! [writer]
 //! name = "Ada Lovelace"
@@ -44,6 +45,8 @@ pub fn read(text: &str) -> Settings {
             Some("full") => PageWidth::Full,
             _ => PageWidth::Standard,
         },
+        // Only a plain no hides them.
+        hide_stats: file.get("appearance").and_then(|table| table.get("stats")?.as_bool()) == Some(false),
         name: said("writer", "name"),
         language: said("writer", "language"),
     }
@@ -69,6 +72,7 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("appearance", "accent", accent.map(value)),
         ("appearance", "zoom", settings.zoom.map(|zoom| value(i64::from(zoom)))),
         ("appearance", "page_width", page_width.map(value)),
+        ("appearance", "stats", settings.hide_stats.then(|| value(false))),
         ("writer", "name", settings.name.clone().map(value)),
         ("writer", "language", settings.language.clone().map(value)),
     ];

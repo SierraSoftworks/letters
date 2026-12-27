@@ -10,6 +10,7 @@ theme = "dark"       # or "light". Left out, the window follows the system.
 accent = "#1f8a5b"
 zoom = 150           # The page's size while it is edited, in percent.
 page_width = "wide"  # or "full". Left out, the page is as wide as its paper's text.
+stats = false        # Keeps the writing stats off the page. Left out, they show.
 
 [writer]
 name = "Ada Lovelace"
@@ -28,6 +29,8 @@ enabled = false
 - **`accent`.** The colour of selections and controls, as `#rrggbb`.
 - **`zoom`, `page_width`.** The size and width of the page while it is edited. Neither changes the
   document or how it prints.
+- **`stats`.** `false` hides the writing stats: the word count and reading time at the edge of the window
+  while you edit. Hover over them for characters, sentences, paragraphs and speaking time.
 
 ## Writer
 

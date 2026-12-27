@@ -181,6 +181,7 @@ const NAME: &str = "letters.name";
 const LANGUAGE: &str = "letters.language";
 const ZOOM: &str = "letters.zoom";
 const PAGE_WIDTH: &str = "letters.page-width";
+const STATS: &str = "letters.stats";
 
 pub struct Browser {
     performance: Performance,
@@ -409,6 +410,8 @@ impl Browser {
                 Some("full") => PageWidth::Full,
                 _ => PageWidth::Standard,
             },
+            // Only "off" hides the writing stats.
+            hide_stats: kept(STATS).as_deref() == Some("off"),
         }
     }
 
@@ -434,6 +437,7 @@ impl Browser {
             (LANGUAGE, settings.language.clone()),
             (ZOOM, settings.zoom.map(|zoom| zoom.to_string())),
             (PAGE_WIDTH, page_width),
+            (STATS, settings.hide_stats.then(|| "off".to_owned())),
         ];
         for (key, set) in keys {
             let _ = match set {

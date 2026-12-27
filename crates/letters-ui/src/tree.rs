@@ -59,6 +59,8 @@ pub(crate) struct Trigger {
     pub open: bool,
     /// Whether the popover is a part of the one its anchor is in.
     pub nested: bool,
+    /// Whether the popover opens while the pointer rests on its anchor.
+    pub hovering: bool,
     pub popup: accesskit::HasPopup,
 }
 
@@ -180,8 +182,13 @@ impl<M> Tree<M> {
         }
         let trigger = el.popover.take().map(|popover| {
             let open = popover.open.unwrap_or_else(|| kept.open.contains(&id));
-            let trigger =
-                Trigger { controlled: popover.open.is_some(), open, nested: popover.nested, popup: popover.popup };
+            let trigger = Trigger {
+                controlled: popover.open.is_some(),
+                open,
+                nested: popover.nested,
+                hovering: popover.hovering,
+                popup: popover.popup,
+            };
             if open {
                 pending.push_back((at, popover));
             }

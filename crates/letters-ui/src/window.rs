@@ -73,6 +73,7 @@ use crate::settings::{Dialog, Setting, Settings};
 use crate::sharing::{Share, Shared, Sharing};
 use crate::shortcuts;
 use crate::spelling::Spelling;
+use crate::stats::{self, Stats};
 use crate::style::{Align, Dir, Edges, Justify, Look, Ring};
 use crate::styles::{self, Styles, Styling};
 use crate::tables::{self, Tables};
@@ -1573,6 +1574,8 @@ pub struct EditorApp {
     refer: Refer,
     references: References,
     code_copy: CodeCopy,
+    /// What the document counts to, for the writing stats.
+    stats: Stats,
     fence: Fence,
     languages: Languages,
     /// The fonts the shell can find, and the list that finds one.
@@ -1695,6 +1698,7 @@ impl EditorApp {
             refer: Refer::default(),
             references: References::default(),
             code_copy: CodeCopy::default(),
+            stats: Stats::default(),
             fence: Fence::default(),
             languages: Languages::default(),
             families: Families::default(),
@@ -3438,6 +3442,7 @@ impl EditorApp {
             self.estimated = true;
         }
         if edited {
+            self.stats.edited(change);
             self.previews.edited();
             // What the pointer rested on may be gone, or somewhere else.
             self.unpoint();
@@ -5178,6 +5183,27 @@ impl EditorApp {
         Some(chapters)
     }
 
+    /// The writing stats over a page area of `room`, while they show: in its corner where the margin beside
+    /// the page has the room for them, and otherwise above and below the text.
+    fn stats(&mut self, room: Size) -> Option<Element<Message>> {
+        if self.settings.hide_stats || !self.writes() || self.carded() {
+            return None;
+        }
+        let whole = self.stats.whole(self.editor.doc());
+        let picked = self.stats.picked(self.editor.doc(), self.editor.selection());
+        let line = stats::line(&whole, picked.as_ref());
+        let across = self.shaper.shape(&line, &stats::TEXT, None).size.width;
+        let place = if self.column.0 >= across + 2.0 * stats::INSET {
+            stats::Place::Corner
+        } else {
+            // A conflict that is open cuts the page in parts, which leave the lines no place of their own.
+            self.cut().is_none().then_some(())?;
+            let top = TOP - self.scrolled();
+            stats::Place::Text { left: self.column.0, top, bottom: top + self.tall() }
+        };
+        Some(stats::view(&whole, picked.as_ref(), place, room))
+    }
+
     fn bar(&self) -> Element<Message> {
         let chrome = &self.chrome;
         let mut bar = TopBar::new().inset(chrome.inset_start);
@@ -6321,7 +6347,9 @@ impl App for EditorApp {
         // A toast is the first stop after the page, so the cards come after it.
         let page =
             Element::row().grow(1.0).child(page).children(toast).children(beside).children(drawer).children(chapters);
-        let page = page.children(zoom);
+        // The writing stats stand at the edge of the page, for someone who writes it.
+        let stats = if away || printing { None } else { self.stats(room) };
+        let page = page.children(zoom).children(stats);
         let body = Element::row().grow(1.0).child(page).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
         let over = self.dialog.view(&self.settings, self.spelling.mine(), window.height);

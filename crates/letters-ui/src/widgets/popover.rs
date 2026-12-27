@@ -48,6 +48,7 @@ pub struct Popover<M> {
     pub(crate) beside: bool,
     pub(crate) stays: bool,
     pub(crate) nested: bool,
+    pub(crate) hovering: bool,
     pub(crate) popup: HasPopup,
 }
 
@@ -74,6 +75,7 @@ impl<M> Popover<M> {
             beside: false,
             stays: false,
             nested: false,
+            hovering: false,
             popup: HasPopup::Dialog,
         }
     }
@@ -175,6 +177,14 @@ impl<M> Popover<M> {
     /// both.
     pub fn nested(mut self) -> Self {
         self.nested = true;
+        self
+    }
+
+    /// Opens the popover while the pointer rests on its anchor and closes it when the pointer leaves, for
+    /// more about what the anchor says. It only tells, so focus stays where it is. A press on the anchor, or
+    /// Enter with focus on it, opens it too, for someone with no pointer to rest: a press elsewhere closes it.
+    pub fn hovering(mut self) -> Self {
+        (self.hovering, self.beside) = (true, true);
         self
     }
 
