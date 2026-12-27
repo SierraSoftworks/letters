@@ -60,6 +60,7 @@ mod settings;
 mod sharing;
 mod shortcuts;
 mod spelling;
+mod stats;
 mod style;
 mod styles;
 mod tables;

@@ -4156,6 +4156,7 @@ dependencies = [
  "letters-model",
  "letters-render",
  "letters-spell",
+ "unicode-segmentation",
  "yewi-highlight",
  "yewi-tokens",
  "zeroize",

@@ -6,9 +6,10 @@
 use std::collections::BTreeSet;
 
 use accesskit::{HasPopup, Role};
+use letters_render::Size;
 
 use crate::color::{fade, same};
-use crate::element::Element;
+use crate::element::{Cursor, Element};
 use crate::icon;
 use crate::kept::{self, Kept};
 use crate::style::{Align, Edges, Justify, Look, Ring};
@@ -31,6 +32,12 @@ const DOT: f32 = 20.0;
 const LANGUAGES: f32 = 296.0;
 /// The box that is ticked while usage reports are on.
 const TICK: f32 = 16.0;
+/// The switch for the writing stats: its track and its knob, what it is called, and what it shows.
+const SWITCH: Size = Size { width: 36.0, height: 20.0 };
+const KNOB: f32 = 16.0;
+const STATS: &str = "Writing stats";
+const STATS_ARE: &str = "Show the word count and reading time at the edge of the window while editing. Hover \
+                         over them for more.";
 /// What the switch for usage reports is called, and what the reports hold.
 const USAGE: &str = "Share anonymous usage reports";
 const USAGE_HOLDS: &str = "Which features are used and how long Letters is open. Never anything from your \
@@ -113,6 +120,8 @@ pub struct Settings {
     /// How large the page shows while it is edited, in percent. `None` is its own size.
     pub zoom: Option<u16>,
     pub page_width: PageWidth,
+    /// Whether the writing stats are kept off the page. Nothing set shows them.
+    pub hide_stats: bool,
 }
 
 impl Settings {
@@ -146,6 +155,8 @@ pub enum Setting {
     PageWidth(PageWidth),
     /// Shows the page at this one of [`ZOOMS`].
     Zoom(usize),
+    /// Shows the writing stats at the edge of the page, or keeps them off it.
+    Stats(bool),
     /// What is typed into the accent's field, before it is taken.
     Hex(String),
     /// Takes the colour that was typed, or drops it if it is none.
@@ -214,6 +225,7 @@ impl Dialog {
             Setting::Accent(accent) => (settings.accent, self.hex) = (accent, None),
             Setting::PageWidth(width) => settings.page_width = width,
             Setting::Zoom(stop) => settings.set_zoom_stop(stop),
+            Setting::Stats(shown) => settings.hide_stats = !shown,
             Setting::Hex(typed) => self.hex = Some(typed),
             Setting::TakeHex => {
                 if let Some(rgb) = self.hex.take().and_then(|typed| read_hex(&typed)) {
@@ -266,7 +278,8 @@ impl Dialog {
                     .gap(tokens::SPACE_MD)
                     .child(appearance(settings))
                     .child(self.accent(settings))
-                    .child(page_width(settings)),
+                    .child(page_width(settings))
+                    .child(stats(settings)),
             )
             .child(SidePanel::section("Writing"))
             .child(Element::column().gap(tokens::SPACE_MD).child(self.name(settings)).child(self.language(settings)))
@@ -411,6 +424,35 @@ fn page_width(settings: &Settings) -> Element<Message> {
     });
     let buttons = Element::row().gap(tokens::SPACE_XS).children(buttons);
     row("Page width", buttons, Some(settings.page_width.note()))
+}
+
+/// Whether the writing stats show: a switch, with what they are under it.
+fn stats(settings: &Settings) -> Element<Message> {
+    let on = !settings.hide_stats;
+    let knob = Element::row().width(KNOB).height(KNOB).radius(KNOB / 2.0).bg(tokens::ON_SOLID);
+    let track = Element::row()
+        .align(Align::Center)
+        .justify(if on { Justify::End } else { Justify::Start })
+        .width(SWITCH.width)
+        .height(SWITCH.height)
+        .padding(Edges::xy((SWITCH.height - KNOB) / 2.0, 0.0))
+        .radius(SWITCH.height / 2.0)
+        .bg(if on { accent().solid } else { tokens::FG_MUTED })
+        .child(knob);
+    let switch = Element::row()
+        .align(Align::Center)
+        .height(tokens::CONTROL_HEIGHT)
+        .radius(tokens::RADIUS_CONTROL)
+        .ring(Ring::Outline(2.0))
+        .role(Role::Switch)
+        .label(STATS)
+        .description(STATS_ARE)
+        .checked(on)
+        .focusable()
+        .cursor(Cursor::Pointer)
+        .on_press(Message::Settings(Setting::Stats(!on)))
+        .child(track.decorative());
+    row(STATS, Element::row().child(switch), Some(STATS_ARE))
 }
 
 /// The switch for the shell's usage reports, with what they hold under it.
@@ -657,6 +699,8 @@ mod tests {
             (Setting::PageWidth(PageWidth::Wide), false),
             (Setting::Zoom(8), true),
             (Setting::Zoom(8), false),
+            (Setting::Stats(false), true),
+            (Setting::Stats(false), false),
             (Setting::Close, false),
         ];
         for (step, changes) in steps {
@@ -669,6 +713,7 @@ mod tests {
             language: Some("en-GB".into()),
             zoom: Some(150),
             page_width: PageWidth::Wide,
+            hide_stats: true,
         };
         assert_eq!(settings, expected);
     }

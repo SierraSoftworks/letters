@@ -551,6 +551,7 @@ impl<A: App> Ui<A> {
         }
         self.update_hover();
         self.open_nested();
+        self.open_hovering();
         self.flush(platform);
         self.update_pointed();
     }
@@ -677,6 +678,7 @@ impl<A: App> Ui<A> {
     pub fn pointer_leave(&mut self) {
         self.pointer = None;
         self.update_hover();
+        self.open_hovering();
         self.update_pointed();
     }
 
@@ -1158,7 +1160,8 @@ impl<A: App> Ui<A> {
         self.queue.extend(node.el.on_press.clone());
         // A popover the app controls opens and closes through the message.
         // A sub-menu the pointer opened by resting on its anchor stays open through a press there.
-        let stays = node.trigger.is_some_and(|trigger| trigger.nested);
+        // So does one the pointer opened by resting there.
+        let stays = node.trigger.is_some_and(|trigger| trigger.nested || trigger.hovering);
         if node.trigger.is_some_and(|trigger| !trigger.controlled) && (stays || !self.open.remove(&node.id)) {
             self.open.insert(node.id);
         }
@@ -1195,6 +1198,21 @@ impl<A: App> Ui<A> {
         if let Some(over) = over {
             changed |= self.open.insert(self.tree.nodes[over].id);
         }
+        self.stale.view |= changed;
+    }
+
+    /// Opens the popover that shows while the pointer rests on its anchor, and closes every other such one.
+    fn open_hovering(&mut self) {
+        let hovering = |i: &usize| self.tree.nodes[*i].trigger.is_some_and(|trigger| trigger.hovering);
+        let hit = self.pointer.and_then(|at| self.hit(at));
+        let over = hit.and_then(|hit| self.tree.ancestors(hit).find(hovering)).filter(|&i| !self.tree.disabled(i));
+        let over = over.map(|i| self.tree.nodes[i].id);
+        let mut changed = false;
+        for i in (0..self.tree.nodes.len()).filter(hovering) {
+            let id = self.tree.nodes[i].id;
+            changed |= Some(id) != over && self.open.remove(&id);
+        }
+        changed |= over.is_some_and(|over| self.open.insert(over));
         self.stale.view |= changed;
     }
 

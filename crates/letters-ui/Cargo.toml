@@ -24,5 +24,6 @@ letters-api.workspace = true
 image.workspace = true
 accesskit.workspace = true
 yewi-highlight.workspace = true
+unicode-segmentation.workspace = true
 yewi-tokens.workspace = true
 zeroize.workspace = true

@@ -2575,6 +2575,8 @@ fn the_dollar_that_closes_a_formula_blends_its_source_into_its_glyphs() {
             let blocks = vec![text("p1", BlockKind::Paragraph, start)];
             let mut window = Harness::open(Document { blocks, ..Document::default() });
             window.ui().set_reduced_motion(reduced_motion);
+            // The writing stats are glyphs over the page too, which come a moment after it opens.
+            window.ui().set_settings(Settings { hide_stats: true, ..Settings::default() });
             window.ui().select(Selection::caret(Pos::new("p1", start.len())));
             window.type_text(typed);
             window
