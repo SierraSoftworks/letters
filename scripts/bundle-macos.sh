@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Builds `target/Letters.app`: the release build with its icon, and `.let` files named as its documents.
 # `./scripts/bundle-macos.sh PROGRAM` bundles a program that is built already, as the release workflow's
-# universal one is.
+# is.
 set -eu
 cd "$(dirname "$0")/.."
 target=${CARGO_TARGET_DIR:-target}

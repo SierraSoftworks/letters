@@ -90,6 +90,8 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.tag }}
+      # What the keychain knows the Mac app by, in its bundle and as a bare program alike.
+      APP_ID: com.sierrasoftworks.Letters
     strategy:
       matrix:
         include:
@@ -97,9 +99,8 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, kind: release }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, kind: release }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, suffix: .exe, kind: release }
-          # Signed by the `macos` job before anyone is given them.
-          - { os: macos-latest, target: aarch64-apple-darwin, kind: unsigned }
-          - { os: macos-latest, target: x86_64-apple-darwin, kind: unsigned }
+          # Apple silicon only. The app is bundled here too, so that a release waits for one Mac runner.
+          - { os: macos-latest, target: aarch64-apple-darwin, kind: release }
     steps:
       - uses: actions/checkout@v7
 
@@ -130,10 +131,8 @@ jobs:
           mkdir dist
           cp "target/${{ matrix.target }}/release/letters${{ matrix.suffix }}" "dist/letters-${{ matrix.target }}${{ matrix.suffix }}"
 
-      # The least a release must do, and the version it will compare releases with. The Intel program is
-      # built on an Apple silicon runner, which does not promise to run it.
+      # The least a release must do, and the version it will compare releases with.
       - name: Check that it starts
-        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
           said=$("dist/letters-${{ matrix.target }}${{ matrix.suffix }}" --version)
@@ -169,53 +168,23 @@ jobs:
           flatpak install --user --noninteractive --bundle dist/Letters-*.flatpak
           [ "$(flatpak run com.sierrasoftworks.Letters --version)" = "$said" ]
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.kind }}-${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 3
-
-  # The Mac app: one program for both kinds of Mac in `Letters.app`, in a disk image. There is no Apple
-  # developer certificate behind it, so it is signed by nobody, and macOS makes the person allow it first.
-  # The README says how.
-  macos:
-    name: macOS app
-    needs: [version, desktop]
-    runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.version.outputs.tag }}
-      # What the keychain knows the app by, in its bundle and as a bare program alike.
-      APP_ID: com.sierrasoftworks.Letters
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: unsigned-*
-          path: dist
-          merge-multiple: true
-
-      - name: Set the version
-        if: env.VERSION != ''
-        run: ./scripts/set-version.sh "${VERSION#v}"
-
+      # The Mac app: `Letters.app` in a disk image. There is no Apple developer certificate behind it, so
+      # it is signed by nobody, and macOS makes the person allow it first. The README says how.
       - name: Bundle
-        run: |
-          chmod 755 dist/letters-*
-          lipo -create -output "$RUNNER_TEMP/letters" dist/letters-aarch64-apple-darwin dist/letters-x86_64-apple-darwin
-          ./scripts/bundle-macos.sh "$RUNNER_TEMP/letters"
+        if: runner.os == 'macOS'
+        run: ./scripts/bundle-macos.sh "dist/letters-${{ matrix.target }}"
 
       # Sealed all the same, so that the app is one thing to macOS, which runs nothing unsigned on Apple
       # silicon.
       - name: Sign as nobody
+        if: runner.os == 'macOS'
         run: |
           codesign --force --identifier "$APP_ID" --sign - dist/letters-*
           codesign --force --sign - target/Letters.app
           codesign --verify --strict --verbose=2 target/Letters.app
 
       - name: Make the disk image
+        if: runner.os == 'macOS'
         run: |
           mkdir "$RUNNER_TEMP/image"
           cp -R target/Letters.app "$RUNNER_TEMP/image/"
@@ -225,7 +194,8 @@ jobs:
           room=$(du -sm "$RUNNER_TEMP/image" | awk '{ print int($1 * 1.2) + 16 }')
           hdiutil create -volname Letters -srcfolder "$RUNNER_TEMP/image" -size "${room}m" -ov -format UDZO dist/Letters.dmg
 
-      - name: Check that it starts
+      - name: Check that the app starts
+        if: runner.os == 'macOS'
         run: |
           said=$(target/Letters.app/Contents/MacOS/letters --version)
           echo "$said"
@@ -233,7 +203,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-macos
+          name: ${{ matrix.kind }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 3
@@ -304,7 +274,7 @@ jobs:
   publish:
     name: Publish
     if: needs.version.outputs.tag != ''
-    needs: [version, desktop, macos, server]
+    needs: [version, desktop, server]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -364,7 +334,6 @@ jobs:
             dist/Letters-aarch64.flatpak
             dist/letters-x86_64-pc-windows-msvc.exe
             dist/letters-aarch64-apple-darwin
-            dist/letters-x86_64-apple-darwin
             dist/Letters.dmg
             dist/letters-server-x86_64-unknown-linux-musl
 
