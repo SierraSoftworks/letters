@@ -6,7 +6,9 @@ they open it the first time.
 
 ## macOS
 
-Open `Letters.dmg` and drag Letters to Applications. The app is universal: Intel and Apple silicon.
+Open `Letters.dmg` and drag Letters to Applications. The app is for Apple silicon Macs. Intel Macs are
+no longer built for: [v0.1.17](https://github.com/SierraSoftworks/letters/releases/tag/v0.1.17) is the last
+release that runs on them.
 
 - **Open Anyway.** Open Letters, press Done when macOS says it could not verify it, then press
   Open Anyway under System Settings > Privacy & Security.

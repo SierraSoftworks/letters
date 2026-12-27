@@ -97,7 +97,7 @@ Each [release](https://github.com/SierraSoftworks/letters/releases/latest) carri
 system. Letters is not signed with a paid developer certificate, so macOS and Windows ask before they open it
 the first time.
 
-- **macOS.** Open `Letters.dmg` and drag Letters to Applications. Then either:
+- **macOS.** Apple silicon only. Open `Letters.dmg` and drag Letters to Applications. Then either:
   - open Letters, press Done when macOS says it could not verify it, and press Open Anyway under
     System Settings > Privacy & Security; or
   - run `xattr -dr com.apple.quarantine /Applications/Letters.app` in Terminal, which also helps when macOS
