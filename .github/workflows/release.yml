@@ -8,7 +8,7 @@ name: Release
 # `letters-<target>` is the program for one system, which a running Letters replaces itself with. Linux
 # also gets that program as packages (scripts/package-linux.sh), which only a person fetches.
 #
-# A pull request that changes what a release is built with builds everything and publishes nothing.
+# It runs for releases only: a pull request that changes it is not given a trial run.
 on:
   workflow_dispatch:
     inputs:
@@ -17,25 +17,14 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - .github/release-notes.md
-      - scripts/bundle-macos.sh
-      - scripts/package-linux.sh
-      - scripts/install-desktop.sh
-      - apps/letters/linux/**
-      - scripts/set-version.sh
-      - apps/letters-web/build.sh
-      - apps/letters/macos/**
 
 permissions:
   contents: read
 
 # One release at a time, and none is cut off half way.
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.ref || 'cut' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -43,7 +32,7 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
-  # The release's tag. A pull request has none, and builds the version the repository has.
+  # The release's tag.
   version:
     name: Start release
     runs-on: ubuntu-latest
@@ -58,7 +47,6 @@ jobs:
       # The first release counts from v0.0.0: `minor` makes it v0.1.0.
       - name: Name the release
         id: tag
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUMP: ${{ inputs.bump }}
@@ -78,7 +66,6 @@ jobs:
       # main moves on during the builds. The tag is made now, and the release later attaches to it. A tag
       # that a failed run left behind is moved to this commit.
       - name: Create the release tag
-        if: steps.tag.outputs.tag != ''
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: git push --force origin "$GITHUB_SHA:refs/tags/$TAG"
@@ -118,7 +105,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set the version
-        if: env.VERSION != ''
         shell: bash
         run: ./scripts/set-version.sh "${VERSION#v}"
 
@@ -137,7 +123,7 @@ jobs:
         run: |
           said=$("dist/letters-${{ matrix.target }}${{ matrix.suffix }}" --version)
           echo "$said"
-          [ -z "$VERSION" ] || [ "$said" = "letters ${VERSION#v}" ]
+          [ "$said" = "letters ${VERSION#v}" ]
 
       # The same program for those who install packages: a Debian package, an AppImage and a Flatpak.
       # The script names the runtime the Flatpak runs in, which must be here for it to be made.
@@ -199,7 +185,7 @@ jobs:
         run: |
           said=$(target/Letters.app/Contents/MacOS/letters --version)
           echo "$said"
-          [ -z "$VERSION" ] || [ "$said" = "letters ${VERSION#v}" ]
+          [ "$said" = "letters ${VERSION#v}" ]
 
       - uses: actions/upload-artifact@v7
         with:
@@ -239,7 +225,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set the version
-        if: env.VERSION != ''
         run: ./scripts/set-version.sh "${VERSION#v}"
 
       # Without the report of its size, which CI makes each night.
@@ -273,7 +258,6 @@ jobs:
   # never offered a release that lacks its system's program.
   publish:
     name: Publish
-    if: needs.version.outputs.tag != ''
     needs: [version, desktop, server]
     runs-on: ubuntu-latest
     timeout-minutes: 15
