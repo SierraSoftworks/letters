@@ -72,6 +72,14 @@ impl Counts {
         self.sentences += other.sentences;
         self.paragraphs += other.paragraphs;
     }
+
+    fn sub(&mut self, other: Counts) {
+        self.words -= other.words;
+        self.chars -= other.chars;
+        self.bare -= other.bare;
+        self.sentences -= other.sentences;
+        self.paragraphs -= other.paragraphs;
+    }
 }
 
 /// Whether a block's text is counted at all: a formula's is its source, which nobody reads.
@@ -84,11 +92,18 @@ fn running(block: &Block) -> bool {
     !matches!(block.kind, BlockKind::Heading { .. } | BlockKind::Code { .. } | BlockKind::Caption)
 }
 
-/// The counts of the document, kept between frames: a key recounts only the block it changed.
+/// The counts of the document, kept between frames. A long document is counted a little at a time while
+/// nothing else happens, so that it opens no later for it, and a key recounts only the block it changed.
 #[derive(Default)]
 pub(crate) struct Stats {
+    /// What each block counted so far holds, and their sum.
     blocks: HashMap<BlockId, Counts>,
-    whole: Option<Counts>,
+    sum: Counts,
+    /// How many of the document's blocks the first count has passed, and whether it reached the end.
+    passed: usize,
+    whole: bool,
+    /// Blocks that changed since they were counted.
+    changed: HashSet<BlockId>,
     /// What the selection held when it was last counted.
     picked: Option<(Selection, Counts)>,
 }
@@ -97,37 +112,75 @@ impl Stats {
     /// Forgets what was counted of the blocks a change touched.
     pub fn edited(&mut self, change: &Change) {
         for block in &change.blocks {
-            self.blocks.remove(block);
+            if let Some(counts) = self.blocks.remove(block) {
+                self.sum.sub(counts);
+            }
+            self.changed.insert(block.clone());
         }
-        (self.whole, self.picked) = (None, None);
+        self.picked = None;
+        if change.structure && !self.whole {
+            // The blocks are in other places now: the first count finds where it was by what it holds.
+            self.passed = 0;
+        }
     }
 
-    fn block(&mut self, block: &Block) -> Counts {
-        if let Some(counts) = self.blocks.get(&block.id) {
-            return *counts;
+    fn count(&mut self, block: &Block) -> usize {
+        let text = block.plain_text();
+        let counts = Counts::of(&text, running(block));
+        if let Some(before) = self.blocks.insert(block.id.clone(), counts) {
+            self.sum.sub(before);
         }
-        let counts = Counts::of(&block.plain_text(), running(block));
-        self.blocks.insert(block.id.clone(), counts);
-        counts
+        self.sum.add(counts);
+        text.len()
     }
 
-    /// What the whole document holds.
-    pub fn whole(&mut self, doc: &Document) -> Counts {
-        if let Some(whole) = self.whole {
-            return whole;
+    /// Counts about `bytes` more of a document that is not counted whole yet. True for the step that
+    /// counts the last of it, after which the counts can show.
+    pub fn idle(&mut self, doc: &Document, bytes: usize) -> bool {
+        if self.whole {
+            return false;
         }
-        let (mut whole, mut blocks) = (Counts::default(), 0);
-        for block in doc.walk().filter(|block| counted(block)) {
-            whole.add(self.block(block));
-            blocks += 1;
+        let mut done = 0;
+        for block in doc.walk().skip(self.passed) {
+            if done >= bytes {
+                return false;
+            }
+            self.passed += 1;
+            if counted(block) && !self.blocks.contains_key(&block.id) {
+                done += self.count(block);
+            }
         }
-        // Blocks that are gone are counted no longer.
-        if self.blocks.len() > blocks {
-            let there: HashSet<&BlockId> = doc.walk().map(|block| &block.id).collect();
-            self.blocks.retain(|id, _| there.contains(id));
+        // Every block there is was counted as it is now.
+        (self.whole, self.changed) = (true, HashSet::new());
+        true
+    }
+
+    /// What the whole document holds. `None` until it has been counted whole.
+    pub fn whole(&mut self, doc: &Document) -> Option<Counts> {
+        if !self.whole {
+            return None;
         }
-        self.whole = Some(whole);
-        whole
+        let changed = std::mem::take(&mut self.changed);
+        match changed.iter().next() {
+            None => {}
+            // A key changes one block, which is found without a look at every other.
+            Some(only) if changed.len() == 1 => {
+                if let Some(block) = doc.block(only).filter(|block| counted(block)) {
+                    self.count(block);
+                }
+            }
+            Some(_) => {
+                for block in doc.walk().filter(|block| counted(block) && changed.contains(&block.id)) {
+                    self.count(block);
+                }
+            }
+        }
+        Some(self.sum)
+    }
+
+    /// What a block holds, from the count of the document where that has it.
+    fn block(&self, block: &Block) -> Counts {
+        self.blocks.get(&block.id).copied().unwrap_or_else(|| Counts::of(&block.plain_text(), running(block)))
     }
 
     /// What a selection holds. `None` for a caret, and for a selection whose ends the document lacks.
@@ -319,6 +372,16 @@ mod tests {
         Document { blocks, ..Document::default() }
     }
 
+    /// What the document holds, once idle steps of `bytes` have counted it whole.
+    fn whole(stats: &mut Stats, doc: &Document, bytes: usize) -> Counts {
+        for _ in 0..100 {
+            if stats.idle(doc, bytes) {
+                break;
+            }
+        }
+        stats.whole(doc).expect("the steps count the document whole")
+    }
+
     #[test]
     fn text_is_counted_as_a_person_counts_it() {
         // The text, whether it is running text, and its words, characters, characters without spaces,
@@ -340,27 +403,43 @@ mod tests {
 
     #[test]
     fn a_document_counts_its_text_but_not_the_source_of_its_formulas() {
-        let mut stats = Stats::default();
-        let whole = stats.whole(&letter());
+        let whole = whole(&mut Stats::default(), &letter(), usize::MAX);
         assert_eq!((whole.words, whole.sentences, whole.paragraphs), (2 + 7 + 2 + 2, 3, 2), "{whole:?}");
     }
 
     #[test]
     fn an_edit_recounts_the_blocks_it_touched() {
         let (mut stats, mut doc) = (Stats::default(), letter());
-        let before = stats.whole(&doc);
+        let before = whole(&mut stats, &doc, usize::MAX);
         doc.blocks[1] = Block::text("first", BlockKind::Paragraph, "Harland sent a quote.");
         doc.blocks.remove(2);
         let change = Change { blocks: [BlockId::new("first"), BlockId::new("code")].into(), ..Change::default() };
         stats.edited(&change);
-        let after = stats.whole(&doc);
+        let after = stats.whole(&doc).expect("a document counted whole stays so");
         assert_eq!(after.words, before.words - 3 - 2);
-        assert_eq!(after, Stats::default().whole(&doc), "what was kept agrees with a count from nothing");
+        assert_eq!(after, whole(&mut Stats::default(), &doc, usize::MAX), "as a count from nothing");
+    }
+
+    #[test]
+    fn a_document_counted_in_steps_shows_nothing_until_it_is_whole_and_follows_edits_between_them() {
+        let (mut stats, mut doc) = (Stats::default(), letter());
+        assert_eq!(stats.whole(&doc), None);
+        assert!(!stats.idle(&doc, 1), "one step does not count it all");
+        assert_eq!(stats.whole(&doc), None);
+        // A block counted already changes, and one goes, before the rest is counted.
+        doc.blocks[0] = Block::text("title", BlockKind::Heading { level: 1 }, "Roof");
+        doc.blocks.remove(1);
+        let blocks = [BlockId::new("title"), BlockId::new("first")].into();
+        stats.edited(&Change { blocks, structure: true, ..Change::default() });
+        let stepped = whole(&mut stats, &doc, 1);
+        assert_eq!(stepped, whole(&mut Stats::default(), &doc, usize::MAX), "as a count in one step");
+        assert!(!stats.idle(&doc, 1), "nothing is left to count");
     }
 
     #[test]
     fn a_selection_counts_what_lies_between_its_ends_whichever_way_it_was_made() {
         let (mut stats, doc) = (Stats::default(), letter());
+        whole(&mut stats, &doc, usize::MAX);
         // Where the selection starts and ends, and the words and paragraphs in it.
         let cases = [
             (("first", 0), ("first", 7), Some((1, 1))),

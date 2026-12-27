@@ -16,8 +16,20 @@ type Act = fn(&mut Harness);
 fn letter(across: f32) -> Harness {
     let mut window = Harness::doc(LETTER);
     window.resize(across, 900.0);
-    window.paint();
+    rest(&mut window);
     window
+}
+
+/// Lets the window count the document, which it does a little at a time while nothing else happens.
+fn rest(window: &mut Harness) {
+    for _ in 0..1000 {
+        let again = window.ui().animate(0);
+        window.paint();
+        if again != Some(0) {
+            return;
+        }
+    }
+    panic!("the window never rests");
 }
 
 /// Where the page is in the window.
@@ -51,6 +63,17 @@ fn a_wide_window_counts_the_document_in_its_bottom_corner() {
     assert!((left - under).abs() <= 6.0 && left < 60.0, "{:?}", line.bounds);
     let page = page(&mut window).bounds;
     assert!(line.bounds.y > page.y + page.height / 2.0, "{:?} in {page:?}", line.bounds);
+}
+
+#[test]
+fn a_long_document_opens_before_it_is_counted_and_is_counted_while_the_window_rests() {
+    let paragraph = "Harland Roofing sent a quote for the north slope. It is high.\n\n";
+    let mut window = Harness::doc(&paragraph.repeat(1000));
+    window.resize(1440.0, 900.0);
+    window.paint();
+    assert_eq!(lines(&mut window).len(), 0, "the first frame does not wait for the count");
+    rest(&mut window);
+    assert!(said(&mut window).starts_with("12,000 words"), "{}", said(&mut window));
 }
 
 #[test]

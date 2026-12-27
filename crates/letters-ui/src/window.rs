@@ -106,6 +106,8 @@ const RING: f32 = 3.0;
 const BAR: (f32, f32) = (3.0, 3.0);
 /// How much text one idle step lays out, in bytes. Small enough to fit between two frames.
 const SETTLE_BYTES: usize = 4096;
+/// How much text one idle step counts for the writing stats, in bytes: about a millisecond's.
+const COUNT_BYTES: usize = 16 * 1024;
 
 /// The chapters control: where it sits in the page's corner, and the size of its shortest line.
 const CHAPTERS_INSET: Edges = Edges::xy(6.0, 16.0);
@@ -5189,7 +5191,7 @@ impl EditorApp {
         if self.settings.hide_stats || !self.writes() || self.carded() {
             return None;
         }
-        let whole = self.stats.whole(self.editor.doc());
+        let whole = self.stats.whole(self.editor.doc())?;
         let picked = self.stats.picked(self.editor.doc(), self.editor.selection());
         let line = stats::line(&whole, picked.as_ref());
         let across = self.shaper.shape(&line, &stats::TEXT, None).size.width;
@@ -6667,6 +6669,10 @@ impl App for EditorApp {
         // The version that shows is laid out before the page behind it.
         if self.history.as_mut().is_some_and(History::settle) {
             return Idle::Unseen;
+        }
+        // The stats come before the layout of what is out of sight: they show, and are sooner done.
+        if !self.settings.hide_stats && self.writes() && self.stats.idle(self.editor.doc(), COUNT_BYTES) {
+            return Idle::Seen;
         }
         if self.estimated {
             // Blocks above the part in view change height as they are laid out.
