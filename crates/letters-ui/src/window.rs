@@ -3253,6 +3253,11 @@ impl EditorApp {
                 self.history.iter_mut().for_each(|history| history.compare(with));
                 self.turn();
             }
+            Historying::Assistants(alone) => {
+                self.take_name();
+                self.history.iter_mut().for_each(|history| history.assistants(alone));
+                self.turn();
+            }
             Historying::Restore => {
                 self.take_name();
                 let Some(history) = &self.history else { return };

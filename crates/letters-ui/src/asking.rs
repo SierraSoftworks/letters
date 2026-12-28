@@ -31,10 +31,18 @@ use crate::window::Message;
 /// The name the assistant's edits carry in the document's history, where `author` asked for them.
 pub(crate) fn signed(author: &str) -> String {
     match author.trim() {
-        "" => NAME.to_owned(),
-        author => format!("{NAME} for {author}"),
+        "" => format!("{NAME}{FOR}someone"),
+        author => format!("{NAME}{FOR}{author}"),
     }
 }
+
+/// Whether a name in the history is the assistant's, whoever asked for the edits. A person may be called what
+/// it is called.
+pub(crate) fn signs(name: &str) -> bool {
+    name.strip_prefix(NAME).is_some_and(|rest| rest.starts_with(FOR))
+}
+
+const FOR: &str = " for ";
 
 /// What the assistant is called.
 pub(crate) const NAME: &str = "Claude";

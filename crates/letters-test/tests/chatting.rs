@@ -232,3 +232,23 @@ fn a_link_is_kept_only_where_the_author_led_to_it() {
         assert_eq!(window.markdown().contains("example.org"), kept, "{said}");
     }
 }
+
+#[test]
+fn what_it_did_on_auto_is_one_version_signed_and_named_by_the_request() {
+    let mut window = chat(true);
+    turn_to(&mut window, "Roof").type_text("The roof");
+    let (number, _) = say(&mut window, "Check the dates");
+    window.reply(number, Ok(replies(&[DATE, LENGTH])));
+    turn_to(&mut window, "Ask the").type_text("Tell the");
+
+    window.click(Role::Button, "History");
+    let mut versions = || window.controls().into_iter().filter(|found| found.role == Role::ListBoxOption);
+    let theirs = versions().find(|version| version.name == "Check the dates").expect("the version is listed");
+    assert!(theirs.description.as_deref().is_some_and(|told| told.contains("Claude for")), "{theirs:?}");
+    let all = versions().count();
+    window.click(Role::RadioButton, "Assistants");
+    let listed = window.controls().into_iter().filter(|found| found.role == Role::ListBoxOption).count();
+    assert_eq!((all, listed), (3, 1));
+    window.click(Role::Button, "Restore this version");
+    assert!(reads(&window, AFTER) && window.markdown().contains("The roof") && window.markdown().contains("Ask the"));
+}
