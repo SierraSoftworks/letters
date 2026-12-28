@@ -1,0 +1,24 @@
+[package]
+name = "letters-speech"
+description = "Turns speech into text on this computer, for dictation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Not the workspace's lints, which forbid unsafe code: the weights of the model are mapped into memory.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+realfft.workspace = true
+# Runs the model, in Rust alone.
+rten.workspace = true
+rten-tensor.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
