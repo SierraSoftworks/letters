@@ -343,6 +343,7 @@ test("a word removed in the settings is taken out of the account", async ({ page
   const theirs = ["quik", "Zorvex"];
   const asked = await serve(page, opened(), account({ words: theirs }));
   await page.keyboard.press("ControlOrMeta+,");
+  await click(page, "Writing", "tab");
   await click(page, "Remove quik");
   await expect.poll(() => named(asked)).toEqual([`DELETE ${WORD}quik`]);
   await expect.poll(() => words(page)).toBe("Zorvex");
@@ -383,6 +384,7 @@ test("a host the person always loads pictures from is kept by their account, unt
 
   // The settings list it, as the account wrote it.
   await page.keyboard.press("ControlOrMeta+,");
+  await click(page, "Privacy and trust", "tab");
   const sources = page.getByRole("list", { name: "Trusted sources" });
   await expect(sources.getByRole("listitem", { name: "https://pictures.example/" })).toBeAttached();
   await click(page, "Stop trusting https://pictures.example/");
@@ -396,6 +398,7 @@ test("a source typed in the settings brings in the pictures on the page that are
   const theirs = account();
   const asked = await serve(page, opened(), (method, path, body) => theirs(method, path) ?? answer(method, path, body), linked);
   await page.keyboard.press("ControlOrMeta+,");
+  await click(page, "Privacy and trust", "tab");
   await click(page, "Trust a source", "textbox");
   await page.keyboard.type("pictures.example");
   await page.keyboard.press("Enter");
@@ -412,6 +415,7 @@ for (const { name, refusal, listed } of typed) {
   test(`a source typed in the settings ${name}`, async ({ page }) => {
     const asked = await serve(page, opened(), account({ refusal }));
     await page.keyboard.press("ControlOrMeta+,");
+    await click(page, "Privacy and trust", "tab");
     await click(page, "Trust a source", "textbox");
     await page.keyboard.type("img.example.org");
     await page.keyboard.press("Enter");

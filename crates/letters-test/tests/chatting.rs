@@ -191,7 +191,9 @@ fn a_reply_nobody_waits_for_is_let_go() {
         ("stopped", |window| _ = window.click(Role::Button, "Stop")),
         ("another chat", |window| _ = window.click(Role::Button, "New chat")),
         ("only reads now", |window| window.ui().set_access(Access::Reads)),
-        ("switched off", |window| _ = window.key("Mod+,").click(Role::Switch, "Writing assistant").key("Escape")),
+        ("switched off", |window| {
+            _ = window.settings("Assistant").click(Role::Switch, "Writing assistant").key("Escape")
+        }),
     ];
     for (what, stop) in stops {
         let mut window = chat(true);

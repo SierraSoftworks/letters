@@ -17,7 +17,7 @@ use crate::text::TextStyle;
 use crate::theme::accent;
 use crate::tokens::{self, Color as Ink};
 use crate::widgets::switch::track;
-use crate::widgets::{Button, Menu, MenuItem, Popover, Side, SidePanel, TextField};
+use crate::widgets::{Button, Menu, MenuItem, Popover, Side, Tabs, TextField};
 use crate::window::Message;
 
 /// The width of the dialog, and of the names down its left side.
@@ -26,9 +26,10 @@ pub(crate) const NAMES: f32 = 116.0;
 /// The width of a control that fills its row.
 pub(crate) const CONTROL: f32 = WIDTH - 2.0 * tokens::SPACE_XL - NAMES - tokens::SPACE_LG;
 /// What the dialog takes of the window's height besides what it sets, with the room it keeps clear of the
-/// window's edges, and the least the settings are given before they scroll.
-const AROUND: f32 = 160.0;
+/// window's edges, and the least and the most the settings are given before they scroll.
+const AROUND: f32 = 200.0;
 const SHORTEST: f32 = 200.0;
+const TALL: f32 = 380.0;
 /// The size of an accent's dot.
 const DOT: f32 = 20.0;
 /// The tallest the list of languages grows before it scrolls.
@@ -150,10 +151,34 @@ impl Settings {
     }
 }
 
+/// The parts of the dialog, each on a tab of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Appearance,
+    /// How the person writes: their name, their language and the words they added.
+    Writing,
+    Assistant,
+    /// What leaves the device, and whose documents may load things.
+    Trust,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Section::Appearance => "Appearance",
+            Section::Writing => "Writing",
+            Section::Assistant => "Assistant",
+            Section::Trust => "Privacy and trust",
+        }
+    }
+}
+
 /// What the dialog sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Setting {
-    Show,
+    /// Shows this part of the settings, and opens the dialog if it is not.
+    Show(Section),
     Close,
     Appearance(Appearance),
     Accent(Option<[u8; 3]>),
@@ -217,6 +242,7 @@ pub(crate) const ENGLISH: [&str; 4] = ["en-US", "en-GB", "en-AU", "en-CA"];
 #[derive(Default)]
 pub(crate) struct Dialog {
     pub open: bool,
+    section: Section,
     /// What is being typed into the name field, and into the accent's.
     name: Option<String>,
     hex: Option<String>,
@@ -235,7 +261,12 @@ impl Dialog {
     pub fn update(&mut self, message: Setting, settings: &mut Settings) -> bool {
         let before = settings.clone();
         match message {
-            Setting::Show => self.open = true,
+            Setting::Show(section) => {
+                (self.open, self.section) = (true, section);
+                // Turning to another part is leaving the field, as moving on from it is.
+                self.take_name(settings);
+                self.take_hex(settings);
+            }
             Setting::Close => (self.open, self.name, self.hex) = (false, None, None),
             Setting::Appearance(appearance) => settings.appearance = appearance,
             Setting::Accent(accent) => (settings.accent, self.hex) = (accent, None),
@@ -243,18 +274,9 @@ impl Dialog {
             Setting::Zoom(stop) => settings.set_zoom_stop(stop),
             Setting::Stats(shown) => settings.hide_stats = !shown,
             Setting::Hex(typed) => self.hex = Some(typed),
-            Setting::TakeHex => {
-                if let Some(rgb) = self.hex.take().and_then(|typed| read_hex(&typed)) {
-                    // yewi's own blue is no choice at all, so that it follows yewi if yewi changes it.
-                    settings.accent = Some(rgb).filter(|rgb| *rgb != rgb_of(tokens::ACCENT));
-                }
-            }
+            Setting::TakeHex => self.take_hex(settings),
             Setting::Name(typed) => self.name = Some(typed),
-            Setting::TakeName => {
-                if let Some(typed) = self.name.take() {
-                    settings.name = Some(typed.trim().to_owned()).filter(|name| !name.is_empty());
-                }
-            }
+            Setting::TakeName => self.take_name(settings),
             Setting::Forget => (self.name, self.hex) = (None, None),
             Setting::Language(language) => settings.language = Some(language),
             Setting::Assistant(on) => settings.assistant = on,
@@ -268,6 +290,19 @@ impl Dialog {
             Setting::Source(_) | Setting::TrustSource | Setting::ForgetWord(_) => {}
         }
         *settings != before
+    }
+
+    fn take_name(&mut self, settings: &mut Settings) {
+        if let Some(typed) = self.name.take() {
+            settings.name = Some(typed.trim().to_owned()).filter(|name| !name.is_empty());
+        }
+    }
+
+    fn take_hex(&mut self, settings: &mut Settings) {
+        if let Some(rgb) = self.hex.take().and_then(|typed| read_hex(&typed)) {
+            // yewi's own blue is no choice at all, so that it follows yewi if yewi changes it.
+            settings.accent = Some(rgb).filter(|rgb| *rgb != rgb_of(tokens::ACCENT));
+        }
     }
 
     /// The dialog over the middle of the window, while it is open. It hangs from an element of no size,
@@ -294,33 +329,43 @@ impl Dialog {
         let note = "These settings influence every document you open. Document-level styles can be modified in \
                     the document itself.";
         let note = Element::paragraph(note, quiet()).fg(tokens::FG_MUTED).padding(Edges::top(tokens::SPACE_XS));
-        // What is set scrolls under the title once the lists make it taller than the window, and runs to
+        // A part that has nothing in it, on a shell that keeps none of that, has no tab.
+        let parts = [
+            (
+                Section::Appearance,
+                vec![appearance(settings), self.accent(settings), page_width(settings), stats(settings)],
+            ),
+            (
+                Section::Writing,
+                [self.name(settings), self.language(settings)].into_iter().chain(words.map(kept::dictionary)).collect(),
+            ),
+            (Section::Assistant, assistant.into_iter().collect()),
+            (Section::Trust, self.usage.map(usage).into_iter().chain(self.kept.trust()).collect()),
+        ];
+        let mut parts: Vec<(Section, Vec<Element<Message>>)> =
+            parts.into_iter().filter(|(_, rows)| !rows.is_empty()).collect();
+        let shown = parts.iter().position(|(section, _)| *section == self.section).unwrap_or(0);
+        let tabs = parts.iter().enumerate().fold(Tabs::new("Settings"), |tabs, (at, (section, _))| {
+            tabs.tab(section.name(), at == shown, send(Setting::Show(*section)))
+        });
+        let (section, rows) = parts.swap_remove(shown);
+        // Every part is given the same height, so that the tabs stay put. What is taller scrolls, and runs to
         // the dialog's edges so that its thumb stands clear of it.
         let side = Edges::xy(tokens::SPACE_XL, 0.0);
         let set = Element::column()
-            .padding(Edges { bottom: tokens::SPACE_XL, ..side })
-            .child(SidePanel::section("Appearance"))
-            .child(
-                Element::column()
-                    .gap(tokens::SPACE_MD)
-                    .child(appearance(settings))
-                    .child(self.accent(settings))
-                    .child(page_width(settings))
-                    .child(stats(settings)),
-            )
-            .child(SidePanel::section("Writing"))
-            .child(Element::column().gap(tokens::SPACE_MD).child(self.name(settings)).child(self.language(settings)))
-            .children(assistant)
-            .children(self.usage.map(|_| SidePanel::section("Privacy")))
-            .children(self.usage.map(usage))
-            .children(self.kept.trust())
-            .children(words.map(kept::dictionary))
-            .max_height((room - AROUND).max(SHORTEST))
+            .key(section.name())
+            .role(Role::TabPanel)
+            .label(section.name())
+            .gap(tokens::SPACE_MD)
+            .padding(Edges::xy(tokens::SPACE_XL, tokens::SPACE_LG))
+            .children(rows)
+            .height((room - AROUND).clamp(SHORTEST, TALL))
             .scroll();
         let content = Element::column()
             .width(WIDTH)
             .padding(Edges::top(tokens::SPACE_LG))
             .child(Element::column().padding(side).child(head).child(note))
+            .child(Element::column().padding(Edges { top: tokens::SPACE_MD, ..side }).child(Element::from(tabs)))
             .child(set);
         let dialog = Popover::new(content)
             .flush()
@@ -705,7 +750,7 @@ mod tests {
         let (mut dialog, mut settings) = (Dialog::default(), Settings::default());
         // Each step: what the dialog sends, and whether the shell has something new to keep.
         let steps = [
-            (Setting::Show, false),
+            (Setting::Show(Section::Writing), false),
             (Setting::Name(" Ben ".into()), false),
             (Setting::TakeName, true),
             (Setting::TakeName, false),

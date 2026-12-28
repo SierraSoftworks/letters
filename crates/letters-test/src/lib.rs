@@ -302,6 +302,12 @@ impl<A: App> Harness<A> {
 
     // The keyboard
 
+    /// Opens the settings at one of their tabs.
+    #[track_caller]
+    pub fn settings(&mut self, tab: &str) -> &mut Self {
+        self.key("Mod+,").assert_open(Role::Dialog, "Settings").click(Role::Tab, tab)
+    }
+
     /// Presses a key, written as a shell would describe it: `"Enter"`, `"Shift+Tab"`, `"Mod+K"`. `Mod` is
     /// Ctrl or Cmd. A character on its own is typed as text, as it is in a shell.
     #[track_caller]
