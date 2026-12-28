@@ -22,11 +22,11 @@ const MOST: usize = 1 << 14;
 pub(crate) fn passages(doc: &Document) -> Vec<Passage> {
     let passage = |block: &Block| Passage {
         text: written(block),
-        heading: match block.kind {
-            BlockKind::Heading { level } => Some(level),
+        heading: match opened(block).first().map(|block| &block.kind) {
+            Some(BlockKind::Heading { level }) => Some(*level),
             _ => None,
         },
-        fixed: reread(block).is_none(),
+        fixed: opened(block).iter().any(|block| reread(block).is_none()),
     };
     doc.blocks.iter().map(passage).collect()
 }
@@ -39,6 +39,32 @@ pub(crate) fn revised(
     may: &dyn Fn(&str) -> bool,
     new_id: &mut dyn FnMut() -> String,
 ) -> Vec<Block> {
+    let mut out = reworded(&held.iter().flat_map(opened).cloned().collect::<Vec<_>>(), with, may, new_id);
+    // What an assistant wrote before stays marked, whatever was changed in it.
+    for block in held.iter().filter(|block| is_generated(block)) {
+        let own = |now: &Block| block.body.blocks().iter().any(|part| part.id == now.id);
+        let range = match (out.iter().position(own), out.iter().rposition(own)) {
+            (Some(first), Some(last)) => first..last + 1,
+            _ if held.len() == 1 && !out.is_empty() => 0..out.len(),
+            _ => continue,
+        };
+        let at = range.start;
+        let body = Body::Blocks(out.drain(range).collect());
+        out.insert(at, Block { body, ..block.clone() });
+    }
+    out
+}
+
+/// The blocks that a block at the top of a document stands for: itself, or those an assistant wrote in it.
+fn opened(block: &Block) -> &[Block] {
+    if is_generated(block) { block.body.blocks() } else { std::slice::from_ref(block) }
+}
+
+fn is_generated(block: &Block) -> bool {
+    matches!(block.kind, BlockKind::Generated(_))
+}
+
+fn reworded(held: &[Block], with: &str, may: &dyn Fn(&str) -> bool, new_id: &mut dyn FnMut() -> String) -> Vec<Block> {
     let indent = first_indent(with);
     let depth = match held.first().map(|block| &block.kind) {
         // An item that comes without the indentation it was read with stays where it was.
@@ -496,6 +522,29 @@ mod tests {
             let now = revise(&held(was), with);
             assert_eq!(ids(&now), stay, "{was} -> {with}");
             assert_eq!(markdown(now), reads);
+        }
+    }
+
+    #[test]
+    fn what_an_assistant_wrote_before_stays_marked() {
+        let made = |inside: &str| Block {
+            body: Body::Blocks(held(inside)),
+            ..Block::new("made", BlockKind::Generated(Box::default()))
+        };
+        let above = Block::text("above", BlockKind::Paragraph, "Above.");
+        // The blocks that change, what they are to read, and what then stands at the top and in the block.
+        let cases = [
+            (vec![made("One a b.\n\nTwo c d.")], "One a b c.\n\nTwo c d.", vec!["made"], vec!["b0", "b1"]),
+            (vec![made("One a b.")], "Wholly new.\n\nAnd more.", vec!["made"], vec!["new0", "new1"]),
+            (vec![above, made("One a b.")], "Above.\n\nOne a c.", vec!["above", "made"], vec!["b0"]),
+            (vec![made("One a b.")], "", vec![], vec![]),
+        ];
+        for (was, with, top, inside) in cases {
+            let now = revise(&was, with);
+            assert_eq!(ids(&now), top, "{with:?}");
+            assert_eq!(now.last().map_or(vec![], |last| ids(last.body.blocks())), inside, "{with:?}");
+            let read = passages(&Document { blocks: now, ..Document::default() });
+            assert_eq!(read.iter().map(|passage| passage.text.as_str()).collect::<Vec<_>>().join("\n\n"), with);
         }
     }
 

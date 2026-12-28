@@ -2,7 +2,7 @@
 //!
 //! Each line is a block: a kind (`p`, `h1` to `h4`, `ul`, `ol`, `todo`, `done`, `code`, `code:rust`, `formula`,
 //! `hr`, `cap`, `fig`) and its text. Two spaces before the kind nest a list item one level. `> ` puts the block
-//! in a quote, and `tip> `, `info> `, `warn> ` or `danger> ` in a callout. In the text, `**`, `*`, `~~`, `` ` ``,
+//! in a quote, `tip> `, `info> `, `warn> ` or `danger> ` in a callout, and `ai> ` in what an assistant wrote. In the text, `**`, `*`, `~~`, `` ` ``,
 //! `__`, `==` and `$` switch bold, italic, strike, code, underline, highlight and maths, `[text](address)` is a
 //! link, `⟦text⟧(id)` is a reference to the block with that id, `⏎` is a line break, `|` is the caret and `^`
 //! the other end of a selection. A backslash makes the next character text.
@@ -23,8 +23,8 @@ use letters_editor::{
     PreviewEdit, Spot, TableEdit,
 };
 use letters_model::{
-    Align, Block, BlockId, BlockKind, Body, Change, Document, ListKind, Mark, Model, Pos, ReplicaId, Run, Selection,
-    Tone,
+    Align, Block, BlockId, BlockKind, Body, Change, Document, Generated, ListKind, Mark, Model, Pos, ReplicaId, Run,
+    Selection, Tone,
 };
 use proptest::prelude::*;
 
@@ -338,6 +338,17 @@ fn preview(text: &str) -> BlockKind {
     BlockKind::LinkPreview { url, title: next(), description: next(), image: next() }
 }
 
+/// What the notation's `ai> ` puts a block in.
+pub fn generated() -> BlockKind {
+    let named = |name: &str| name.to_owned();
+    BlockKind::Generated(Box::new(Generated {
+        prompt: named("Compare the boats"),
+        assistant: named("Claude"),
+        author: named("Alice Moreau"),
+        ..Generated::default()
+    }))
+}
+
 fn holding(id: String, kind: BlockKind, parts: Vec<Block>) -> Block {
     Block { body: Body::Blocks(parts), ..Block::new(id.as_str(), kind) }
 }
@@ -364,6 +375,7 @@ pub fn read(state: &str) -> (Document, Option<Selection>, Option<BlockId>) {
         let numbered = |row: &str| row.strip_prefix('r').and_then(|number| number.parse::<usize>().ok());
         let (container, line) = match line.split_once("> ") {
             Some(("", rest)) => (Some(Outer::Holder(BlockKind::Quote)), rest),
+            Some(("ai", rest)) => (Some(Outer::Holder(generated())), rest),
             Some(("g", rest)) => (Some(Outer::Holder(BlockKind::Gallery { numbered: false })), rest),
             Some(("g#", rest)) => (Some(Outer::Holder(BlockKind::Gallery { numbered: true })), rest),
             Some((tone, rest)) if TONES.iter().any(|(name, _)| *name == tone) => {
@@ -524,6 +536,9 @@ pub fn render(doc: &Document, selection: Option<&Selection>, picture: Option<&Bl
             (BlockKind::Callout { tone, .. }, Body::Blocks(children)) => {
                 let name = TONES.iter().find(|(_, other)| other == tone).expect("every tone has a name").0;
                 lines.extend(children.iter().map(|child| format!("{name}> {}", line(child))));
+            }
+            (BlockKind::Generated(_), Body::Blocks(children)) => {
+                lines.extend(children.iter().map(|child| format!("ai> {}", line(child))));
             }
             (BlockKind::Gallery { numbered }, Body::Blocks(children)) => {
                 let name = if *numbered { "g#" } else { "g" };

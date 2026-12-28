@@ -1160,3 +1160,59 @@ fn a_callout_is_headed_by_its_icon_and_title_in_its_colour() {
         "a colour for paper is not drawn as it is on a dark page"
     );
 }
+
+/// Blocks an assistant wrote.
+fn generated(id: &str, inside: Vec<Block>) -> Block {
+    container(id, BlockKind::Generated(Box::default()), inside)
+}
+
+#[test]
+fn what_an_assistant_wrote_is_laid_out_as_the_blocks_it_holds() {
+    let item = |id: &str| Block::text(id, BlockKind::ListItem { list: ListKind::Ordered, depth: 0 }, "Slates");
+    let quote = || container("q", BlockKind::Quote, vec![paragraph("qa", PROSE)]);
+    // The blocks above, those the assistant wrote, and those below.
+    let cases: Vec<(&str, [Vec<Block>; 3])> = vec![
+        (
+            "text",
+            [
+                vec![paragraph("a", PROSE)],
+                vec![paragraph("b", PROSE), paragraph("c", PROSE)],
+                vec![paragraph("d", PROSE)],
+            ],
+        ),
+        ("a list it goes on with", [vec![item("a")], vec![item("b"), item("c")], vec![item("d")]]),
+        ("a quote", [vec![paragraph("a", PROSE)], vec![quote()], vec![paragraph("d", PROSE)]]),
+        ("a figure", [vec![], vec![figure("f", (300.0, 200.0), "Boats")], vec![paragraph("d", PROSE)]]),
+    ];
+    for (name, [above, inside, below]) in cases {
+        let plain = laid(&doc([above.clone(), inside.clone(), below.clone()].concat()));
+        let marked = laid(&doc([above, vec![generated("g", inside)], below].concat()));
+        assert_eq!(painted(&marked, everything()), painted(&plain, everything()), "{name}");
+        assert_eq!(marked.height(), plain.height(), "{name}");
+    }
+}
+
+#[test]
+fn what_an_assistant_wrote_tells_where_it_stands() {
+    let callout = container("c", BlockKind::callout(Tone::Tip), vec![paragraph("ca", PROSE)]);
+    let blocks = vec![
+        paragraph("a", PROSE),
+        generated("g", vec![paragraph("b", PROSE), callout]),
+        paragraph("d", PROSE),
+        generated("e", vec![]),
+        generated("h", vec![paragraph("i", "Last")]),
+    ];
+    let layout = laid(&doc(blocks));
+    let found = layout.generated(everything());
+    let names: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(names, ["g", "h"], "one that holds nothing takes up no room");
+    // It reaches from its first text to the foot of its callout, and no further.
+    let line = |id: &str| layout.caret(&Pos::new(id, 0)).expect("the block has a caret");
+    let (_, rect) = &found[0];
+    let (above, first, inside, below) = (line("a"), line("b"), line("ca"), line("d"));
+    assert!(rect.y > above.y + above.height && rect.y <= first.y, "{rect:?}");
+    assert!(rect.y + rect.height > inside.y + inside.height && rect.y + rect.height < below.y, "{rect:?}");
+    // Only what is in view is told of.
+    let foot = Rect::new(0.0, line("i").y, WIDTH, 10.0);
+    assert_eq!(layout.generated(foot).len(), 1);
+}

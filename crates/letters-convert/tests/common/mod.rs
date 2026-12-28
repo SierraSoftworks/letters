@@ -35,6 +35,7 @@ pub fn outline(doc: &Document) -> Vec<String> {
                 BlockKind::Formula => format!("formula {}", runs(block)),
                 BlockKind::Quote => "quote".to_owned(),
                 BlockKind::Callout { tone, .. } => format!("callout:{tone:?}").to_lowercase(),
+                BlockKind::Generated(_) => "generated".to_owned(),
                 BlockKind::Divider => "divider".to_owned(),
                 BlockKind::Caption => format!("caption {}", runs(block)),
                 BlockKind::Figure { asset, src, alt, numbered, .. } => {

@@ -110,6 +110,22 @@
           }
         },
         {
+          "if": { "properties": { "type": { "const": "generated" } } },
+          "then": {
+            "$ref": "#/$defs/container",
+            "required": ["prompt"],
+            "description": "What an assistant wrote to an author's prompt. A reader shows the blocks it holds as if they stood in its place.",
+            "properties": {
+              "prompt": { "type": "string" },
+              "assistant": { "type": "string", "description": "Who wrote it, such as Claude." },
+              "model": { "type": "string", "description": "The model it ran on, as its service names it." },
+              "author": { "type": "string", "description": "Who asked for it." },
+              "created": { "type": "string", "description": "When it was written, as RFC 3339." },
+              "digest": { "type": "string", "description": "A digest of the blocks as they were written. Another value than theirs says that they were changed since." }
+            }
+          }
+        },
+        {
           "if": { "properties": { "type": { "const": "caption" } } },
           "then": { "$ref": "#/$defs/text", "description": "A line in the caption style, as under a gallery." }
         },
@@ -208,7 +224,7 @@
       ]
     },
     "known": {
-      "enum": ["paragraph", "heading", "list_item", "code", "formula", "quote", "callout", "divider", "caption", "figure", "gallery", "table", "table_row", "table_cell", "table_of_contents", "link_preview"],
+      "enum": ["paragraph", "heading", "list_item", "code", "formula", "quote", "callout", "generated", "divider", "caption", "figure", "gallery", "table", "table_row", "table_cell", "table_of_contents", "link_preview"],
       "description": "The types this format version defines. A gallery, a table and a row hold only their own parts and types outside this list."
     },
     "text": {

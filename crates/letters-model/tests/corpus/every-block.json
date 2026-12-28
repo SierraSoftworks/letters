@@ -219,6 +219,27 @@
           ]
         }
       ]
+    },
+    {
+      "id": "z",
+      "type": "generated",
+      "prompt": "Compare the two boats",
+      "assistant": "Claude",
+      "model": "claude-sonnet-5-6",
+      "author": "Alice Moreau",
+      "created": "2026-12-28T19:00:00Z",
+      "digest": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "blocks": [
+        {
+          "id": "z1",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "The skiff is lighter."
+            }
+          ]
+        }
+      ]
     }
   ],
   "future": [

@@ -126,6 +126,12 @@ impl Editor {
         self.model.place(id).map(Into::into)
     }
 
+    /// The blocks that hold a block, from the innermost out.
+    pub(crate) fn around(&self, id: &BlockId) -> impl Iterator<Item = &Block> {
+        let parent = |id: &BlockId| self.seat(id).and_then(|place| place.parent);
+        std::iter::successors(parent(id), move |block| parent(&block.id))
+    }
+
     /// Whether a block can be made to read as `version`: it is there and reads otherwise, and no block
     /// outside it goes by an id that the version holds.
     pub(crate) fn takes_version(&self, id: &BlockId, version: Option<&Block>) -> bool {

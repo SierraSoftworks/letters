@@ -355,11 +355,15 @@ pub fn rtl(block: &Block) -> bool {
     letters.find_map(engine::reads).unwrap_or(false)
 }
 
-/// Whether what a quote holds reads from the right: its first block says, a text by its letters and a quote
-/// or callout by what it holds in turn.
+/// Whether what a quote holds reads from the right: its first block says, a text by its letters and a block
+/// of blocks by what it holds in turn.
 pub fn leads(blocks: &[Block]) -> bool {
     blocks.first().is_some_and(|first| match &first.body {
-        Body::Blocks(inside) if matches!(first.kind, BlockKind::Quote | BlockKind::Callout { .. }) => leads(inside),
+        Body::Blocks(inside)
+            if matches!(first.kind, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Generated(_)) =>
+        {
+            leads(inside)
+        }
         Body::Text(_) => rtl(first),
         _ => false,
     })
@@ -940,6 +944,50 @@ impl Frame {
     }
 }
 
+/// What an assistant wrote: a run of leaves that nothing is drawn around.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Written {
+    pub id: BlockId,
+    pub first: usize,
+    pub last: usize,
+    /// The first of the frames opened inside it, if there is one.
+    pub frame: usize,
+}
+
+impl Written {
+    /// Its top and bottom edges, from the leaves it holds.
+    pub fn span(&self, leaves: &[Leaf], frames: &[Frame]) -> (f32, f32) {
+        let (first, last) = (&leaves[self.first], &leaves[self.last]);
+        let top = match frames.get(self.frame).filter(|frame| frame.first == self.first) {
+            Some(frame) => frame.span(leaves).0,
+            None => first.y - if first.boxed() { theme::BOX_PAD_Y } else { 0.0 },
+        };
+        (top, last.y + last.height + last.bottom)
+    }
+}
+
+/// A block to place, or an edge of one that is placed as if its blocks stood among those around it.
+enum Step<'a> {
+    Block(usize, &'a Block),
+    Open(&'a Block),
+    Close,
+}
+
+/// `blocks` in order, those inside what an assistant wrote among them.
+fn steps(blocks: &[Block]) -> Vec<Step<'_>> {
+    fn add<'a>(index: usize, block: &'a Block, out: &mut Vec<Step<'a>>) {
+        if !matches!(block.kind, BlockKind::Generated(_)) {
+            return out.push(Step::Block(index, block));
+        }
+        out.push(Step::Open(block));
+        block.body.blocks().iter().for_each(|child| add(index, child, out));
+        out.push(Step::Close);
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    blocks.iter().enumerate().for_each(|(index, block)| add(index, block, &mut out));
+    out
+}
+
 /// Whether a block is marked to start a page of print.
 pub(crate) fn breaks(block: &Block) -> bool {
     block.page_break
@@ -1020,6 +1068,7 @@ pub(crate) struct Flow {
     pub leaves: Vec<Leaf>,
     pub frames: Vec<Frame>,
     pub tables: Vec<Table>,
+    pub written: Vec<Written>,
     /// The blocks whose text was read anew into a leaf that was kept, each with the text it had.
     pub retexted: Vec<(BlockId, String)>,
 }
@@ -1230,8 +1279,30 @@ impl<F: FnMut(&BlockId) -> Option<Leaf>> Walk<'_, F> {
         // The space after the block above, and whether that block was a list item.
         let mut above: Option<(f32, bool)> = None;
         let mut counters: Vec<u32> = Vec::new();
-        let around = self.lang;
-        for (index, block) in blocks.iter().enumerate() {
+        let outside = self.lang;
+        let mut around = outside;
+        // What an assistant wrote that is being placed, each with the language around it.
+        let mut open: Vec<(Written, Option<Language>)> = Vec::new();
+        for step in steps(blocks) {
+            let (index, block) = match step {
+                Step::Block(index, block) => (index, block),
+                Step::Open(block) => {
+                    let (first, frame) = (self.out.leaves.len(), self.out.frames.len());
+                    open.push((Written { id: block.id.clone(), first, last: first, frame }, around));
+                    around = language(block.lang.as_deref()).or(around);
+                    self.breaks |= breaks(block);
+                    continue;
+                }
+                Step::Close => {
+                    let Some((mut written, before)) = open.pop() else { continue };
+                    around = before;
+                    if self.out.leaves.len() > written.first {
+                        written.last = self.out.leaves.len() - 1;
+                        self.out.written.push(written);
+                    }
+                    continue;
+                }
+            };
             if self.depth == 0 {
                 self.root = index;
             }
@@ -1431,7 +1502,7 @@ impl<F: FnMut(&BlockId) -> Option<Leaf>> Walk<'_, F> {
                 }
             }
         }
-        self.lang = around;
+        self.lang = outside;
     }
 
     /// Adds a leaf to the column, `gap` below the row above and within the given edges.

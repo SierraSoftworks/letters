@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::Align;
 
@@ -199,6 +201,43 @@ impl Document {
         push(&self.blocks, &mut out);
         out.into_iter()
     }
+
+    /// The document without the prompts and marks of what an assistant wrote, whose blocks stand on their
+    /// own. This is what an export writes.
+    pub fn plain(&self) -> Cow<'_, Self> {
+        match plain(&self.blocks) {
+            Cow::Borrowed(_) => Cow::Borrowed(self),
+            Cow::Owned(blocks) => Cow::Owned(Self { blocks, ..self.clone() }),
+        }
+    }
+}
+
+/// The same of `blocks` alone.
+pub fn plain(blocks: &[Block]) -> Cow<'_, [Block]> {
+    fn free(block: Block, out: &mut Vec<Block>) {
+        if matches!(block.kind, BlockKind::Generated(_)) {
+            block.freed().into_iter().for_each(|child| free(child, out));
+            return;
+        }
+        let body = match block.body {
+            Body::Blocks(children) => {
+                let mut kept = Vec::with_capacity(children.len());
+                children.into_iter().for_each(|child| free(child, &mut kept));
+                Body::Blocks(kept)
+            }
+            body => body,
+        };
+        out.push(Block { body, ..block });
+    }
+    fn any(blocks: &[Block]) -> bool {
+        blocks.iter().any(|block| matches!(block.kind, BlockKind::Generated(_)) || any(block.body.blocks()))
+    }
+    if !any(blocks) {
+        return Cow::Borrowed(blocks);
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    blocks.iter().cloned().for_each(|block| free(block, &mut out));
+    Cow::Owned(out)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,6 +269,19 @@ impl Block {
         debug_assert_eq!(block.kind.shape(), BodyShape::Text);
         block.body = Body::Text(vec![Run::plain(text)]);
         block
+    }
+
+    /// The blocks inside this one as they read in its place, with the language and the page break they had
+    /// from it.
+    pub fn freed(self) -> Vec<Self> {
+        let Body::Blocks(mut children) = self.body else { return Vec::new() };
+        for child in &mut children {
+            child.lang = child.lang.take().or_else(|| self.lang.clone());
+        }
+        if let Some(first) = children.first_mut() {
+            first.page_break |= self.page_break;
+        }
+        children
     }
 
     /// The block's text with marks dropped. Empty for a block that holds no text.
@@ -269,6 +321,9 @@ pub enum BlockKind {
         /// Its colour as `#rrggbb`, written for a light page. `None` is the tone's own.
         color: Option<String>,
     },
+    /// What an assistant wrote to an author's prompt. It holds ordinary blocks, and draws nothing around
+    /// them, so that they read and export as if the author had written them.
+    Generated(Box<Generated>),
     Divider,
     /// A line in the caption style, as under a gallery.
     Caption,
@@ -336,7 +391,7 @@ impl BlockKind {
             Self::Paragraph | Self::Heading { .. } | Self::ListItem { .. } => BodyShape::Text,
             Self::Code { .. } | Self::Formula => BodyShape::Text,
             Self::Caption | Self::Figure { .. } | Self::TableCell => BodyShape::Text,
-            Self::Quote | Self::Callout { .. } => BodyShape::Blocks,
+            Self::Quote | Self::Callout { .. } | Self::Generated(_) => BodyShape::Blocks,
             Self::Gallery { .. } | Self::Table { .. } | Self::TableRow => BodyShape::Blocks,
             Self::Divider | Self::TableOfContents { .. } | Self::LinkPreview { .. } => BodyShape::None,
             // Whatever a type this build does not know holds stays among its other fields.
@@ -373,6 +428,48 @@ impl BlockKind {
             Self::LinkPreview { url, title, description, image } => line(url) && told(title, description, image),
             _ => true,
         }
+    }
+}
+
+/// Where the content of a [`BlockKind::Generated`] came from. All but the prompt can be empty, when it is
+/// not known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Generated {
+    pub prompt: String,
+    /// The assistant that wrote it, such as `Claude`.
+    pub assistant: String,
+    /// The model it ran on, as its service names it.
+    pub model: String,
+    /// Who asked for it.
+    pub author: String,
+    /// When it was written, as RFC 3339.
+    pub created: String,
+    /// The [`digest`](Self::digest_of) of the blocks as they were written, which tells whether anyone has
+    /// changed them since.
+    pub digest: String,
+}
+
+impl Generated {
+    /// A digest of what `blocks` hold, whatever their ids are.
+    pub fn digest_of(blocks: &[Block]) -> String {
+        fn nameless(block: &mut Block) {
+            block.id = BlockId::new("");
+            if let Body::Blocks(children) = &mut block.body {
+                children.iter_mut().for_each(nameless);
+            }
+        }
+        // As a history gives them back, since that is how they are read the next time.
+        let mut blocks = crate::flat::normal(blocks.to_vec()).blocks;
+        blocks.iter_mut().for_each(nameless);
+        let json = serde_json::Value::Array(blocks.iter().map(Block::to_value).collect()).to_string();
+        Sha256::digest(json).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+impl Block {
+    /// Whether anyone has changed what an assistant wrote here. `false` for a block of any other kind.
+    pub fn reworked(&self) -> bool {
+        matches!(&self.kind, BlockKind::Generated(made) if made.digest != Generated::digest_of(self.body.blocks()))
     }
 }
 

@@ -45,6 +45,12 @@ pub(crate) fn is_gallery(block: &Block) -> bool {
     matches!(block.kind, BlockKind::Gallery { .. })
 }
 
+/// Whether an assistant wrote what a block holds. Nothing on the page shows where such a block starts or
+/// ends, so its edges act as if they were not there.
+pub(crate) fn is_generated(block: &Block) -> bool {
+    matches!(block.kind, BlockKind::Generated(_))
+}
+
 /// Whether a block of text is a part of something larger: a figure, whose text is its caption, a cell in
 /// its row, or the caption of a gallery. A part is never split, joined to other text or turned into
 /// another kind of block. A cell or a caption that stands alone is a line like any other.

@@ -167,6 +167,8 @@ pub const SIGMA: Icon = Icon::new("M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5
 pub const SLASH: Icon = Icon::new("M22 2 2 22");
 /// `square`
 pub const SQUARE: Icon = Icon::new("M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z");
+/// Two four-pointed stars, for what an assistant wrote. Letters' own.
+pub const SPARKLE: Icon = Icon::filled("M10.5 5C11.2 10.3 13.7 12.8 19 13.5C13.7 14.2 11.2 16.7 10.5 22C9.8 16.7 7.3 14.2 2 13.5C7.3 12.8 9.8 10.3 10.5 5zM19 1C19.35 3.8 20.2 4.65 23 5C20.2 5.35 19.35 6.2 19 9C18.65 6.2 17.8 5.35 15 5C17.8 4.65 18.65 3.8 19 1z");
 /// `strikethrough`
 pub const STRIKETHROUGH: Icon = Icon::new("M16 4H9a3 3 0 0 0-2.83 4M14 12a4 4 0 0 1 0 8H6M4 12L20 12");
 /// `table`

@@ -51,7 +51,7 @@ use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Role as Tag};
 use parley::{Alignment, Language, PositionedLayoutItem};
 
 use crate::engine::Engine;
-use crate::flow::{Cards, Frame, Leaf, Look, Part, Picture, Role, Table, Types, What, Words};
+use crate::flow::{Cards, Frame, Leaf, Look, Part, Picture, Role, Table, Types, What, Words, Written};
 use crate::ink::{Brush, Ink, Inks};
 use crate::leaf::{Extent, Laid, Lay, Lit, Open, Over, Painter, Source, Swap, Text};
 use crate::reveal::{Reveal, Shapes, Shifts};
@@ -217,6 +217,7 @@ impl DocLayout {
             width: 0.0,
             leaves: Vec::new(),
             frames: Vec::new(),
+            written: Vec::new(),
             tables: Vec::new(),
             index: HashMap::new(),
             tokens: HashMap::new(),
@@ -665,6 +666,12 @@ impl DocLayout {
         self.all_shown(self.state.borrow_mut().callouts(self.within(viewport)))
     }
 
+    /// What an assistant wrote that `viewport` shows any of, each block with the stretch of the column its
+    /// content takes up.
+    pub fn generated(&self, viewport: Rect) -> Vec<(BlockId, Rect)> {
+        self.all_shown(self.state.borrow_mut().generated(self.within(viewport)))
+    }
+
     /// The code blocks that `viewport` shows, in order, each with the box drawn behind its text.
     pub fn code_boxes(&self, viewport: Rect) -> Vec<(BlockId, Rect)> {
         self.all_shown(self.state.borrow_mut().code_boxes(self.within(viewport)))
@@ -816,6 +823,7 @@ struct State {
     width: f32,
     leaves: Vec<Leaf>,
     frames: Vec<Frame>,
+    written: Vec<Written>,
     tables: Vec<Table>,
     /// Where each block is that a position can be in or on, and each that a leaf stands for.
     index: HashMap<BlockId, Slot>,
@@ -961,6 +969,7 @@ impl State {
             (old[at].id.as_ref() == Some(block)).then(|| std::mem::take(&mut old[at]))
         });
         (self.leaves, self.frames, self.tables) = (flow.leaves, flow.frames, flow.tables);
+        self.written = flow.written;
         // A reference reads as the number of its figure, so it is set again when the numbers change, and a
         // cell that holds one is measured again.
         for leaf in self.leaves.iter_mut().filter(|leaf| renumbered && leaf.refers()) {
@@ -1883,6 +1892,22 @@ impl State {
             }));
         }
         found
+    }
+
+    fn generated(&mut self, viewport: Rect) -> Vec<(BlockId, Rect)> {
+        if self.written.is_empty() {
+            return Vec::new();
+        }
+        let (first, end) = self.show(viewport.y, viewport.y + viewport.height);
+        let shown = |written: &&Written| written.first < end && written.last >= first;
+        // One that starts in view may end past it, where its leaves have not been placed yet.
+        let upto = self.written.iter().filter(shown).map(|written| written.last).max();
+        upto.into_iter().for_each(|upto| self.place(upto));
+        let found = self.written.iter().filter(shown).map(|written| {
+            let (top, bottom) = written.span(&self.leaves, &self.frames);
+            (written.id.clone(), Rect::new(0.0, top, self.width, bottom - top))
+        });
+        found.collect()
     }
 
     fn callouts(&mut self, viewport: Rect) -> Vec<(BlockId, Rect)> {

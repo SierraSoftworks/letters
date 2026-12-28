@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "language": "en-GB",
+  "blocks": [
+    {
+      "id": "a",
+      "type": "generated",
+      "prompt": "Compare the two boats.\nKeep it short.",
+      "assistant": "Claude",
+      "model": "claude-sonnet-5-6",
+      "author": "Alice Moreau",
+      "created": "2026-12-28T19:00:00Z",
+      "digest": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "blocks": [
+        {
+          "id": "b",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "The skiff is the lighter of the two."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c",
+      "type": "generated",
+      "prompt": "",
+      "blocks": []
+    }
+  ]
+}

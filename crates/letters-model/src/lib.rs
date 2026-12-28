@@ -20,8 +20,8 @@ mod versions;
 
 pub use conflict::{Conflict, Side};
 pub use doc::{
-    Block, BlockId, BlockKind, Body, BodyShape, CalloutLook, Document, Extra, FORMAT, ListKind, Mark, Preview,
-    Properties, PropertiesFormat, Run, Tone,
+    Block, BlockId, BlockKind, Body, BodyShape, CalloutLook, Document, Extra, FORMAT, Generated, ListKind, Mark,
+    Preview, Properties, PropertiesFormat, Run, Tone, plain,
 };
 pub use history::{Extent, HistoryError, Hold, ReplicaId, Revision, StablePos};
 pub use json::JsonError;

@@ -29,6 +29,7 @@ mod families;
 mod figures;
 mod finding;
 mod folders;
+mod generated;
 mod highlight;
 mod history;
 pub mod icon;

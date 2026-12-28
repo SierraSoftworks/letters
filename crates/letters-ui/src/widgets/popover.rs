@@ -186,9 +186,10 @@ impl<M> Popover<M> {
         self
     }
 
-    /// Opens the popover while the pointer rests on its anchor and closes it when the pointer leaves, for
-    /// more about what the anchor says. It only tells, so focus stays where it is. A press on the anchor, or
-    /// Enter with focus on it, opens it too, for someone with no pointer to rest: a press elsewhere closes it.
+    /// Opens the popover while the pointer rests on its anchor and closes it when the pointer leaves both,
+    /// for more about what the anchor says. Focus stays where it is. A press on the anchor, or Enter with
+    /// focus on it, opens it too, for someone with no pointer to rest: a press elsewhere closes it. Where the
+    /// app decides what is open, resting there sends what a press on the anchor sends.
     pub fn hovering(mut self) -> Self {
         (self.hovering, self.beside) = (true, true);
         self
