@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::Error;
 use crate::mel::Mel;
 use crate::model::{Memory, Model, Recall};
-use crate::{Error, RATE};
 
 /// More pieces than one step of 80 ms can hold, for a model that would not stop.
 const MOST: usize = 10;
@@ -45,24 +45,41 @@ impl Listener {
         let model = self.model.clone();
         let rows = &mut self.rows;
         self.mel.hear(&model.filters, sound, |bands| rows.extend_from_slice(bands));
-        let bands = model.filters.shape.bands;
-        let (step, whole) = (model.frames * bands, (model.again + model.frames) * bands);
+        let whole = (model.again + model.frames) * model.filters.shape.bands;
         let mut said = String::new();
         while self.rows.len() >= whole {
-            let memory = self.memory.take().ok_or_else(|| Error::new("The model failed before"))?;
-            let (heard, memory) = model.encode(&self.rows[..whole], memory, self.prompt)?;
-            self.memory = Some(memory);
-            self.rows.drain(..step);
-            for step in &heard {
-                self.write(&model, step, &mut said)?;
-            }
+            self.step(&model, model.again + model.frames, &mut said)?;
         }
         Ok(said)
     }
 
-    /// Hears out what was said last. The model has to hear that nothing follows.
+    /// Hears out what was said last.
     pub fn end(&mut self) -> Result<String, Error> {
-        self.hear(&vec![0.0; RATE + RATE / 5])
+        let model = self.model.clone();
+        let bands = model.filters.shape.bands;
+        let real = self.rows.len() / bands;
+        let mut said = String::new();
+        if real > model.again {
+            // The model is told where the sound ends. Silence after it would not do: it writes the full stop of
+            // a sentence only once it knows that nothing follows.
+            self.rows.resize((model.again + model.frames) * bands, 0.0);
+            self.step(&model, real, &mut said)?;
+        }
+        Ok(said)
+    }
+
+    /// Runs the model on the next stretch, of which the first `real` rows are sound.
+    fn step(&mut self, model: &Model, real: usize, said: &mut String) -> Result<(), Error> {
+        let bands = model.filters.shape.bands;
+        let memory = self.memory.take().ok_or_else(|| Error::new("The model failed before"))?;
+        let whole = (model.again + model.frames) * bands;
+        let (heard, memory) = model.encode(&self.rows[..whole], real, memory, self.prompt)?;
+        self.memory = Some(memory);
+        self.rows.drain(..model.frames * bands);
+        for step in &heard {
+            self.write(model, step, said)?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, model: &Model, step: &[f32], said: &mut String) -> Result<(), Error> {

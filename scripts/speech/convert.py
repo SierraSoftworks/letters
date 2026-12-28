@@ -2,7 +2,7 @@
 
     python convert.py nemotron-speech-streaming-en-0.6b.nemo out/
 
-Writes four files: `encoder.onnx` with its weights in `encoder.bin`, `decoder.onnx`, and `speech.json`, which
+Writes four files: `encoder.onnx` with its weights in `encoder.data`, `decoder.onnx`, and `speech.json`, which
 holds the words the model writes with and how sound is cut for it. Needs nemo_toolkit[asr], onnx, onnxruntime
 and onnxscript, and about three times the size of the model in memory.
 """
@@ -24,7 +24,8 @@ OPSET = 23
 BEFORE, AFTER = 70, 6
 # The weights are 8 bits wide, so a tensor smaller than this is not worth a place in the file of weights.
 SMALL = 1024
-# rten maps the weights into memory and reads them where they lie.
+# rten maps the weights into memory and reads them where they lie. It opens no file of weights that is not
+# named `.data`.
 ALIGNED = 64
 
 
@@ -73,11 +74,12 @@ def export(source, work, out):
             self.encoder = encoder
             self.prompt = model.prompt_kernel if prompts else None
 
-        def forward(self, sound, channel, time, length, prompt=None):
-            many = torch.full((1,), frames + again, dtype=torch.int64)
-            heard, _, channel, time, length = self.encoder.cache_aware_stream_step(
+        def forward(self, sound, real, channel, time, length, prompt=None):
+            # How much of `sound` is real: the model writes the full stop of a sentence only once it is shown
+            # that nothing follows, and silence does not show it that.
+            heard, steps, channel, time, length = self.encoder.cache_aware_stream_step(
                 processed_signal=sound,
-                processed_signal_length=many,
+                processed_signal_length=real.to(torch.int64),
                 cache_last_channel=channel,
                 cache_last_time=time,
                 cache_last_channel_len=length,
@@ -88,13 +90,15 @@ def export(source, work, out):
                 told = torch.nn.functional.one_hot(prompt, model.num_prompts).to(heard.dtype)
                 told = told.unsqueeze(1).expand(-1, heard.shape[2], -1)
                 heard = self.prompt(torch.cat([heard.transpose(1, 2), told], dim=-1)).transpose(1, 2)
-            return heard, channel, time, length
+            return heard, steps.to(torch.int32), channel, time, length
 
     channel, time, length = encoder.get_initial_cache_state(batch_size=1)
     sound = torch.zeros(1, model.cfg.preprocessor.features, frames + again)
-    given = (sound, channel, time, length) + ((torch.zeros(1, dtype=torch.int64),) if prompts else ())
-    names = ["sound", "channel", "time", "length"] + (["prompt"] if prompts else [])
-    save_graph(Step().eval(), given, work / "encoder.onnx", names, ["heard", "channel_next", "time_next", "length_next"])
+    real = torch.full((1,), frames + again, dtype=torch.int32)
+    given = (sound, real, channel, time, length) + ((torch.zeros(1, dtype=torch.int64),) if prompts else ())
+    names = ["sound", "real", "channel", "time", "length"] + (["prompt"] if prompts else [])
+    gives = ["heard", "steps", "channel_next", "time_next", "length_next"]
+    save_graph(Step().eval(), given, work / "encoder.onnx", names, gives)
 
     decoder = model.decoder_joint.eval()
     for module in decoder.modules():
@@ -147,7 +151,7 @@ def fold(_, work, out):
 
     model = onnx.load(work / "encoder.onnx")
     reshape_weights(model.graph)
-    write_out(model, work / "folded.onnx", work / "folded.bin")
+    write_out(model, work / "folded.onnx", work / "folded.data")
 
 
 def reshape_weights(graph):
@@ -186,7 +190,7 @@ def shrink(_, work, out):
 
 
 def write(_, work, out):
-    write_out(onnx.load(work / "shrunk.onnx"), out / "encoder.onnx", out / "encoder.bin")
+    write_out(onnx.load(work / "shrunk.onnx"), out / "encoder.onnx", out / "encoder.data")
     (out / "speech.json").write_bytes((work / "speech.json").read_bytes())
 
 

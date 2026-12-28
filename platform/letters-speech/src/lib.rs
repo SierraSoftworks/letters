@@ -1,6 +1,6 @@
 //! Turns speech into text on this computer, so that no recording leaves it.
 //!
-//! A [`Model`] is one of NVIDIA's streaming models as `scripts/speech/convert.py` shrinks it. A [`Listener`]
+//! A [`Model`] is one of NVIDIA's streaming models as <https://github.com/SierraSoftworks/speech-models> shrinks it. A [`Listener`]
 //! is one dictation: it is given sound as it comes, and gives back the words as soon as it is sure of them.
 
 mod listener;

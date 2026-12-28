@@ -14,7 +14,7 @@ use crate::Error;
 use crate::mel::{Filters, Shape};
 
 /// The files of a model, which lie in one folder.
-pub const FILES: [&str; 4] = ["speech.json", "decoder.onnx", "encoder.onnx", "encoder.bin"];
+pub const FILES: [&str; 4] = ["speech.json", "decoder.onnx", "encoder.onnx", "encoder.data"];
 
 /// What `speech.json` says.
 #[derive(Deserialize)]
@@ -86,11 +86,11 @@ impl Model {
         // SAFETY: nothing in Letters writes to a model once it is in its folder: a download is moved there
         // when it is whole, and taking one out unlinks it, which leaves the mapping as it is.
         let encoder = unsafe { options.load_mmap(folder.join("encoder.onnx")) }.map_err(Error::new)?;
-        let mut sound = vec!["sound", "channel", "time", "length"];
+        let mut sound = vec!["sound", "real", "channel", "time", "length"];
         if !told.prompts.is_empty() {
             sound.push("prompt");
         }
-        let heard = ["heard", "channel_next", "time_next", "length_next"];
+        let heard = ["heard", "steps", "channel_next", "time_next", "length_next"];
         let words = (["heard", "last", "count", "state", "cell"], ["scores", "state_next", "cell_next"]);
         Ok(Self {
             filters: Filters::new(told.mel),
@@ -121,21 +121,27 @@ impl Model {
     }
 
     /// What the encoder makes of the next stretch of sound, given as rows of bands: a row for each step of 80 ms.
+    /// Only the first `real` rows are sound, where a dictation ends within the stretch.
     pub(crate) fn encode(
         &self,
         rows: &[f32],
+        real: usize,
         memory: Memory,
         prompt: Option<i32>,
     ) -> Result<(Vec<Vec<f32>>, Memory), Error> {
         let sound = Tensor::from_data(&[1, self.again + self.frames, self.filters.shape.bands], rows.to_vec());
         let sound = sound.permuted(&[0, 2, 1]).to_tensor();
         let Memory(channel, time, length) = memory;
-        let mut given = vec![sound.into(), channel.into(), time.into(), length.into()];
+        let real = Tensor::from([real as i32]);
+        let mut given = vec![sound.into(), real.into(), channel.into(), time.into(), length.into()];
         given.extend(prompt.map(|prompt| Tensor::from([prompt]).into()));
-        let [heard, channel, time, length] = self.encoder.run(given, &self.options)?;
+        let [heard, steps, channel, time, length] = self.encoder.run(given, &self.options)?;
         let heard: Tensor<f32> = heard.try_into().map_err(Error::new)?;
-        let steps = heard.permuted(&[0, 2, 1]).to_vec();
-        Ok((steps.chunks_exact(heard.size(1)).map(<[f32]>::to_vec).collect(), Memory(channel, time, length)))
+        let steps: Tensor<i32> = steps.try_into().map_err(Error::new)?;
+        let steps = steps.iter().next().map_or(0, |steps| *steps as usize);
+        let all = heard.permuted(&[0, 2, 1]).to_vec();
+        let heard = all.chunks_exact(heard.size(1)).take(steps).map(<[f32]>::to_vec).collect();
+        Ok((heard, Memory(channel, time, length)))
     }
 
     /// The likeliest piece after `last` in one step of what was heard, and what the decoder remembers once it is

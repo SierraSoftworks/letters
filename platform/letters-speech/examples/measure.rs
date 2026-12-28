@@ -52,11 +52,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(table, "{name}\t{}\t{}\t{}", want.join(" "), got.join(" "), heard.trim())?;
     }
     steps.sort();
-    let at = |part: f64| steps.get(((steps.len() as f64 * part) as usize).min(steps.len().saturating_sub(1)));
+    let at = |part: f64| {
+        let at = ((steps.len() as f64 * part) as usize).min(steps.len().saturating_sub(1));
+        steps.get(at).copied().unwrap_or_default()
+    };
     println!("{} recordings, {:.0?} of sound, {words} words", said.len().min(most), sound);
     println!("words wrong: {:.2}%", 100.0 * wrong as f64 / words.max(1) as f64);
     println!("time spent per second of sound: {:.3} s", spent.as_secs_f64() / sound.as_secs_f64().max(1e-9));
-    println!("a stretch took {:.0?} at the median, {:.0?} at 95%, {:.0?} at most", at(0.5), at(0.95), steps.last());
+    println!("a stretch took {:.0?} at the median, {:.0?} at 95%, {:.0?} at most", at(0.5), at(0.95), at(1.0));
     Ok(())
 }
 
