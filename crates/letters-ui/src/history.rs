@@ -463,7 +463,7 @@ fn compare(earlier: &Document, later: &Document) -> (Document, Differences) {
             None => found.sorts.push((block.id.clone(), Sort::Added)),
             Some(old) if *old == block => {}
             Some(old) => {
-                let [gone, came] = review::differing(old, block);
+                let [gone, came] = review::differing([*old], [block]);
                 let sort = match (gone.is_empty(), came.is_empty()) {
                     (true, false) => Sort::Gained(read(block, &came)),
                     (false, true) => {
@@ -738,9 +738,9 @@ fn deed(was: &[Option<Block>], is: &[Option<Block>], apart: bool) -> Deed {
         let empty = |block: &Block| Block::new(block.id.clone(), BlockKind::Paragraph);
         for (was, is) in differ() {
             let [lost, put] = match (was, is) {
-                (Some(was), Some(is)) => review::differing(was, is),
-                (Some(was), None) => review::differing(was, &empty(was)),
-                (None, Some(is)) => review::differing(&empty(is), is),
+                (Some(was), Some(is)) => review::differing([was], [is]),
+                (Some(was), None) => review::differing([was], [&empty(was)]),
+                (None, Some(is)) => review::differing([&empty(is)], [is]),
                 (None, None) => continue,
             };
             gone.extend(lost);

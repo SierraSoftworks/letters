@@ -13,9 +13,7 @@ use letters_editor::{
     Clip, Command, Editor, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture, Platform,
     PreviewEdit, Seek, Spot, TableEdit,
 };
-use letters_layout::{
-    CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Side as Version, Split, Syntax, Uncovered, WordList,
-};
+use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
     Align as TextAlign, Block, BlockId, BlockKind, Body, Change, Document, Mark, Marker, Note, NoteKind, Notes, Pos,
     Revision, Selection, Style, StyleFont,
@@ -2062,7 +2060,8 @@ impl EditorApp {
         // Before the page was first shown there is no width to lay a version out at.
         let open = self.margin.reviewing().filter(|_| self.column.1 > 0.0);
         let made = (self.column.1, self.layout.zoom(), self.editor.model().style(), self.palette);
-        self.review.follow(open, self.editor.doc(), self.editor.selection(), made);
+        let under = open.map(review::Under::Conflict);
+        self.review.follow(under, self.editor.doc(), self.editor.selection(), self.shaper.as_ref(), made);
     }
 
     /// Does what is asked about the conflicts: steps through them, puts the open one away, has its two
@@ -4823,14 +4822,9 @@ impl EditorApp {
         self.maths.follow(sheet.as_ref().map(|(source, _)| source), self.reduced_motion);
         self.margin.follow(selection);
         // The words in which the page's version of a block differs from the one held back.
-        for words in self.review.words() {
-            review::mark(
-                &self.layout.selection_in(words, viewport),
-                Version::Second,
-                &review::TONES,
-                self.scheme,
-                &mut list,
-            );
+        let (differ, (look, tones)) = self.review.words();
+        for words in differ {
+            review::mark(&self.layout.selection_in(words, viewport), look, tones, self.scheme, &mut list);
         }
         for (passage, open) in self.margin.commented() {
             notes::mark(&self.layout.selection_in(&passage, viewport), open, self.scheme, &mut list);

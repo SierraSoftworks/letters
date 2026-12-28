@@ -14,7 +14,7 @@ use accesskit::Role;
 use letters_assist::{Answer, Asked, LONGEST_PASSAGE, LONGEST_SECTION, Said, Trouble};
 use letters_editor::{Command, Hand, Key, KeyEvent, Rewording};
 use letters_model::{Anchor, Block, BlockId, BlockKind, Body, Document, Model, Pos, ReplicaId, Run, Selection};
-use letters_render::{DisplayList, Item, Rect};
+use letters_render::{DisplayList, Item, Point, Rect};
 
 use crate::cards;
 use crate::color::{resolve, same};
@@ -44,13 +44,13 @@ pub(crate) const CARD: &str = "asking";
 /// Clay, the assistant's own colour wherever it shows: solid, then its ink, ground, lines and tint.
 pub(crate) const CLAY: Ink = same(217, 119, 87);
 pub(crate) const INK: Ink = Ink { light: Rgba::new(156, 69, 39, 255), dark: Rgba::new(240, 171, 146, 255) };
-const PRESSED: Ink = same(201, 102, 70);
-const GROUND: Ink = Ink { light: Rgba::new(253, 243, 238, 255), dark: Rgba::new(53, 38, 31, 255) };
-const LINE: Ink = Ink { light: Rgba::new(226, 163, 140, 255), dark: Rgba::new(143, 86, 67, 255) };
-const SOFT: Ink = Ink { light: Rgba::new(217, 119, 87, 43), dark: Rgba::new(217, 119, 87, 61) };
+pub(crate) const PRESSED: Ink = same(201, 102, 70);
+pub(crate) const GROUND: Ink = Ink { light: Rgba::new(253, 243, 238, 255), dark: Rgba::new(53, 38, 31, 255) };
+pub(crate) const LINE: Ink = Ink { light: Rgba::new(226, 163, 140, 255), dark: Rgba::new(143, 86, 67, 255) };
+pub(crate) const SOFT: Ink = Ink { light: Rgba::new(217, 119, 87, 43), dark: Rgba::new(217, 119, 87, 61) };
 /// The letter on the assistant's face, and the sign on a clay button.
 const ON_FACE: Ink = same(43, 17, 8);
-const ON_CLAY: Ink = same(255, 255, 255);
+pub(crate) const ON_CLAY: Ink = same(255, 255, 255);
 
 /// What can be asked with one press.
 const CHIPS: [&str; 3] = ["Other words", "What does this mean?", "More concise"];
@@ -813,6 +813,16 @@ pub(crate) fn face() -> Element<Message> {
     let letter = Element::text("C", TextStyle::control().size(tokens::TEXT_XS).weight(600)).fg(ON_FACE);
     let face = Element::row().width(FACE).height(FACE).radius(FACE / 2.0).bg(CLAY);
     face.align(Align::Center).justify(Justify::Center).decorative().child(letter)
+}
+
+/// The assistant's face drawn on the page, `size` large, with its left edge at `at` and its middle at that
+/// height.
+pub(crate) fn paint_face(at: Point, size: f32, shaper: &dyn TextShaper, scheme: Scheme, out: &mut DisplayList) {
+    let round = Rect::new(at.x, at.y - size / 2.0, size, size);
+    out.push(Item::Fill { rect: round, color: resolve(CLAY, scheme, 1.0), radius: size / 2.0 });
+    let letter = shaper.shape("C", &TextStyle::control().size(size * 0.5).weight(600), None);
+    let x = round.x + ((size - letter.size.width) / 2.0).round();
+    letter.paint(Point { x, y: at.y - (letter.size.height / 2.0).round() }, resolve(ON_FACE, scheme, 1.0), out);
 }
 
 /// Marks the lines of the passage that is asked about, under its text.
