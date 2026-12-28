@@ -4,6 +4,7 @@
 //!   and wordings they may put on the page.
 //! - [`Talk`] is what a chat about the whole document is asked, and [`Reply`] what came back: words, and
 //!   [`Change`]s to it, which are for the window to show and for the author to take.
+//! - [`Prompt`] asks for a passage of the document, and [`Piece`] is what was written, with its pictures.
 //! - [`Service`] is anything that answers. `anthropic::Claude` is the first, behind the `anthropic` feature.
 //! - [`Trouble`] is why there is no answer, in a sentence for the author.
 //!
@@ -15,8 +16,14 @@ use std::fmt;
 pub mod anthropic;
 #[cfg(feature = "anthropic")]
 mod desk;
+#[cfg(feature = "anthropic")]
+mod drawing;
+mod piece;
+#[cfg(feature = "anthropic")]
+mod studio;
 mod talk;
 
+pub use piece::{Picture, Piece, Prompt};
 pub use talk::{Change, Passage, Read, Reply, Talk, Turn};
 
 /// The most of a passage that is asked about at once, in bytes: the wordings that come back are as long, and
@@ -68,7 +75,7 @@ pub fn usual(models: &[Model]) -> Option<&Model> {
     models.iter().find(|model| model.usual)
 }
 
-/// Something that answers questions about a passage, and chats about the document.
+/// Something that answers questions about a passage, chats about the document and writes passages of it.
 pub trait Service {
     /// The models the author may pick from, the newest first. Asking for them also proves the key.
     fn models(&self) -> impl Future<Output = Result<Vec<Model>, Trouble>>;
@@ -84,6 +91,14 @@ pub trait Service {
         talk: &Talk,
         stopped: &dyn Fn() -> bool,
     ) -> impl Future<Output = Result<Reply, Trouble>>;
+
+    /// Writes the passage `prompt` asks for, in the same way. What was made for it is kept nowhere else.
+    fn write(
+        &self,
+        chosen: Option<&str>,
+        prompt: &Prompt,
+        stopped: &dyn Fn() -> bool,
+    ) -> impl Future<Output = Result<Piece, Trouble>>;
 }
 
 /// Why there is no answer. Its text is a sentence for the author.

@@ -13,12 +13,18 @@ workspace = true
 
 [features]
 # Claude through Anthropic's API. For the shell that makes the calls: the window needs only the words.
-anthropic = ["dep:anthropic", "dep:serde", "dep:serde_json"]
+anthropic = ["dep:anthropic", "dep:serde", "dep:serde_json", "dep:image", "dep:letters-fonts", "dep:letters-render", "dep:pulldown-cmark", "dep:resvg", "dep:skrifa"]
 
 [dependencies]
 anthropic = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+letters-fonts = { workspace = true, optional = true }
+letters-render = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
 
 [dev-dependencies]
 anthropic = { workspace = true, features = ["test-util"] }
