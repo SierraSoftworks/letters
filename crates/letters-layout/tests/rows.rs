@@ -214,13 +214,15 @@ fn a_loaded_picture_keeps_its_shape_in_the_box_its_figure_stores() {
     }
 }
 
+/// What one sheet that holds everything shows.
+fn on_paper(layout: &DocLayout) -> Vec<Item> {
+    let mut sheet = DisplayList::default();
+    layout.paint_page(&layout.paginate(&paper(WIDTH, 1.0e6)), 0, &mut sheet);
+    sheet.items
+}
+
 #[test]
 fn an_empty_caption_has_a_line_of_its_own_where_one_is_about_to_be_written() {
-    let sheet = |layout: &DocLayout| {
-        let mut sheet = DisplayList::default();
-        layout.paint_page(&layout.paginate(&paper(WIDTH, 1.0e6)), 0, &mut sheet);
-        sheet.items
-    };
     let below = |layout: &DocLayout| layout.caret(&Pos::new("z", 0)).unwrap().y;
     // What holds pictures and no caption, the block that is named to open its caption's line, and the block
     // its caption is written in.
@@ -234,7 +236,7 @@ fn an_empty_caption_has_a_line_of_its_own_where_one_is_about_to_be_written() {
         let mut model = Model::new(doc(vec![block, paragraph("z", PROSE)]), ReplicaId::from(1));
         let mut layout = laid(model.doc());
         let line = |layout: &DocLayout| layout.figure(&figure).unwrap().caption;
-        let (closed, printed) = (below(&layout), sheet(&layout));
+        let (closed, printed) = (below(&layout), on_paper(&layout));
         assert!(bottom(line(&layout)) > closed, "{name}: with no caption, its line lies over the block below");
 
         assert!(layout.set_caption_open(Some(&at.into())), "{name}: its line opens");
@@ -243,7 +245,7 @@ fn an_empty_caption_has_a_line_of_its_own_where_one_is_about_to_be_written() {
         let caret = layout.caret(&Pos::new(caption, 0)).unwrap();
         assert!(caret.y >= own.y && bottom(caret) <= bottom(own), "{name}: with the caption's caret on it: {caret:?}");
         assert!(!layout.set_caption_open(Some(&at.into())), "{name}: named again, nothing changes");
-        assert!(sheet(&layout) == printed, "{name}: a sheet shows the document, which has no such line");
+        assert!(on_paper(&layout) == printed, "{name}: a sheet shows the document, which has no such line");
         assert_eq!(below(&layout), open, "{name}: and the screen keeps it");
 
         let mut edit = |layout: &mut DocLayout, op: Op| {
@@ -258,6 +260,31 @@ fn an_empty_caption_has_a_line_of_its_own_where_one_is_about_to_be_written() {
         assert!(layout.set_caption_open(Some(&"z".into())), "{name}: a block that is no figure closes it");
         assert_eq!(below(&layout), closed, "{name}: and the figure is as tall as its pictures again");
     }
+}
+
+#[test]
+fn a_block_is_kept_room_on_the_screen_and_not_on_paper() {
+    let blocks = vec![paragraph("a", PROSE), paragraph("b", ""), paragraph("z", PROSE)];
+    let mut model = Model::new(doc(blocks), ReplicaId::from(1));
+    let mut layout = laid(model.doc());
+    let below = |layout: &DocLayout| layout.caret(&Pos::new("z", 0)).unwrap().y;
+    let (closed, printed, whole) = (below(&layout), on_paper(&layout), layout.height());
+
+    assert!(layout.set_room(Some((&"b".into(), 120.0))));
+    let own = layout.caret(&Pos::new("b", 0)).unwrap();
+    assert!(below(&layout) >= own.y + 120.0, "what is below moves down");
+    assert_eq!(layout.height() - whole, below(&layout) - closed, "and the page grows by as much");
+    assert!(!layout.set_room(Some((&"b".into(), 120.0))), "asked for again, nothing changes");
+    assert!(on_paper(&layout) == printed, "a sheet shows the document");
+
+    let open = below(&layout);
+    let change = model.apply(vec![Op::InsertText { at: Pos::new("a", 0), text: "Now. ".into() }]).unwrap();
+    layout.update(model.doc(), &Style::default(), WIDTH, Some(&change));
+    assert_eq!(below(&layout), open, "an edit elsewhere leaves it its room");
+
+    assert!(layout.set_room(None));
+    assert_eq!(below(&layout), closed);
+    assert!(!layout.set_room(Some((&"gone".into(), 120.0))), "a block that is not there moves nothing");
 }
 
 #[test]

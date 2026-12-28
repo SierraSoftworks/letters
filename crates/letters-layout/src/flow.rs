@@ -564,6 +564,8 @@ pub(crate) struct Leaf {
 
     pub y: f32,
     pub height: f32,
+    /// The least room it takes up, for what a window stands in its place.
+    pub least: f32,
     /// Whether `height` comes from a real layout and not an estimate.
     pub exact: bool,
     /// How many lines the leaf has. Known once `exact`.
@@ -585,7 +587,7 @@ pub(crate) struct Leaf {
 impl Leaf {
     /// The leaf's whole vertical extent, with the space above and the padding below.
     pub fn span(&self) -> (f32, f32) {
-        (self.y - self.top, self.y + self.height + self.bottom)
+        (self.y - self.top, self.y + self.height.max(self.least) + self.bottom)
     }
 
     /// Whether the leaf's text has its own box behind it.
