@@ -15,12 +15,11 @@ use crate::color::fade;
 use crate::element::Element;
 use crate::icon::{self, Icon};
 use crate::opening::{Request, date_called, day};
-use crate::style::{Align, Dir, Edges, Justify, Look, Ring, Sides};
+use crate::style::{Align, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
-use crate::theme::accent;
 use crate::threads::initials;
 use crate::tokens::{self, Color as Ink};
-use crate::widgets::{Button, Menu, MenuItem, Popover, Segmented, TextField};
+use crate::widgets::{Button, Menu, MenuItem, Popover, Segmented, Tabs, TextField};
 use crate::window::Message;
 
 const WIDTH: f32 = 700.0;
@@ -393,33 +392,11 @@ impl Share {
 
     /// The two lists as tabs: who may reach the document, and who did.
     fn tabs(&self) -> Element<Message> {
-        let tab = |said: &'static str, tab: Tab| {
-            let shown = self.tab == tab;
-            let (ink, under) = match shown {
-                true => (tokens::FG, accent().base),
-                false => (tokens::FG_MUTED, fade(tokens::LINE, 0.0)),
-            };
-            Element::row()
-                .padding(Edges::xy(tokens::SPACE_MD, tokens::SPACE_SM))
-                .border(Edges::bottom(2.0), under)
-                .fg(ink)
-                .hover(Look::bg(tokens::NEUTRAL_SOFT))
-                .ring(Ring::Outline(2.0))
-                .role(Role::Tab)
-                .label(said)
-                .selected(shown)
-                .focusable()
-                .on_press(send(Sharing::Tab(tab)))
-                .child(Element::text(said, TextStyle::control().weight(if shown { 600 } else { 400 })))
-        };
-        Element::row()
-            .role(Role::TabList)
-            .label("Share")
-            .border(Edges::bottom(1.0), tokens::LINE)
-            .arrows(Dir::Row)
-            .one_stop()
-            .child(tab("Access", Tab::Access))
-            .child(tab("Activity", Tab::Activity))
+        let tabs = [("Access", Tab::Access), ("Activity", Tab::Activity)];
+        let tabs = tabs
+            .into_iter()
+            .fold(Tabs::new("Share"), |tabs, (said, tab)| tabs.tab(said, self.tab == tab, send(Sharing::Tab(tab))));
+        tabs.into()
     }
 
     /// Who reached the document through a share, once the server has said.

@@ -20,7 +20,7 @@ use crate::cards;
 use crate::color::{resolve, same};
 use crate::element::{Cursor, Element, Paint};
 use crate::icon;
-use crate::settings::Setting;
+use crate::settings::{Section, Setting};
 use crate::style::{Align, Edges, Justify, Look, Ring};
 use crate::text::{TextShaper, TextStyle};
 use crate::threads::FACE;
@@ -416,7 +416,9 @@ impl Asks {
                 let (said, tall) = set.said(&why.to_string(), tokens::FG);
                 parts.push((said.role(Role::Alert), tall));
                 let does = match why {
-                    Trouble::Key | Trouble::Model => Some(("Open Settings", Message::Settings(Setting::Show))),
+                    Trouble::Key | Trouble::Model => {
+                        Some(("Open Settings", Message::Settings(Setting::Show(Section::Assistant))))
+                    }
                     Trouble::TooLong | Trouble::Declined => None,
                     _ => Some(("Try again", Message::Assist(Asking::Again))),
                 };

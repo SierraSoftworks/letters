@@ -26,7 +26,7 @@ use crate::icon::{self, Icon};
 use crate::opening;
 use crate::review::{self, Reviewing, Suggested};
 use crate::revising;
-use crate::settings::Setting;
+use crate::settings::{Section, Setting};
 use crate::style::{Align, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
 use crate::tokens;
@@ -925,7 +925,9 @@ impl Chats {
                 let says = said(&says).label(says.as_str());
                 let says = if *why == Trouble::Stopped { says.fg(tokens::FG_MUTED) } else { says.role(Role::Alert) };
                 let does = match why {
-                    Trouble::Key | Trouble::Model => Some(("Open Settings", Message::Settings(Setting::Show))),
+                    Trouble::Key | Trouble::Model => {
+                        Some(("Open Settings", Message::Settings(Setting::Show(Section::Assistant))))
+                    }
                     Trouble::TooLong | Trouble::Declined => None,
                     _ => Some(("Try again", send(Chatting::Retry))),
                 };

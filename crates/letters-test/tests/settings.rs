@@ -13,10 +13,15 @@ fn letter() -> Harness {
     Harness::doc("# Roof repairs\n\nHarland Roofing sent a quote.\n")
 }
 
-/// A letter with the settings open over it.
-fn settings() -> Harness {
+/// The tabs of the settings.
+const APPEARANCE: &str = "Appearance";
+const WRITING: &str = "Writing";
+const TRUST: &str = "Privacy and trust";
+
+/// A letter with one tab of the settings open over it.
+fn settings(tab: &str) -> Harness {
     let mut window = letter();
-    window.key("Mod+,").assert_open(Role::Dialog, "Settings");
+    window.settings(tab);
     window
 }
 
@@ -37,16 +42,14 @@ fn sources(mine: &[&str]) -> Vec<TrustedSource> {
     [fixed].into_iter().chain(mine).collect()
 }
 
-/// The settings of a shell that keeps trust and a dictionary, over a letter the person trusts, in a window
-/// tall enough to show all of them.
-fn kept() -> Harness {
+/// One tab of the settings of a shell that keeps trust and a dictionary, over a letter the person trusts.
+fn kept(tab: &str) -> Harness {
     let mut window = letter();
-    window.resize(1280.0, 1600.0);
     window.ui().set_trusted_folders(folders(&FOLDERS));
     window.ui().set_trusted_sources(sources(&[MINE]));
     window.ui().set_document_trusted(true);
     window.ui().set_user_words(WORDS);
-    window.key("Mod+,").assert_open(Role::Dialog, "Settings");
+    window.settings(tab);
     window
 }
 
@@ -97,42 +100,54 @@ fn the_settings_open_from_the_menu_or_the_keyboard_and_change_nothing_by_being_l
 fn each_setting_is_handed_to_the_shell_as_it_is_made() {
     let nothing = Settings::default();
     // What the person does in the dialog, and what they have then set.
-    let cases: [(&str, Act, Settings); 6] = [
+    let cases: [(&str, &str, Act, Settings); 7] = [
         (
             "a theme",
+            APPEARANCE,
             |window| _ = window.click(Role::Button, "Dark"),
             Settings { appearance: Appearance::Dark, ..nothing.clone() },
         ),
         (
             "an accent",
+            APPEARANCE,
             |window| _ = window.click(Role::Button, "Green"),
             Settings { accent: Some(GREEN), ..nothing.clone() },
         ),
         (
             "a colour of their own",
+            APPEARANCE,
             |window| _ = window.click(Role::TextInput, "Accent colour").key("Mod+A").type_text("6D4AFF").key("Enter"),
             Settings { accent: Some([0x6d, 0x4a, 0xff]), ..nothing.clone() },
         ),
         (
             "a name",
+            WRITING,
             |window| _ = window.click(Role::TextInput, "Your name").type_text(" Ada Lovelace").key("Enter"),
             Settings { name: Some("Ada Lovelace".into()), ..nothing.clone() },
         ),
         (
             "a name, left by moving on",
+            WRITING,
             |window| _ = window.click(Role::TextInput, "Your name").type_text("Ada").key("Tab"),
             Settings { name: Some("Ada".into()), ..nothing.clone() },
         ),
         (
+            "a name, left by turning to another tab",
+            WRITING,
+            |window| _ = window.click(Role::TextInput, "Your name").type_text("Ada").click(Role::Tab, APPEARANCE),
+            Settings { name: Some("Ada".into()), ..nothing.clone() },
+        ),
+        (
             "a language",
+            WRITING,
             |window| {
                 _ = window.click(Role::Button, "Language").click(Role::MenuItemCheckBox, "English (United Kingdom)")
             },
             Settings { language: Some("en-GB".into()), ..nothing.clone() },
         ),
     ];
-    for (name, set, expected) in cases {
-        let mut window = settings();
+    for (name, tab, set, expected) in cases {
+        let mut window = settings(tab);
         set(&mut window);
         assert_eq!(window.ui().take_requests(), [Request::Settings(expected.clone())], "{name}");
         assert_eq!(*window.ui().settings(), expected, "{name}");
@@ -142,17 +157,19 @@ fn each_setting_is_handed_to_the_shell_as_it_is_made() {
 
 #[test]
 fn what_is_typed_but_makes_no_sense_or_is_dropped_sets_nothing() {
-    let cases: [(&str, Act); 3] = [
-        ("no colour", |window| {
+    let cases: [(&str, &str, Act); 3] = [
+        ("no colour", APPEARANCE, |window| {
             _ = window.click(Role::TextInput, "Accent colour").key("Mod+A").type_text("green").key("Enter")
         }),
-        ("a colour, dropped", |window| {
+        ("a colour, dropped", APPEARANCE, |window| {
             _ = window.click(Role::TextInput, "Accent colour").key("Mod+A").type_text("#1f8a5b").key("Escape")
         }),
-        ("a name, dropped", |window| _ = window.click(Role::TextInput, "Your name").type_text("Ada").key("Escape")),
+        ("a name, dropped", WRITING, |window| {
+            _ = window.click(Role::TextInput, "Your name").type_text("Ada").key("Escape")
+        }),
     ];
-    for (name, typed) in cases {
-        let mut window = settings();
+    for (name, tab, typed) in cases {
+        let mut window = settings(tab);
         typed(&mut window);
         assert_eq!(window.ui().take_requests(), [], "{name}");
         assert_eq!(*window.ui().settings(), Settings::default(), "{name}");
@@ -164,7 +181,7 @@ fn the_languages_offered_are_the_kinds_of_english_and_those_the_shell_has() {
     let mut window = letter();
     window.ui().set_languages(["fr", "de-CH", "en-GB"]);
     window.ui().set_settings(Settings { language: Some("de-CH".into()), ..Settings::default() });
-    window.key("Mod+,").click(Role::Button, "Language");
+    window.settings(WRITING).click(Role::Button, "Language");
     let offered: Vec<_> = window.controls().into_iter().filter(|found| found.role == Role::MenuItemCheckBox).collect();
     let names: Vec<&str> = offered.iter().map(|found| found.name.as_str()).collect();
     let english = ["English (United States)", "English (United Kingdom)", "English (Australia)", "English (Canada)"];
@@ -209,14 +226,14 @@ fn a_window_is_drawn_in_the_accent_that_was_set() {
 fn usage_reports_are_switched_only_where_a_shell_sends_them() {
     const USAGE: &str = "Share anonymous usage reports";
     // A shell that sends none never says, and its window has no switch.
-    let mut window = settings();
-    assert!(window.find(Role::CheckBox, USAGE).is_none());
+    let mut window = settings(APPEARANCE);
+    assert!(window.find(Role::Tab, TRUST).is_none(), "nor a tab with nothing on it");
 
     let on = |window: &mut Harness| window.find(Role::CheckBox, USAGE).and_then(|found| found.toggled);
     for said in [true, false] {
         let mut window = letter();
         window.ui().set_usage_reports(said);
-        window.key("Mod+,");
+        window.settings(TRUST);
         assert_eq!(on(&mut window), Some(said));
         assert_eq!(window.ui().take_requests(), [], "{said}: the shell's word asks for nothing");
         // The switch shows at once, and the shell is asked to keep it.
@@ -238,7 +255,7 @@ fn what_a_shell_keeps_is_listed_only_once_it_has_said_it() {
         (Role::Button, "Add a folder"),
         (Role::TextInput, "Trust a source"),
         (Role::Button, "Stop trusting this document"),
-        (Role::Label, "DICTIONARY"),
+        (Role::Label, "You have added no words."),
     ];
     // What a shell says, and the one part the dialog then has.
     let cases: [(Act, Option<usize>); 6] = [
@@ -252,22 +269,28 @@ fn what_a_shell_keeps_is_listed_only_once_it_has_said_it() {
     for (at, (says, expected)) in cases.into_iter().enumerate() {
         let mut window = letter();
         says(&mut window);
-        window.key("Mod+,").assert_open(Role::Dialog, "Settings");
-        let shown: Vec<_> =
-            (0..parts.len()).filter(|&part| window.find(parts[part].0, parts[part].1).is_some()).collect();
+        let mut shown = Vec::new();
+        for tab in [WRITING, TRUST] {
+            window.key("Mod+,");
+            if window.find(Role::Tab, tab).is_some() {
+                window.click(Role::Tab, tab);
+                shown.extend((0..parts.len()).filter(|&part| window.find(parts[part].0, parts[part].1).is_some()));
+            }
+            window.key("Escape");
+        }
         assert_eq!(shown, Vec::from_iter(expected), "case {at}");
         assert_eq!(window.ui().take_requests(), [], "case {at}: the shell's word asks for nothing");
     }
 
-    let mut window = kept();
+    let expected = ["~/Letters", "~/Work", &format!("{FIXED}, set by your administrator"), MINE];
+    assert_eq!(rows(&mut kept(TRUST)), expected);
     // Words stand as a person reads a list of them, whatever their capitals.
-    let expected = ["~/Letters", "~/Work", &format!("{FIXED}, set by your administrator"), MINE, "soffit", "Zorvex"];
-    assert_eq!(rows(&mut window), expected);
+    assert_eq!(rows(&mut kept(WRITING)), ["soffit", "Zorvex"]);
 
     // The empty lines of a dictionary file are no words.
     let mut window = letter();
     window.ui().set_user_words(["", " soffit ", "  "]);
-    window.key("Mod+,");
+    window.settings(WRITING);
     assert_eq!(rows(&mut window), ["soffit"]);
 }
 
@@ -304,7 +327,7 @@ fn what_a_shell_keeps_is_asked_of_it_and_changes_when_it_answers() {
         ),
     ];
     for (act, request, gone) in cases {
-        let mut window = kept();
+        let mut window = kept(TRUST);
         let before = rows(&mut window);
         act(&mut window);
         assert_eq!(window.ui().take_requests(), std::slice::from_ref(&request));
@@ -320,7 +343,7 @@ fn what_a_shell_keeps_is_asked_of_it_and_changes_when_it_answers() {
     }
 
     // The way out of a document's trust goes once the shell says the document is held again.
-    let mut window = kept();
+    let mut window = kept(TRUST);
     window.ui().set_document_trusted(false);
     assert!(window.find(Role::Button, "Stop trusting this document").is_none());
 }
@@ -329,13 +352,12 @@ fn what_a_shell_keeps_is_asked_of_it_and_changes_when_it_answers() {
 fn something_too_long_for_its_list_is_cut_short_and_can_still_be_removed() {
     const LONG: &str = "~/Work/Harland Roofing/Quotes and invoices/2026/Autumn/Sent to the insurer";
     let mut window = letter();
-    window.resize(1280.0, 1600.0);
     window.ui().set_trusted_folders(vec![TrustedFolder { path: "/long".into(), shown: LONG.into() }]);
     window.ui().set_trusted_sources(vec![TrustedSource {
         source: format!("https://{}.example.org/", "a".repeat(90)),
         fixed: true,
     }]);
-    window.key("Mod+,");
+    window.settings(TRUST);
 
     let dialog = window.find(Role::Dialog, "Settings").expect("the dialog").bounds;
     for list in ["Trusted folders", "Trusted sources"] {
@@ -348,7 +370,7 @@ fn something_too_long_for_its_list_is_cut_short_and_can_still_be_removed() {
 
 #[test]
 fn a_source_an_administrator_set_has_nothing_to_remove_it_with() {
-    let mut window = kept();
+    let mut window = kept(TRUST);
     assert!(window.find(Role::Button, &format!("Stop trusting {MINE}")).is_some());
     assert!(window.find(Role::Button, &format!("Stop trusting {FIXED}")).is_none());
     let row = window.find(Role::ListItem, &format!("{FIXED}, set by your administrator"));
@@ -359,7 +381,7 @@ fn a_source_an_administrator_set_has_nothing_to_remove_it_with() {
 fn a_source_that_was_asked_for_is_answered_under_its_field() {
     const WHY: &str = "\u{201c}img example\u{201d} is not an address Letters can load pictures from.";
     let typed = |window: &mut Harness| window.find(Role::TextInput, "Trust a source").and_then(|field| field.value);
-    let mut window = kept();
+    let mut window = kept(TRUST);
 
     // Nothing typed is nothing to ask.
     assert!(window.find(Role::Button, "Trust").is_some_and(|button| button.disabled));
@@ -389,13 +411,13 @@ fn a_source_that_was_asked_for_is_answered_under_its_field() {
     window.ui().set_trusted_sources(sources(&[MINE]));
     assert_eq!(typed(&mut window).as_deref(), Some("cdn.example"));
     // What was typed and never asked for goes with the dialog.
-    window.key("Escape").key("Mod+,");
+    window.key("Escape").settings(TRUST);
     assert_eq!(typed(&mut window).as_deref().unwrap_or_default(), "");
 }
 
 #[test]
 fn a_word_of_the_persons_own_is_taken_out_at_once_and_the_shell_is_told() {
-    let mut window = kept();
+    let mut window = kept(WRITING);
     window.click(Role::Button, "Remove soffit");
     assert_eq!(window.ui().take_requests(), [Request::ForgetWord("soffit".into())]);
     assert!(!rows(&mut window).iter().any(|row| row == "soffit"));
@@ -403,7 +425,7 @@ fn a_word_of_the_persons_own_is_taken_out_at_once_and_the_shell_is_told() {
     assert!(window.platform.learned.is_empty(), "nothing is learned by it");
 
     // By the keyboard the next word is in reach at once, with no way back through the dialog.
-    let mut window = kept();
+    let mut window = kept(WRITING);
     tab_to(&mut window, "Remove soffit");
     window.key("Enter");
     assert_eq!(window.ui().take_requests(), [Request::ForgetWord("soffit".into())]);
@@ -411,15 +433,36 @@ fn a_word_of_the_persons_own_is_taken_out_at_once_and_the_shell_is_told() {
 }
 
 #[test]
-fn settings_taller_than_the_window_scroll_to_what_the_keyboard_reaches() {
-    let mut window = kept();
-    window.resize(1280.0, 600.0);
+fn a_tab_taller_than_the_window_scrolls_to_what_the_keyboard_reaches() {
+    let mut window = kept(TRUST);
+    window.resize(1280.0, 500.0);
     let dialog = window.find(Role::Dialog, "Settings").expect("the dialog").bounds;
-    assert!(dialog.y >= 0.0 && dialog.y + dialog.height <= 600.0, "the dialog stays inside the window");
-    let last = |window: &mut Harness| window.find(Role::Button, "Remove Zorvex").expect("the last word").bounds;
+    assert!(dialog.y >= 0.0 && dialog.y + dialog.height <= 500.0, "the dialog stays inside the window");
+    let last = |window: &mut Harness| window.find(Role::TextInput, "Trust a source").expect("the last field").bounds;
     assert!(last(&mut window).y > dialog.y + dialog.height, "the last of it starts out of view");
 
-    tab_to(&mut window, "Remove Zorvex");
+    tab_to(&mut window, "Trust a source");
     let last = last(&mut window);
     assert!(last.y >= dialog.y && last.y + last.height <= dialog.y + dialog.height, "{last:?} in {dialog:?}");
+}
+
+#[test]
+fn the_tabs_stay_put_and_the_arrow_keys_move_between_them() {
+    let mut window = kept(APPEARANCE);
+    let place = |window: &mut Harness| window.find(Role::Tab, APPEARANCE).expect("the first tab").bounds.y;
+    let chosen = |window: &mut Harness| {
+        let tabs = window.controls().into_iter().filter(|found| found.role == Role::Tab);
+        Vec::from_iter(tabs.filter(|found| found.selected == Some(true)).map(|found| found.name))
+    };
+    let before = place(&mut window);
+    tab_to(&mut window, APPEARANCE);
+    for tab in [WRITING, TRUST] {
+        window.key("Right").key("Enter");
+        assert_eq!(chosen(&mut window), [tab]);
+        assert!(window.focused().is_some_and(|found| found.name == tab), "the keyboard stays on the tab");
+        assert_eq!(place(&mut window), before, "{tab}");
+    }
+    // Opened again, the settings start with the first.
+    window.key("Escape").key("Mod+,");
+    assert_eq!(chosen(&mut window), [APPEARANCE]);
 }

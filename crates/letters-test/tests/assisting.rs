@@ -50,7 +50,7 @@ fn nothing_of_it_shows_until_it_is_switched_on() {
     assert!(!shows(&mut window, Role::Button, "Turn AI on"));
     window.key("Mod+Shift+P").type_text("ask");
     assert!(!shows(&mut window, Role::ListBoxOption, "Ask"), "the palette does not list it");
-    window.key("Escape").key("Mod+,");
+    window.key("Escape").settings("Assistant");
     assert!(!shows(&mut window, Role::Button, "Remove the key"));
 
     window.click(Role::Switch, SWITCH);
@@ -61,14 +61,14 @@ fn nothing_of_it_shows_until_it_is_switched_on() {
     // A shell that has none says nothing of it.
     let mut window = Harness::doc(TEXT);
     window.key("Mod+,");
-    assert!(!shows(&mut window, Role::Switch, SWITCH));
+    assert!(!shows(&mut window, Role::Tab, "Assistant"));
 }
 
 #[test]
 fn a_key_is_handed_on_once_and_kept_only_until_it_is_taken() {
     let mut window = window(true, Assistant::default());
     assert!(!offered(&mut window), "there is no key yet");
-    window.key("Mod+,").click(Role::PasswordInput, KEY).type_text(" sk-ant-1 ").key("Enter").key("Enter");
+    window.settings("Assistant").click(Role::PasswordInput, KEY).type_text(" sk-ant-1 ").key("Enter").key("Enter");
     assert_eq!(asked(&mut window), [Request::ConnectAssistant(Password::new("sk-ant-1"))]);
 
     let why = "The API key was not accepted.";
@@ -88,7 +88,7 @@ fn a_key_is_handed_on_once_and_kept_only_until_it_is_taken() {
 #[test]
 fn the_model_is_the_most_recent_sonnet_unless_another_is_picked() {
     let mut window = window(true, connected());
-    window.key("Mod+,").click(Role::Button, "Model");
+    window.settings("Assistant").click(Role::Button, "Model");
     window.click(Role::MenuItemCheckBox, "Claude Opus 5.6");
     assert_eq!(window.ui().settings().model.as_deref(), Some("claude-opus-5-6"));
     window.click(Role::Button, "Model").click(Role::MenuItemCheckBox, "Most recent Sonnet (now Claude Sonnet 5.6)");
@@ -106,8 +106,10 @@ fn the_models_are_asked_for_when_they_are_about_to_be_offered() {
     ];
     for (what, on, assistant, expected) in cases {
         let mut window = window(on, assistant);
-        assert_eq!(asked(&mut window), [], "{what}: nothing is asked before Settings is open");
+        assert_eq!(asked(&mut window), [], "{what}: nothing is asked before they are");
         window.key("Mod+,");
+        assert_eq!(asked(&mut window), [], "{what}: nor while another tab is open");
+        window.click(Role::Tab, "Assistant");
         assert_eq!(asked(&mut window), expected, "{what}");
     }
 }
@@ -123,7 +125,7 @@ fn a_document_with_a_password_keeps_it_out_until_the_person_lets_it_in() {
         assert!(!shows(&mut window, Role::Button, says), "the question goes once it is answered");
         assert_eq!(offered(&mut window), on);
         // The answer can be changed in the settings.
-        window.key("Mod+,").click(Role::Switch, "In this document").key("Escape");
+        window.settings("Assistant").click(Role::Switch, "In this document").key("Escape");
         assert_eq!(asked(&mut window), [Request::AssistantHere(!on)]);
         assert_eq!(offered(&mut window), !on);
     }
@@ -137,6 +139,6 @@ fn a_server_s_owner_can_rule_it_out() {
     window.ui().set_assistant_here(ruled_out);
     assert!(!offered(&mut window));
     assert!(!shows(&mut window, Role::Button, "Turn AI on"), "there is nothing to ask");
-    window.key("Mod+,");
+    window.settings("Assistant");
     assert!(!shows(&mut window, Role::Switch, "In this document"));
 }

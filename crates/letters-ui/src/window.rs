@@ -73,7 +73,7 @@ use crate::review::{self, Review, Reviewing, Shown};
 use crate::safe::{self, Safe, SafeMode, Safely};
 use crate::seen::{Seeing, Seen};
 use crate::servers::{Server, Servers, SignIn, Signing};
-use crate::settings::{self, Dialog, Setting, Settings};
+use crate::settings::{self, Dialog, Section, Setting, Settings};
 use crate::sharing::{Share, Shared, Sharing};
 use crate::shortcuts;
 use crate::spelling::Spelling;
@@ -2952,7 +2952,7 @@ impl EditorApp {
             Act::Password => (self.protecting.offered() && self.writes()).then_some(Message::Protect(Protect::Show))?,
             // Only where the shell signs in to servers.
             Act::Servers => self.servers.offered().then_some(Message::Servers(Signing::Show))?,
-            Act::Settings => Message::Settings(Setting::Show),
+            Act::Settings => Message::Settings(Setting::Show(Section::default())),
             Act::Zoom(step) => Message::Settings(Setting::Zoom(step.from(&self.settings)?)),
             Act::PageSetup => Message::Styles(Styling::PageSetup),
             Act::Language => Message::Written(Writing::Show),
@@ -5034,7 +5034,7 @@ impl EditorApp {
         let notice = notice.then(|| {
             let said = "Letters shares anonymous usage reports. You can turn this off in Settings.";
             let said = Element::paragraph(said, TextStyle::control().size(tokens::TEXT_SM)).fg(tokens::FG_MUTED);
-            let settings = Button::new("Settings").small().on_press(Message::Settings(Setting::Show));
+            let settings = Button::new("Settings").small().on_press(Message::Settings(Setting::Show(Section::Trust)));
             let line = Element::row().height(1.0).bg(tokens::LINE).decorative();
             let row = Element::row()
                 .align(Align::Center)
@@ -5871,8 +5871,11 @@ impl EditorApp {
         let more = more.separator();
         let servers = MenuItem::new("Servers").icon(icon::CLOUD).on_select(Message::Servers(Signing::Show));
         let more = if self.servers.offered() { more.item(servers) } else { more };
-        let more =
-            more.item(MenuItem::new("Settings").icon(icon::SETTINGS).on_select(Message::Settings(Setting::Show)));
+        let more = more.item(
+            MenuItem::new("Settings")
+                .icon(icon::SETTINGS)
+                .on_select(Message::Settings(Setting::Show(Section::default()))),
+        );
 
         // The forms of the bar, from the widest. Once the layout has said which fits, only that one is built.
         let forms = [
@@ -6753,7 +6756,7 @@ impl EditorApp {
                 self.edit(platform, |editor, platform| editor.run(Command::DismissReference, platform));
             }
             Message::Settings(message) => {
-                if matches!(message, Setting::Show) {
+                if matches!(message, Setting::Show(_)) && !self.dialog.open {
                     self.undialog();
                 }
                 // Whether usage is reported is the shell's to keep.

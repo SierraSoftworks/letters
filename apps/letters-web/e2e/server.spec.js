@@ -183,13 +183,15 @@ test("a word and a source of pictures a person adds in one browser are theirs in
     const ada = await server.browser(browser, "ada");
     const made = await ada.request.post("/api/v1/spaces/family/documents", { data: { name: "Minutes" }, headers: { origin: server.url } });
     const { id } = await made.json();
-    const settings = async (page) => {
+    const settings = async (page, name) => {
       await page.keyboard.press("ControlOrMeta+,");
+      const tab = await page.getByRole("tab", { name }).boundingBox();
+      await page.mouse.click(tab.x + tab.width / 2, tab.y + tab.height / 2);
       return page.getByRole("dialog", { name: "Settings" });
     };
     const first = await open(ada, id);
     await learn(first, "Zorvex");
-    const field = await (await settings(first)).getByRole("textbox", { name: "Trust a source" }).boundingBox();
+    const field = await (await settings(first, "Privacy and trust")).getByRole("textbox", { name: "Trust a source" }).boundingBox();
     await first.mouse.click(field.x + field.width / 2, field.y + field.height / 2);
     await first.keyboard.type("img.example.org");
     await first.keyboard.press("Enter");
@@ -197,9 +199,10 @@ test("a word and a source of pictures a person adds in one browser are theirs in
 
     // Another browser of theirs has kept nothing: what it lists is the account's.
     const next = await open(await server.browser(browser, "ada"), id);
-    const dialog = await settings(next);
-    for (const name of ["Zorvex", "https://img.example.org/"]) {
+    for (const [tab, name] of [["Writing", "Zorvex"], ["Privacy and trust", "https://img.example.org/"]]) {
+      const dialog = await settings(next, tab);
       await expect(dialog.getByRole("listitem", { name })).toBeAttached();
+      await next.keyboard.press("Escape");
     }
     expect(await next.evaluate(() => window.blocked)).toEqual([]);
   } finally {

@@ -15,7 +15,7 @@ use crate::settings::{Setting, quiet, row};
 use crate::style::{Align, Edges};
 use crate::text::TextStyle;
 use crate::tokens;
-use crate::widgets::{Button, SidePanel, TextField};
+use crate::widgets::{Button, TextField};
 use crate::window::Message;
 
 /// The tallest a list grows before it scrolls.
@@ -108,13 +108,12 @@ impl Kept {
         }
     }
 
-    /// The part of the dialog about trust, if the shell said anything of it.
-    pub fn trust(&self) -> Option<Element<Message>> {
+    /// The settings about trust, as far as the shell said anything of it.
+    pub fn trust(&self) -> Vec<Element<Message>> {
         let document = self.document.filter(|trusted| *trusted).map(|_| document());
         let folders = self.folders.as_deref().map(folders);
         let sources = self.sources.as_deref().map(|sources| self.sources(sources));
-        let rows: Vec<_> = document.into_iter().chain(folders).chain(sources).collect();
-        (!rows.is_empty()).then(|| section("Trust", rows))
+        document.into_iter().chain(folders).chain(sources).collect()
     }
 
     /// The sources, and the field that adds one.
@@ -152,7 +151,7 @@ impl Kept {
     }
 }
 
-/// The part of the dialog about the person's own words, once the shell has said them.
+/// The person's own words, once the shell has said them.
 pub(crate) fn dictionary(words: &BTreeSet<String>) -> Element<Message> {
     // As a person reads a list of words: a capital is no reason to come first.
     let mut words: Vec<&String> = words.iter().collect();
@@ -162,8 +161,7 @@ pub(crate) fn dictionary(words: &BTreeSet<String>) -> Element<Message> {
         entry(None, word, None, Some(take))
     });
     let about = "Words you added with \u{201c}Add to my dictionary\u{201d}. They are right in every document.";
-    let words = row("Your words", list("Your words", rows.collect(), "You have added no words."), Some(about));
-    section("Dictionary", vec![words])
+    row("Your words", list("Your words", rows.collect(), "You have added no words."), Some(about))
 }
 
 /// The way out of the trust that the bar over a held document gives.
@@ -193,10 +191,6 @@ fn folders(folders: &[TrustedFolder]) -> Element<Message> {
         .child(list("Trusted folders", rows.collect(), "You trust no folder yet."))
         .child(Element::row().child(add));
     row("Folders", control, Some("Every document in these folders, and in the folders inside them, opens trusted."))
-}
-
-fn section(name: &str, rows: Vec<Element<Message>>) -> Element<Message> {
-    Element::column().child(SidePanel::section(name)).child(Element::column().gap(tokens::SPACE_MD).children(rows))
 }
 
 /// A list in a frame, which scrolls once it is long, or a line that says it is empty. It is as wide as its

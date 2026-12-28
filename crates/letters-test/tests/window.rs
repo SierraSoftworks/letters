@@ -1161,7 +1161,7 @@ fn a_word_taken_out_of_the_persons_own_is_marked_again() {
     rest(&mut window);
     assert!(waves(&mut window).is_empty(), "the person's own word is right");
 
-    window.key("Mod+,").click(Role::Button, "Remove Zorvex").key("Escape");
+    window.settings("Writing").click(Role::Button, "Remove Zorvex").key("Escape");
     rest(&mut window);
     assert_eq!(waves(&mut window).len(), 2, "the name is marked wherever it stands");
 }

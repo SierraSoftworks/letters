@@ -27,6 +27,7 @@ test("what the person sets is still theirs after the page is loaded again", asyn
   await click(page, "Settings", "menuitem");
   await click(page, "Dark");
   await click(page, "Green");
+  await click(page, "Writing", "tab");
   await click(page, "Your name", "textbox");
   await page.keyboard.type("Ada Lovelace");
   await page.keyboard.press("Enter");

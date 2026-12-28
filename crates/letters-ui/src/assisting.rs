@@ -12,11 +12,11 @@ use crate::element::{Cursor, Element};
 use crate::icon;
 use crate::opening::Request;
 use crate::protecting::Password;
-use crate::settings::{Setting, Settings, quiet, row, select, switch};
+use crate::settings::{Section, Setting, Settings, quiet, row, select, switch};
 use crate::style::{Align, Edges, Justify, Ring};
 use crate::text::TextStyle;
 use crate::tokens;
-use crate::widgets::{Banner, Button, Menu, MenuItem, SidePanel, TextField, Tone};
+use crate::widgets::{Banner, Button, Menu, MenuItem, TextField, Tone};
 use crate::window::Message;
 
 const SWITCH: &str = "Writing assistant";
@@ -104,7 +104,7 @@ impl Assisting {
     pub fn asks(&mut self, message: &Setting, settings: &Settings) -> Option<Request> {
         match message {
             // The models to pick from are asked for once they are about to be offered, and not before.
-            Setting::Show => {
+            Setting::Show(Section::Assistant) => {
                 let listed = self.assistant.as_ref().is_some_and(|assistant| !assistant.models.is_empty());
                 (settings.assistant && self.key().is_some() && !listed).then_some(Request::AssistantModels)
             }
@@ -163,7 +163,7 @@ impl Assisting {
             rows.push(row("Privacy", said, None));
         }
         let rows = Element::column().gap(tokens::SPACE_MD).children(rows);
-        Some(Element::column().child(SidePanel::section("Assistant")).child(rows))
+        Some(rows)
     }
 
     /// How the document that is open stands to it, where there is something to say.
