@@ -64,6 +64,8 @@ pub(crate) enum Act {
     Comment,
     /// Asks the writing assistant about the selection.
     Ask,
+    /// Opens the chat with the writing assistant, or puts it away.
+    Chat,
     /// Opens the note after the one that is open, or the one before it. With none open, the nearest to
     /// the caret that way.
     Note {
@@ -193,7 +195,7 @@ const fn callout(name: &'static str, also: &'static str, edit: CalloutEdit) -> E
 
 /// Every command, in the order the palette lists them: what belongs to the thing the caret is on comes
 /// first. Names are told apart by the list, so no two are the same.
-pub(crate) static ENTRIES: [Entry; 115] = [
+pub(crate) static ENTRIES: [Entry; 116] = [
     entry("Conflict", "Keep this version", "choose page later settle resolve", Act::Review(Reviewing::Keep)),
     entry("Conflict", "Use the other version", "choose held back earlier trade swap", Act::Review(Reviewing::Use)),
     entry("Conflict", "Close conflict", "leave undecided later", Act::Review(Reviewing::Close)),
@@ -254,6 +256,7 @@ pub(crate) static ENTRIES: [Entry; 115] = [
     entry("Format", "Link", "url address", Act::Link),
     entry("Format", "Comment", "note", Act::Comment),
     entry("Format", "Ask", "assistant claude passage question reword ai", Act::Ask),
+    entry("View", "Chat with Claude", "assistant ai talk review proofread", Act::Chat),
     run("Insert", "Table", "grid", Command::InsertTable { rows: 3, columns: 3 }),
     entry("Insert", "Image", "picture photo figure", Act::Pictures),
     run("Insert", "Callout", "box note", Command::SetBlock(BlockKind::callout(Tone::Info))),
@@ -317,7 +320,7 @@ const PRIMARY_ALT: Modifiers = Modifiers { primary: true, shift: false, alt: tru
 
 /// The keys the window binds itself, for what is no command of the editor's. Where a command has two, the
 /// second is the one a Mac's menus write: there the system keeps Cmd with H to hide the application.
-static KEYS: [(KeyEvent, Act); 28] = [
+static KEYS: [(KeyEvent, Act); 29] = [
     (
         KeyEvent { key: Key::F(7), mods: Modifiers { primary: false, shift: false, alt: false } },
         Act::Misspelling { back: false },
@@ -348,6 +351,7 @@ static KEYS: [(KeyEvent, Act); 28] = [
     (KeyEvent { key: Key::Char('k'), mods: PRIMARY }, Act::Link),
     (KeyEvent { key: Key::Char('m'), mods: PRIMARY_ALT }, Act::Comment),
     (KeyEvent { key: Key::Char('a'), mods: PRIMARY_ALT }, Act::Ask),
+    (KeyEvent { key: Key::Char('c'), mods: PRIMARY_ALT }, Act::Chat),
     (KeyEvent { key: Key::PageDown, mods: PRIMARY_ALT }, Act::Note { back: false }),
     (KeyEvent { key: Key::PageUp, mods: PRIMARY_ALT }, Act::Note { back: true }),
     (KeyEvent { key: Key::Char(','), mods: PRIMARY }, Act::Settings),

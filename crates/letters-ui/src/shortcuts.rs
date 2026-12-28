@@ -69,7 +69,9 @@ pub(crate) fn groups(keymap: &Keymap, mac: bool, (application, assists): (bool, 
     if let Some(key) = commands::shortcut(&Act::Palette, keymap, mac) {
         add("View", line("Commands", vec![key]));
     }
-    let fits = |act: &Act| (application || !commands::of_application(act)) && (assists || *act != Act::Ask);
+    let fits = |act: &Act| {
+        (application || !commands::of_application(act)) && (assists || !matches!(act, Act::Ask | Act::Chat))
+    };
     for (group, name, act) in commands::listed().filter(|(.., act)| fits(act)) {
         let keys: Vec<String> = match act {
             // Every key an editor's command has: redo has two outside a Mac.

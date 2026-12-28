@@ -69,7 +69,8 @@ const SHORTEST: f32 = 160.0;
 /// The dots that show it is thinking: how large, how far apart, how long a round of theirs takes, and how
 /// often they are drawn.
 const DOT: f32 = 5.0;
-const DOTS: f32 = 24.0;
+pub(crate) const DOTS: f32 = 24.0;
+const DOTS_WIDTH: f32 = 3.0 * DOT + 2.0 * tokens::SPACE_XS;
 const ROUND_MS: u64 = 1200;
 const STEP_MS: u64 = 33;
 
@@ -161,9 +162,7 @@ pub(crate) struct Asks {
     asked: u64,
     /// What signs the assistant's edits in this session.
     replica: Option<ReplicaId>,
-    /// How far into a round the dots are, and when they began.
-    round: u64,
-    since: Option<u64>,
+    thinking: Thinking,
     /// Whether the person asked for less motion.
     pub still: bool,
 }
@@ -238,7 +237,7 @@ impl Asks {
             return Does::Nothing;
         }
         self.asked += 1;
-        (self.round, self.since) = (0, None);
+        self.thinking = Thinking::default();
         thread.ask(self.asked, question, model)
     }
 
@@ -314,12 +313,7 @@ impl Asks {
     /// Steps the dots. Returns when they want to be drawn next.
     pub fn animate(&mut self, now_ms: u64) -> Option<u64> {
         let waits = self.thread.as_ref().is_some_and(|thread| matches!(thread.turn, Turn::Waits { .. }));
-        if !waits || self.still {
-            self.since = None;
-            return None;
-        }
-        self.round = now_ms.saturating_sub(*self.since.get_or_insert(now_ms)) % ROUND_MS;
-        Some(now_ms + STEP_MS)
+        self.thinking.step(waits && !self.still, now_ms)
     }
 
     /// The card beside the page, in a page area `room` tall, and how tall it stands.
@@ -386,8 +380,7 @@ impl Asks {
             }
             Turn::Waits { question, .. } => {
                 parts.push(set.said(question, tokens::FG_MUTED));
-                let round = if self.still { ROUND_MS / 2 } else { self.round };
-                let dots = Element::canvas(Rc::new(Dots { round })).width(width).height(DOTS).passive().decorative();
+                let dots = self.thinking.dots(self.still).width(width);
                 // It holds the keyboard while the author waits: what they type next is not for the page.
                 let dots = Element::row().key("thinking").role(Role::Status).label("Thinking").child(dots);
                 parts.push((if thread.waiting { dots.takes_focus() } else { dots }, DOTS));
@@ -831,6 +824,32 @@ pub(crate) fn mark(lines: &[Rect], scheme: Scheme, out: &mut DisplayList) {
         out.push(Item::Fill { rect: *line, color: resolve(SOFT, scheme, 1.0), radius: 0.0 });
         let under = Rect::new(line.x, line.y + line.height - 1.5, line.width, 1.5);
         out.push(Item::Fill { rect: under, color: resolve(CLAY, scheme, 1.0), radius: 0.0 });
+    }
+}
+
+/// The dots that show the assistant is thinking.
+#[derive(Default)]
+pub(crate) struct Thinking {
+    /// How far into a round they are, and when they began.
+    round: u64,
+    since: Option<u64>,
+}
+
+impl Thinking {
+    /// Steps the dots while they move. Returns when they want to be drawn next.
+    pub fn step(&mut self, moves: bool, now_ms: u64) -> Option<u64> {
+        if !moves {
+            self.since = None;
+            return None;
+        }
+        self.round = now_ms.saturating_sub(*self.since.get_or_insert(now_ms)) % ROUND_MS;
+        Some(now_ms + STEP_MS)
+    }
+
+    /// The dots, at the left of the room they are given.
+    pub fn dots(&self, still: bool) -> Element<Message> {
+        let round = if still { ROUND_MS / 2 } else { self.round };
+        Element::canvas(Rc::new(Dots { round })).width(DOTS_WIDTH).height(DOTS).passive().decorative()
     }
 }
 

@@ -14,18 +14,32 @@ pub const WIDTH: f32 = 344.0;
 pub struct SidePanel<M> {
     title: String,
     aside: Option<String>,
+    actions: Vec<Element<M>>,
     on_close: Option<M>,
     children: Vec<Element<M>>,
+    foot: Option<Element<M>>,
 }
 
 impl<M> SidePanel<M> {
     pub fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), aside: None, on_close: None, children: Vec::new() }
+        Self { title: title.into(), aside: None, actions: Vec::new(), on_close: None, children: Vec::new(), foot: None }
     }
 
     /// A few quiet words at the end of the head, such as how much the panel lists.
     pub fn aside(mut self, aside: impl Into<String>) -> Self {
         self.aside = Some(aside.into());
+        self
+    }
+
+    /// A small button in the head, before the one that closes the panel.
+    pub fn action(mut self, action: impl Into<Element<M>>) -> Self {
+        self.actions.push(action.into());
+        self
+    }
+
+    /// What stays at the foot of the panel while the rest scrolls.
+    pub fn foot(mut self, foot: impl Into<Element<M>>) -> Self {
+        self.foot = Some(foot.into());
         self
     }
 
@@ -60,8 +74,11 @@ impl<M> From<SidePanel<M>> for Element<M> {
         if let Some(aside) = panel.aside {
             head = head.child(Element::text(aside, TextStyle::control().size(tokens::TEXT_SM)).fg(tokens::FG_MUTED));
         }
-        if let Some(message) = panel.on_close {
-            head = head.child(Button::icon_only(icon::X, "Close").subtle().small().on_press(message));
+        let close =
+            panel.on_close.map(|message| Button::icon_only(icon::X, "Close").subtle().small().on_press(message));
+        if close.is_some() || !panel.actions.is_empty() {
+            let buttons = Element::row().gap(tokens::SPACE_2XS).children(panel.actions);
+            head = head.child(buttons.children(close.map(Element::from)));
         }
         let body = Element::column()
             .grow(1.0)
@@ -77,5 +94,6 @@ impl<M> From<SidePanel<M>> for Element<M> {
             .label(panel.title)
             .child(head)
             .child(body)
+            .children(panel.foot)
     }
 }

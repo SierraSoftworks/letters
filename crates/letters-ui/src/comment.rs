@@ -189,18 +189,41 @@ impl Written {
 }
 
 impl Written {
-    /// The field as the window shows it, set as [`Desk`] says. `look` is the colour of selected text and
-    /// what shapes the words of an empty field, `named` the field's name and those words, and Enter sends
-    /// `submit`.
+    /// The field of a comment as the window shows it, set as [`Desk`] says. `look` is the colour of selected
+    /// text and what shapes the words of an empty field, `named` the field's name and those words, and Enter
+    /// sends `submit`.
     pub fn field(
+        &self,
+        desk: Desk,
+        look: (Color, &dyn TextShaper),
+        named: (&str, &str),
+        submit: Noting,
+    ) -> Element<Message> {
+        let sends = Sends { wrote: |asked| Message::Note(Noting::Wrote(asked)), submit: Message::Note(submit) };
+        let (field, size) = self.bare(desk, look, named, sends);
+        field
+            .width(size.width + 2.0 * PADDING.0 + 2.0)
+            .height(size.height + 2.0 * PADDING.1 + 2.0)
+            .padding(Edges::xy(PADDING.0, PADDING.1))
+            .border(Edges::all(1.0), tokens::LINE_STRONG)
+            .radius(tokens::RADIUS_CONTROL)
+            .bg(tokens::SURFACE)
+            .hover(Look::NONE.with_border(mix(tokens::LINE_STRONG, tokens::FG, 0.3)))
+            .focused(Look::NONE.with_border(accent().focus()))
+            .ring(Ring::Field)
+    }
+
+    /// The same field without a frame, for one that shares its frame with something else, and its size.
+    pub fn bare(
         &self,
         desk: Desk,
         (selection, shaper): (Color, &dyn TextShaper),
         named: (&str, &str),
-        submit: Noting,
-    ) -> Element<Message> {
+        sends: Sends,
+    ) -> (Element<Message>, Size) {
         let shown = self.show(desk.layout, desk.width, selection, hint(named.1, shaper));
-        field(shown, named, Rc::new(keys(desk.keys)), submit)
+        let size = shown.size;
+        (field(shown, named, Rc::new(keys(desk.keys)), sends), size)
     }
 }
 
@@ -291,14 +314,20 @@ fn hint(says: &str, shaper: &dyn TextShaper) -> Shaped {
     shaper.shape(says, &TextStyle::control().size(tokens::TEXT_SM), None)
 }
 
+/// What a field sends: for what is done in it, and for Enter.
+pub(crate) struct Sends {
+    pub wrote: fn(Writing) -> Message,
+    pub submit: Message,
+}
+
 /// The field as the window shows it: `shown` is what is written in it, `label` its name and `says` what
-/// it says while it is empty. `keys` are the keys it uses, and Enter sends `submit`.
-fn field(shown: Shown, (label, says): (&str, &str), keys: Rc<Keymap>, submit: Noting) -> Element<Message> {
-    let wrote = |asked: Writing| Message::Note(Noting::Wrote(asked));
+/// it says while it is empty. `keys` are the keys it uses.
+fn field(shown: Shown, (label, says): (&str, &str), keys: Rc<Keymap>, sends: Sends) -> Element<Message> {
+    let Sends { wrote, submit } = sends;
     let keyed = move |event: &KeyEvent| {
         let plain = !event.mods.primary && !event.mods.alt && !event.mods.shift;
         if event.key == Key::Enter && plain {
-            return Some(Message::Note(submit.clone()));
+            return Some(submit.clone());
         }
         keys.command(event).map(|_| wrote(Writing::Key(event.clone())))
     };
@@ -309,15 +338,8 @@ fn field(shown: Shown, (label, says): (&str, &str), keys: Rc<Keymap>, submit: No
     };
     let (size, caret, plain, empty) = (shown.size, shown.caret, shown.plain.clone(), shown.hint.is_some());
     let mut field = Element::canvas(Rc::new(shown))
-        .width(size.width + 2.0 * PADDING.0 + 2.0)
-        .height(size.height + 2.0 * PADDING.1 + 2.0)
-        .padding(Edges::xy(PADDING.0, PADDING.1))
-        .border(Edges::all(1.0), tokens::LINE_STRONG)
-        .radius(tokens::RADIUS_CONTROL)
-        .bg(tokens::SURFACE)
-        .hover(Look::NONE.with_border(mix(tokens::LINE_STRONG, tokens::FG, 0.3)))
-        .focused(Look::NONE.with_border(accent().focus()))
-        .ring(Ring::Field)
+        .width(size.width)
+        .height(size.height)
         .cursor(Cursor::Text)
         .role(Role::TextInput)
         .label(label)
