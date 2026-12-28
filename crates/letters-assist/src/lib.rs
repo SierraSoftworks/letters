@@ -2,6 +2,8 @@
 //!
 //! - [`Asked`] is a question about a passage, and [`Answer`] what came back: words for the author to read,
 //!   and wordings they may put on the page.
+//! - [`Talk`] is what a chat about the whole document is asked, and [`Reply`] what came back: words, and
+//!   [`Change`]s to it, which are for the window to show and for the author to take.
 //! - [`Service`] is anything that answers. `anthropic::Claude` is the first, behind the `anthropic` feature.
 //! - [`Trouble`] is why there is no answer, in a sentence for the author.
 //!
@@ -11,6 +13,11 @@ use std::fmt;
 
 #[cfg(feature = "anthropic")]
 pub mod anthropic;
+#[cfg(feature = "anthropic")]
+mod desk;
+mod talk;
+
+pub use talk::{Change, Passage, Read, Reply, Talk, Turn};
 
 /// The most of a passage that is asked about at once, in bytes: the wordings that come back are as long, and
 /// several are asked for.
@@ -61,13 +68,22 @@ pub fn usual(models: &[Model]) -> Option<&Model> {
     models.iter().find(|model| model.usual)
 }
 
-/// Something that answers questions about a passage.
+/// Something that answers questions about a passage, and chats about the document.
 pub trait Service {
     /// The models the author may pick from, the newest first. Asking for them also proves the key.
     fn models(&self) -> impl Future<Output = Result<Vec<Model>, Trouble>>;
 
     /// Answers `asked` with the model `chosen` names, or with the most recent of the usual class.
     fn ask(&self, chosen: Option<&str>, asked: &Asked) -> impl Future<Output = Result<Answer, Trouble>>;
+
+    /// Answers what was said in a chat, with the same model as [`Service::ask`]. It takes several requests,
+    /// and once `stopped` says so no more are made.
+    fn talk(
+        &self,
+        chosen: Option<&str>,
+        talk: &Talk,
+        stopped: &dyn Fn() -> bool,
+    ) -> impl Future<Output = Result<Reply, Trouble>>;
 }
 
 /// Why there is no answer. Its text is a sentence for the author.
@@ -87,6 +103,8 @@ pub enum Trouble {
     Declined,
     /// The passage is longer than can be asked about.
     TooLong,
+    /// The author stopped it.
+    Stopped,
     /// The service answered in a way that cannot be used. What it said goes to whoever debugs.
     Failed,
 }
@@ -102,6 +120,7 @@ impl fmt::Display for Trouble {
             Self::Slow => "The assistant took too long to answer. Try again.",
             Self::Declined => "The assistant declined to answer this question.",
             Self::TooLong => "This passage is too long to ask about at once. Select a shorter one.",
+            Self::Stopped => "Stopped.",
             Self::Failed => "The assistant could not answer. Try again.",
         })
     }
