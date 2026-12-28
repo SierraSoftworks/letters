@@ -5,12 +5,13 @@
 //! network, so none is for the UI thread.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use letters_assist::anthropic::transport::{AttemptOptions, Body, HttpClient, TransportError, http, sleep_fn};
 use letters_assist::anthropic::{ADDRESS, Claude};
-use letters_assist::{Answer, Asked, Model, Service, Trouble};
+use letters_assist::{Answer, Asked, Model, Reply, Service, Talk, Trouble};
 use letters_ui::Assistant;
 use serde_json::json;
 use ureq::{Agent, Error, Timeout};
@@ -55,6 +56,12 @@ impl Connected {
     /// Answers `asked` with the model of this id, or with the most recent of the usual class.
     pub fn ask(&self, model: Option<&str>, asked: &Asked) -> Result<Answer, Trouble> {
         pollster::block_on(self.claude.ask(model, asked))
+    }
+
+    /// Answers what was said in a chat, with the same model. It takes several requests, and none is made after
+    /// `stop` is set.
+    pub fn talk(&self, model: Option<&str>, talk: &Talk, stop: &AtomicBool) -> Result<Reply, Trouble> {
+        pollster::block_on(self.claude.talk(model, talk, &|| stop.load(Ordering::Relaxed)))
     }
 
     /// What a window is told of it, with the `models` that are known.

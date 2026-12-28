@@ -44,12 +44,16 @@ enabled = false
 
 ## Writing assistant
 
-Off until you turn it on, in the desktop app. Select a passage and press Ask to ask Claude about it. A
-wording it offers goes in only when you choose it, and the document's history says who wrote it.
+Off until you turn it on, in the desktop app. The document's history says what Claude wrote, and what it wrote
+can be taken out again.
 
+- **Ask.** Select a passage and press Ask. A wording it offers goes in only when you choose it.
+- **Chat.** The button under the page opens a chat about the whole document. On Approve its changes wait until
+  you choose, one by one. On Auto they go straight onto the page. Chats are kept until you close the document.
 - **Key.** It uses your own Anthropic API key, which the system's keychain keeps.
 - **`model`.** Left out, the most recent Sonnet your key can use.
-- **What is sent.** Your question, the passage and the section around it, and only when you ask. In a
+- **What is sent.** Your question, with the passage and the section around it, or in a chat what Claude looks
+  up in the document. Nothing is sent before you ask, and your comments and the history never are. In a
   document with a password it stays off until you turn it on there. The owner of a server can turn it off for
   every document kept on it.
 
