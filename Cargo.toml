@@ -27,9 +27,10 @@ letters-sync = { path = "crates/letters-sync" }
 letters-assist = { path = "crates/letters-assist" }
 letters-lookup = { path = "crates/letters-lookup" }
 letters-test = { path = "crates/letters-test" }
-# The crates with unsafe code. Only the desktop shell may name the first, and only the server the second.
+# The crates with unsafe code. Only the desktop shell may name the first and the last, and only the server the second.
 letters-frame = { path = "platform/letters-frame" }
 letters-guard = { path = "platform/letters-guard" }
+letters-speech = { path = "platform/letters-speech" }
 
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -156,6 +157,10 @@ wayland-client = "0.31"
 # Loaded when a window turns out to be a Wayland one, as winit does: nothing links against it.
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 memmap2 = "0.9"
+# Runs the speech model of dictation, in Rust alone. It is given no model but the one Letters downloads.
+rten = { version = "0.28", default-features = false, features = ["mmap", "onnx_format"] }
+rten-tensor = "0.28"
+realfft = "3"
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 # Puts the icon, the version and the manifest into the Windows program, with the system's own compiler.
 winresource = { version = "0.1", default-features = false }
