@@ -36,10 +36,11 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
     BinaryType, Blob, BlobPropertyBag, CanvasRenderingContext2d, ClipboardEvent, CompositionEvent, DragEvent, Element,
     Event, EventTarget, File, FileList, HtmlAnchorElement, HtmlCanvasElement, HtmlElement, HtmlIFrameElement,
-    HtmlInputElement, HtmlTextAreaElement, ImageData, KeyboardEvent, MediaQueryList, MouseEvent, PointerEvent, Url,
-    WebSocket, WheelEvent, Window, Worker, WorkerOptions, WorkerType,
+    HtmlInputElement, HtmlTextAreaElement, ImageData, KeyboardEvent, MediaQueryList, MouseEvent, PointerEvent,
+    StorageEvent, Url, WebSocket, WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
+use self::assistant::{Assisting, Work};
 use crate::browser::{self, Browser};
 use crate::chosen::{self, Want};
 use crate::faces::{self, Face};
@@ -47,6 +48,8 @@ use crate::input::{Around, Clipboard, Dom, Finger, Gesture, Held, Reply, TextInp
 use crate::mirror::{Act, Mirror, Page};
 use crate::page;
 use zeroize::Zeroizing;
+
+mod assistant;
 
 /// The distance one line of a mouse wheel scrolls, in logical pixels.
 const WHEEL_LINE: f32 = 40.0;
@@ -158,6 +161,8 @@ pub struct Shell {
     uncovered: Vec<Uncovered>,
     /// What waits for such files that are on their way, to be told whether any came.
     awaited: Vec<(Vec<Extra>, Arrived)>,
+    /// The writing assistant, for the person who switched it on.
+    assisting: Assisting,
     /// How many files the exports are writing.
     exporting: u32,
     /// Whether a PDF is being made for the person to print.
@@ -403,6 +408,7 @@ impl Shell {
                 fonts: Chosen::default(),
                 uncovered: Vec::new(),
                 awaited: Vec::new(),
+                assisting: Assisting::new(server.as_ref().is_some_and(|server| !server.assistant)),
                 exporting: 0,
                 printing: false,
                 printed: None,
@@ -584,14 +590,21 @@ impl Shell {
         })?;
         hear(&shell, &window, "pagehide", |shell, _: Event| shell.keep_seen(false))?;
         // Another tab of the editor may have added to the person's words, kept another default style, or
-        // changed their settings.
-        hear(&shell, &window, "storage", |shell, _: Event| {
+        // changed their settings. It may also have connected an AI service, or let one go.
+        hear(&shell, &window, "storage", |shell, event: StorageEvent| {
             shell.view.set_user_words(shell.platform.user_words());
             shell.view.set_default_style(shell.platform.default_style());
             let settings = shell.platform.settings();
             if *shell.view.settings() != settings {
                 follow(&mut shell.view, settings);
                 shell.fit();
+                shell.follow_assistant();
+            }
+            let key = event.key().unwrap_or_default();
+            if key.starts_with(browser::TRIED) {
+                shell.reseek_assistant();
+            } else if key.starts_with(browser::HERE) {
+                shell.assist_here();
             }
         })?;
         for setting in [&dark_mode, &less_motion].into_iter().flatten() {
@@ -647,9 +660,9 @@ impl Shell {
     /// Shows `document` in place of the one on screen.
     pub fn open(&mut self, document: Document) {
         self.view = view(document, &mut self.platform, self.mac);
-        self.backed();
         self.go_offline();
         (self.kept, self.identity, self.server) = (self.view.edits(), None, None);
+        self.backed();
         self.linked.clear();
         (self.session, self.written, self.rested) = (None, self.kept, None);
         self.save_state = SaveState::default();
@@ -784,19 +797,12 @@ impl Shell {
         if let Some(exporter) = &self.exporter {
             return exporter.clone();
         }
-        let (window, base) = (self.window.clone(), self.base.clone());
-        // A browser remembers a module it could not fetch, so another try asks under another address.
-        let again = Some(self.refetches).filter(|tries| *tries > 0).map(|tries| format!("?again={tries}"));
+        let (window, base, tries) = (self.window.clone(), self.base.clone(), self.refetches);
         let exporter = future_to_promise(async move {
-            let module = format!("{base}export.js{}", again.unwrap_or_default());
-            let module = Url::new_with_base(&module, &window.location().href()?)?;
-            let exporter = load(&module.href()).await?;
-            // The editor has fetched these already, so the browser has them at hand.
-            let fonts = browser::files(&window, &urls(&base, "fonts", &letters_fonts::FILES)).await?;
-            let maths = browser::files(&window, &urls(&base, "maths", &letters_math::FONT_FILES)).await?;
-            let files =
-                |files: Vec<Vec<u8>>| -> Array { files.iter().map(|file| Uint8Array::from(&file[..])).collect() };
-            call(&exporter, "fonts", &Array::of2(&files(fonts), &files(maths)))?;
+            let exporter = fetched_module(&window, &base, "export.js", tries).await?;
+            let fonts = files_of(&window, &base, "fonts", &letters_fonts::FILES).await?;
+            let maths = files_of(&window, &base, "maths", &letters_math::FONT_FILES).await?;
+            call(&exporter, "fonts", &Array::of2(&fonts, &maths))?;
             Ok(exporter)
         });
         self.exporter.insert(exporter).clone()
@@ -918,7 +924,9 @@ impl Shell {
             let mut shell = shell.borrow_mut();
             let made = match &exporter {
                 Ok(exporter) => {
-                    shell.hand_backups(exporter);
+                    let mut handed = mem::take(&mut shell.handed);
+                    shell.hand_backups(exporter, &mut handed);
+                    shell.handed = handed;
                     call(exporter, function, &asked).map(JsCast::unchecked_into).map_err(|error| said(&error))
                 }
                 Err(error) => {
@@ -953,8 +961,8 @@ impl Shell {
         })
     }
 
-    /// Hands a window that was just made the faces that back up the fonts and the word lists, as far as
-    /// they were fetched. What the window before it lacked is no longer asked about.
+    /// Tells a window that was just made of the assistant, and hands it the faces that back up the fonts and
+    /// the word lists, as far as they were fetched. What the window before it lacked is no longer asked about.
     fn backed(&mut self) {
         self.uncovered.clear();
         // Another document's fonts are none of this one's. The library's list holds for the page.
@@ -970,6 +978,7 @@ impl Shell {
                 self.view.add_word_list(list, &file);
             }
         }
+        self.assist_window();
     }
 
     /// Asks what the window showed that it lacks something for, and fetches that: the word list of a
@@ -1226,17 +1235,17 @@ impl Shell {
         }
     }
 
-    /// Hands the exports the files a document needed, as far as they were fetched since it was last handed
-    /// any.
-    fn hand_backups(&mut self, exporter: &JsValue) {
+    /// Hands a module the files a document needed, as far as they were fetched since it was last handed any:
+    /// `handed` are those it has.
+    fn hand_backups(&self, module: &JsValue, handed: &mut Vec<Extra>) {
         let new: Vec<(Extra, Array)> = self
             .fetched()
-            .filter(|(extra, _)| !self.handed.contains(extra))
+            .filter(|(extra, _)| !handed.contains(extra))
             .map(|(extra, file)| (extra, Array::of2(&extra.file().1.into(), &Uint8Array::from(&file[..]))))
             .collect();
         for (extra, asked) in new {
-            match call(exporter, "backup", &asked) {
-                Ok(_) => self.handed.push(extra),
+            match call(module, "backup", &asked) {
+                Ok(_) => handed.push(extra),
                 Err(error) => web_sys::console::error_1(&error),
             }
         }
@@ -1392,7 +1401,7 @@ impl Shell {
                         match file.and_then(|file| shell.show_file(&name, &file)) {
                             Ok(()) => {
                                 shell.lock = Some(Locked { key, protection });
-                                shell.view.set_protected(Some(true));
+                                shell.offer_password();
                             }
                             Err(why) => shell.say(format!("\u{201c}{name}\u{201d} could not be opened: {why}.")),
                         }
@@ -1441,6 +1450,7 @@ impl Shell {
             Some(server) => (server.space.is_some() && server.role.edits()).then_some(server.protection.is_some()),
         };
         self.view.set_protected(protected);
+        self.assist_here();
     }
 
     /// Gives a server's document a password, another one, or none. The server is handed the new key and
@@ -1575,7 +1585,7 @@ impl Shell {
     fn relock(&mut self, password: Option<Password>) {
         let Some(password) = password else {
             self.lock = None;
-            self.view.set_protected(Some(false));
+            self.offer_password();
             return self.save();
         };
         // Every new password has a new key under it, so that the old password opens nothing written since.
@@ -1587,7 +1597,7 @@ impl Shell {
             match made.map(|made| (Uint8Array::new(&made.get(0)).to_vec(), made.get(1).as_string())) {
                 Ok((key, Some(protection))) => {
                     shell.lock = Some(Locked { key: Zeroizing::new(key), protection });
-                    shell.view.set_protected(Some(true));
+                    shell.offer_password();
                     shell.save();
                 }
                 Ok((_, None)) => shell.view.refuse_password("The document could not be protected."),
@@ -1899,7 +1909,18 @@ impl Shell {
                     follow(&mut self.view, settings);
                     self.view.set_dark(self.dark());
                     self.keep_settings();
+                    self.follow_assistant();
                 }
+                Request::ConnectAssistant { key, .. } => self.connect_assistant(key),
+                Request::CancelAssistant => self.give_up_connecting(),
+                Request::AssistantModels => self.refresh_models(),
+                Request::DisconnectAssistant => self.disconnect_assistant(),
+                Request::AssistantHere(allowed) => self.allow_assistant_here(allowed),
+                Request::Ask { number, asked } => self.ask_about(number, &asked),
+                Request::Chat { number, talk } => self.chat(number, &talk),
+                Request::StopChat(number) => self.stop_work(Work::Chat(number)),
+                Request::Write { number, prompt } => self.write_passage(number, &prompt),
+                Request::StopWrite(number) => self.stop_work(Work::Passage(number)),
                 // The window has dropped the word already, and the person's other tabs hear of it from the
                 // browser's storage.
                 Request::LookUp { word, accent } => self.look_up(word, accent),
@@ -2502,8 +2523,10 @@ impl Shell {
             if renamed {
                 server.name.clone_from(&now.name);
                 shell.called(&now.name);
-                shell.arrived();
             }
+            shell.rule_assistant(!now.assistant);
+            shell.seek_assistant(false);
+            shell.arrived();
         });
     }
 
@@ -2767,6 +2790,9 @@ impl Shell {
         self.fit();
         self.account = Some(theirs);
         self.keep_settings();
+        // Only someone the server knows has an assistant here.
+        self.assist_window();
+        self.follow_assistant();
         alone.into_iter().for_each(|word| self.tell_word(word, true));
     }
 
@@ -3614,6 +3640,21 @@ fn keep(page: &web_sys::Document, url: &str, name: &str) -> Result<(), JsValue> 
 fn said(error: &JsValue) -> String {
     let message = error.dyn_ref::<js_sys::Error>().map(|error| String::from(error.message()));
     message.or_else(|| error.as_string()).unwrap_or_else(|| "it failed without saying why".to_owned())
+}
+
+/// The module called `name` beside the wasm, which could not be fetched as often as `tries` says.
+async fn fetched_module(window: &Window, base: &str, name: &str, tries: u32) -> Result<JsValue, JsValue> {
+    // A browser remembers a module it could not fetch, so another try asks under another address.
+    let again = Some(tries).filter(|tries| *tries > 0).map(|tries| format!("?again={tries}"));
+    let module = format!("{base}{name}{}", again.unwrap_or_default());
+    load(&Url::new_with_base(&module, &window.location().href()?)?.href()).await
+}
+
+/// The files called `names` for such a module. The editor has fetched them already, so the browser has them at
+/// hand.
+async fn files_of(window: &Window, base: &str, folder: &str, names: &[&str]) -> Result<Array, JsValue> {
+    let files = browser::files(window, &urls(base, folder, names)).await?;
+    Ok(files.iter().map(|file| Uint8Array::from(&file[..])).collect())
 }
 
 /// Calls a function that a module exports.

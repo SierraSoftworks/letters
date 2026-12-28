@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
+use letters_assist::{Able, Provider};
 use letters_editor::{Clip, Picture, Platform, block_id};
 use letters_model::Style;
 use letters_render::image::Image;
@@ -182,6 +183,13 @@ const LANGUAGE: &str = "letters.language";
 const ZOOM: &str = "letters.zoom";
 const PAGE_WIDTH: &str = "letters.page-width";
 const STATS: &str = "letters.stats";
+const ASSISTANT: &str = "letters.assistant";
+const SERVICE: &str = "letters.assistant.service";
+const MODEL: &str = "letters.assistant.model";
+/// What the keys start with that hold what a model can do, before the id of its service, and whether the
+/// writing assistant may be asked about a document with a password, before the document's id.
+pub const TRIED: &str = "letters.assistant.tried.";
+pub const HERE: &str = "letters.assistant.here.";
 
 pub struct Browser {
     performance: Performance,
@@ -412,8 +420,15 @@ impl Browser {
             },
             // Only "off" hides the writing stats.
             hide_stats: kept(STATS).as_deref() == Some("off"),
-            // This shell has no writing assistant to keep anything of.
-            ..Settings::default()
+            // Only "on" switches the writing assistant on.
+            assistant: kept(ASSISTANT).as_deref() == Some("on"),
+            // A page reaches no service that runs on the person's own computer.
+            service: kept(SERVICE)
+                .and_then(|service| Provider::of(&service))
+                .filter(|service| !service.near())
+                .unwrap_or_default(),
+            model: kept(MODEL),
+            address: None,
         }
     }
 
@@ -440,12 +455,48 @@ impl Browser {
             (ZOOM, settings.zoom.map(|zoom| zoom.to_string())),
             (PAGE_WIDTH, page_width),
             (STATS, settings.hide_stats.then(|| "off".to_owned())),
+            (ASSISTANT, settings.assistant.then(|| "on".to_owned())),
+            (SERVICE, (settings.service != Provider::default()).then(|| settings.service.id().to_owned())),
+            (MODEL, settings.model.clone()),
         ];
         for (key, set) in keys {
             let _ = match set {
                 Some(set) => storage.set_item(key, &set),
                 None => storage.remove_item(key),
             };
+        }
+    }
+
+    /// What was found that the model chosen at an AI service can do, with its id. `None` is the most recent of
+    /// the usual class.
+    pub fn tried(&self, service: Provider) -> Option<(Option<String>, Able)> {
+        let kept = self.storage.as_ref()?.get_item(&format!("{TRIED}{}", service.id())).ok().flatten()?;
+        serde_json::from_str(&kept).ok()
+    }
+
+    /// Keeps it, so that a model is tried once. The person's other tabs hear by it that the service is connected.
+    pub fn keep_tried(&self, service: Provider, tried: &(Option<String>, Able)) {
+        if let (Some(storage), Ok(tried)) = (&self.storage, serde_json::to_string(tried)) {
+            let _ = storage.set_item(&format!("{TRIED}{}", service.id()), &tried);
+        }
+    }
+
+    pub fn forget_tried(&self, service: Provider) {
+        if let Some(storage) = &self.storage {
+            let _ = storage.remove_item(&format!("{TRIED}{}", service.id()));
+        }
+    }
+
+    /// Whether the writing assistant may be asked about the document `id`, which has a password, where the
+    /// person has said.
+    pub fn assistant_here(&self, id: &str) -> Option<bool> {
+        let kept = self.storage.as_ref()?.get_item(&format!("{HERE}{id}")).ok().flatten()?;
+        Some(kept == "on")
+    }
+
+    pub fn keep_assistant_here(&self, id: &str, allowed: bool) {
+        if let Some(storage) = &self.storage {
+            let _ = storage.set_item(&format!("{HERE}{id}"), if allowed { "on" } else { "off" });
         }
     }
 

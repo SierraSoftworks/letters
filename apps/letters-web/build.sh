@@ -33,9 +33,12 @@ rm -rf dist
 "$bindgen" "$wasm" --target web --no-typescript --out-name letters --out-dir dist \
   --remove-name-section --remove-producers-section
 # The exports are a module of their own, which the editor fetches when the person first prints or saves a copy.
-cargo build -p letters-web --example export --profile web --target wasm32-unknown-unknown
-"$bindgen" "${wasm%/*}/examples/export.wasm" --target web --no-typescript --out-name export --out-dir dist \
-  --remove-name-section --remove-producers-section
+# So is what asks the AI services, for the person who connects one to the writing assistant.
+for module in export assist; do
+  cargo build -p letters-web --example "$module" --profile web --target wasm32-unknown-unknown
+  "$bindgen" "${wasm%/*}/examples/$module.wasm" --target web --no-typescript --out-name "$module" --out-dir dist \
+    --remove-name-section --remove-producers-section
+done
 cargo run --quiet -p letters-web --example page -- www/index.html > dist/index.html
 cp www/start.js www/unlock.js dist/
 # The word lists of Thai, Lao, Khmer and Burmese, which a document in one of them fetches.

@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use letters_api::{
     Allows, CreatedLink, Entry, Error, Grant, Grantee, NewDocument, NewLink, Person, Role, Shares, paths,
 };
+use letters_server::assistant::Line;
 use letters_server::config::Config;
 use letters_server::fetch::Roots;
 use letters_server::pages::editor::Editor;
@@ -132,6 +133,12 @@ impl Server {
     pub fn fetching(name: &str, sources: &[String], roots: Roots) -> Self {
         let trusting = |at: &Path| format!("{}\n[trust]\nsources = {sources:?}\n", sound(at));
         Self::over(Scratch::new(name), &trusting, |app| app.with_roots(roots))
+    }
+
+    /// A server whose settings end in `more`, and which finds every AI service at `address`.
+    pub fn assisting(name: &str, more: &str, address: &str) -> Self {
+        let line = Line::to(address.to_owned());
+        Self::over(Scratch::new(name), &|at| format!("{}\n{more}\n", sound(at)), |app| app.with_assistant(line))
     }
 
     /// A server whose settings end in `more`.

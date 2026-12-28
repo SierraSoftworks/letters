@@ -268,6 +268,8 @@ pub enum Card {
     SignIn { then: String },
     /// Something did not work. `again` is where to try once more, and what the link says.
     Failed { title: String, message: String, again: Option<(String, String)> },
+    /// Something the person came here for is done.
+    Done { title: String, message: String },
     /// The desktop app asks to be signed in as the person.
     HandOver { name: String, challenge: String, port: String, state: String },
     /// A share link asks its passphrase, at the address the form goes to. `wrong` after one that was not
@@ -1353,6 +1355,9 @@ fn said(page: &Page, card: &Card) -> Html {
             }}>
                 { message.clone() }
             </EmptyState>
+        },
+        Card::Done { title, message } => html! {
+            <EmptyState title={title.clone()} icon={icons::CHECK}>{ message.clone() }</EmptyState>
         },
         Card::Passphrase { action, wrong } => html! {
             <>

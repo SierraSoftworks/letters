@@ -23,6 +23,13 @@ export const frames = (page) => page.evaluate(() => window.letters.frames);
 /** Waits for the frame that follows an edit, and for the spelling check that runs once it is painted. */
 export const rested = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))));
 
+/** Presses a control where the canvas draws it. */
+export const click = async (page, name, role = "button") => {
+  const box = await page.getByRole(role, { name, exact: true }).first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await rested(page);
+};
+
 /** Types a word no dictionary has, and adds it to the person's own from the menu the Menu key opens on it. */
 export const learn = async (page, word) => {
   await page.keyboard.type(`${word} `);

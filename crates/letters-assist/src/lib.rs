@@ -10,7 +10,8 @@
 //! - [`Able`] is what a model can be asked for, since not every one can do all of it.
 //! - [`Trouble`] is why there is no answer, in a sentence for the author.
 //!
-//! Nothing here opens a socket or holds a key for longer than a call: the shell lends both.
+//! Nothing here opens a socket or holds a key for longer than a call: the shell lends both. A shell whose
+//! services are in a module apart hands the words across as JSON, with the `wire` feature.
 
 use std::fmt;
 
@@ -48,6 +49,7 @@ pub const LONGEST_SECTION: usize = 48 << 10;
 
 /// A question about a passage, with all the service is told of the document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Asked {
     /// The passage, a paragraph in each entry.
     pub passage: Vec<String>,
@@ -60,6 +62,7 @@ pub struct Asked {
 
 /// A question that was answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Said {
     pub question: String,
     pub answer: Answer,
@@ -67,6 +70,7 @@ pub struct Said {
 
 /// What the assistant answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Answer {
     pub text: String,
     /// Wordings to put in the passage's place, each with as many paragraphs as the passage has.
@@ -75,6 +79,7 @@ pub struct Answer {
 
 /// A model a service answers with.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Model {
     /// What the service calls it.
     pub id: String,
@@ -120,6 +125,7 @@ pub trait Service {
 
 /// Why there is no answer. Its text is a sentence for the author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum Trouble {
     /// The key is wrong, or was taken back.
     Key,
@@ -141,6 +147,31 @@ pub enum Trouble {
     Stopped,
     /// The service answered in a way that cannot be used. What it said goes to whoever debugs.
     Failed,
+}
+
+impl Trouble {
+    /// Why `service` was not connected, in a sentence for the person who just tried to.
+    pub fn refusal(self, service: Provider) -> String {
+        let said = match (self, service) {
+            (Self::Key, Provider::Anthropic) => "Anthropic did not accept this key. Check that you copied all of it.",
+            (Self::Key, Provider::OpenAi) => "OpenAI did not accept this key. Check that you copied all of it.",
+            (Self::Key, Provider::OpenRouter) => "OpenRouter did not accept the sign-in. Try again.",
+            (Self::Key, Provider::LmStudio) => "LM Studio asks for a key. Choose Other to type one.",
+            (Self::Key, Provider::Other) => "This service did not accept the key, or needs one.",
+            (Self::Model, Provider::LmStudio) => "LM Studio has no model yet. Download one there, and connect again.",
+            (Self::Model, Provider::Other) => "This service has no model that Letters can use.",
+            (Self::Model, _) => "This key cannot use any model that Letters works with.",
+            (Self::Asleep, Provider::LmStudio) => {
+                "LM Studio does not answer. Start its local server, and connect again."
+            }
+            (Self::Asleep, _) => "Nothing answers at this address. Check it, and that the service is running.",
+            (Self::Failed, Provider::Other) => {
+                "What answers at this address does not work as Anthropic's or OpenAI's API."
+            }
+            (other, _) => return other.to_string(),
+        };
+        said.into()
+    }
 }
 
 impl fmt::Display for Trouble {

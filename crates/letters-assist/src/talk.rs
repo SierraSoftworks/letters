@@ -5,6 +5,7 @@ use std::ops::Range;
 /// What the author said in a chat, with all the service may read of the document. The service reads the
 /// passages it needs of it as it goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Talk {
     /// The document, one after the other as it reads.
     pub passages: Vec<Passage>,
@@ -19,6 +20,7 @@ pub struct Talk {
 
 /// A block at the top of the document: a paragraph, a table, an item of a list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Passage {
     /// How it reads, in Markdown.
     pub text: String,
@@ -30,6 +32,7 @@ pub struct Passage {
 
 /// Something the author said, and what was replied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Turn {
     pub said: String,
     pub reply: String,
@@ -38,6 +41,7 @@ pub struct Turn {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reply {
     pub text: String,
     /// How much of the document was read for it.
@@ -53,6 +57,7 @@ impl Reply {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum Read {
     #[default]
     Nothing,
@@ -62,6 +67,7 @@ pub enum Read {
 
 /// A change to the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Change {
     /// The passages it changes. An empty range is a place between two, where something is put in.
     pub passages: Range<usize>,

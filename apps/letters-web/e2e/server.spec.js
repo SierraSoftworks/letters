@@ -7,22 +7,26 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
 
-import { learn, rested, texts } from "./page.js";
+import { KEY, listed, says } from "./claude.js";
+import { click, learn, rested, texts } from "./page.js";
 
 test.skip(!process.env.LETTERS_WEB_DIST, "letters-server is built with the editor when LETTERS_WEB_DIST names dist/");
 // The server is built before the tests run (`built.js`), and cargo still looks whether it is.
 test.setTimeout(2 * 60_000);
 
 /** Starts the server over a folder of its own, with its people signed in: see `examples/server.rs`. */
-const served = async () => {
+const served = async (assistant) => {
   const folder = mkdtempSync(join(tmpdir(), "letters-server-"));
-  const run = ["run", "--quiet", "--release", "-p", "letters-web", "--example", "server", "--", folder];
-  const child = spawn("cargo", run, { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["pipe", "pipe", "inherit"] });
+  const run = ["run", "--quiet", "--release", "-p", "letters-web", "--example", "server", "--", folder, ...(assistant ? ["0", assistant] : [])];
+  // No check reports its use as a person's.
+  const env = { ...process.env, LETTERS_TELEMETRY: "0" };
+  const child = spawn("cargo", run, { cwd: fileURLToPath(new URL("..", import.meta.url)), env, stdio: ["pipe", "pipe", "inherit"] });
   const [said, waiting] = [[], []];
   createInterface({ input: child.stdout }).on("line", (line) => (waiting.shift() ?? ((value) => said.push(value)))(JSON.parse(line)));
   const next = () => (said.length ? Promise.resolve(said.shift()) : new Promise((done) => waiting.push(done)));
@@ -362,5 +366,62 @@ test("a password set in one page is asked for in the other, which keeps what it 
     expect(await page.evaluate(() => window.blocked)).toEqual([]);
   } finally {
     server.stop();
+  }
+});
+
+/** Claude on a port of this machine, and the requests it was sent. It takes `KEY` alone. */
+const claude = async () => {
+  const heard = [];
+  const service = createServer(async (request, response) => {
+    const body = (await request.toArray()).join("");
+    heard.push({ path: request.url, headers: request.headers, body });
+    const known = JSON.stringify(request.headers).includes(KEY);
+    const answer = request.method === "GET" ? listed : says({ answer: "Shorter.", options: [{ paragraphs: ["The boats were late."] }] });
+    const refused = { type: "error", error: { type: "authentication_error", message: "no" } };
+    response.writeHead(known ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(known ? answer : refused));
+  });
+  await new Promise((done) => service.listen(0, "127.0.0.1", done));
+  return { heard, address: `http://127.0.0.1:${service.address().port}`, stop: () => service.close() };
+};
+
+test("the server asks Claude with a person's key, which no page of theirs is told again", async ({ browser }) => {
+  const service = await claude();
+  const server = await served(service.address);
+  try {
+    const ada = await server.browser(browser, "ada");
+    const made = await ada.request.post("/api/v1/spaces/family/documents", { data: { name: "Harbour" }, headers: { origin: server.url } });
+    const page = await open(ada, (await made.json()).id);
+    await page.keyboard.type("The boats came in late.");
+    await page.keyboard.press("ControlOrMeta+,");
+    await click(page, "Assistant", "tab");
+    await click(page, "Writing assistant", "switch");
+    await click(page, "Anthropic API key", "textbox");
+    await page.keyboard.type(KEY);
+    await page.keyboard.press("Enter");
+    const connected = page.getByRole("button", { name: "Disconnect", exact: true });
+    await expect(connected).toBeAttached();
+
+    // The page is read again, and what it asks goes out with the key that it no longer has.
+    await page.reload();
+    await page.waitForFunction(() => window.letters?.frames > 0 && window.letters.live, undefined, { timeout: 60_000 });
+    await page.keyboard.press("ControlOrMeta+a");
+    await click(page, "Ask");
+    await click(page, "More concise");
+    await click(page, "The boats were late.");
+    await expect.poll(() => shown(page)).toContain("The boats were late.");
+    const asked = service.heard.filter(({ path }) => path.endsWith("/v1/messages"));
+    expect(asked).toHaveLength(1);
+    expect(asked[0].body).toContain("The boats came in late.");
+    expect(JSON.stringify(asked[0])).not.toContain("letters_session");
+
+    // The browser holds the key sealed, where no script can read it.
+    const [held] = (await ada.cookies()).filter(({ name }) => name !== "letters_session");
+    expect(held.httpOnly).toBe(true);
+    expect(held.value).not.toContain(KEY);
+    expect(await page.evaluate(() => document.cookie)).not.toContain(held.name);
+    expect(await page.evaluate(() => window.blocked)).toEqual([]);
+  } finally {
+    server.stop();
+    service.stop();
   }
 });

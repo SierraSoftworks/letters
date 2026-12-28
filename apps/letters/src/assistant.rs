@@ -125,7 +125,7 @@ impl Connected {
 
     /// What a window is told of it, with what is known of its models.
     pub fn shown(&self, models: &[Model], able: Option<Result<Able, Trouble>>) -> Assistant {
-        Assistant { connected: true, key: self.ends.clone(), models: models.to_vec(), able }
+        Assistant { connected: true, key: self.ends.clone(), models: models.to_vec(), able, server: None }
     }
 }
 
@@ -242,7 +242,7 @@ pub fn connect(
         Provider::OpenRouter => sign_in(&place, &roots, browse, given_up)?,
         _ => key.to_owned(),
     };
-    let why = |trouble| refusal(provider, trouble);
+    let why = |trouble: Trouble| trouble.refusal(provider);
     let connected = Connected::new(place, &key, roots, None).map_err(why)?;
     let models = connected.models().map_err(why)?;
     if given_up.load(Ordering::Relaxed) {
@@ -281,29 +281,6 @@ fn sentence(unsigned: Unsigned) -> String {
     let said = unsigned.to_string();
     let mut letters = said.chars();
     letters.next().map(|first| format!("{}{}.", first.to_uppercase(), letters.as_str())).unwrap_or_default()
-}
-
-/// Why a service was not connected, for the person who just tried to.
-fn refusal(provider: Provider, trouble: Trouble) -> String {
-    let said = match (trouble, provider) {
-        (Trouble::Key, Provider::Anthropic) => "Anthropic did not accept this key. Check that you copied all of it.",
-        (Trouble::Key, Provider::OpenAi) => "OpenAI did not accept this key. Check that you copied all of it.",
-        (Trouble::Key, Provider::OpenRouter) => "OpenRouter did not accept the sign-in. Try again.",
-        (Trouble::Key, Provider::LmStudio) => "LM Studio asks for a key. Choose Other to type one.",
-        (Trouble::Key, Provider::Other) => "This service did not accept the key, or needs one.",
-        (Trouble::Model, Provider::LmStudio) => "LM Studio has no model yet. Download one there, and connect again.",
-        (Trouble::Model, Provider::Other) => "This service has no model that Letters can use.",
-        (Trouble::Model, _) => "This key cannot use any model that Letters works with.",
-        (Trouble::Asleep, Provider::LmStudio) => {
-            "LM Studio does not answer. Start its local server, and connect again."
-        }
-        (Trouble::Asleep, _) => "Nothing answers at this address. Check it, and that the service is running.",
-        (Trouble::Failed, Provider::Other) => {
-            "What answers at this address does not work as Anthropic's or OpenAI's API."
-        }
-        (other, _) => return other.to_string(),
-    };
-    said.into()
 }
 
 /// Whether the assistant may be asked about each document that has a password, as its author said on this

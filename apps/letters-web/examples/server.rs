@@ -1,12 +1,12 @@
 //! The Letters server itself on a port of this machine, with people signed in: for trying the browser's
 //! editor against the server it is made for, beside a device that holds a copy as the desktop app does.
 //!
-//! `LETTERS_WEB_DIST=$PWD/dist cargo run --release -p letters-web --example server -- <folder> [port]`
+//! `LETTERS_WEB_DIST=$PWD/dist cargo run --release -p letters-web --example server -- <folder> [port] [assistant]`
 //!
 //! The server keeps its state and its spaces under `<folder>`: each person's own space, and "Family",
 //! which the group `family` edits, `reviewers` comment in and `friends` read. Its documents can be shared
-//! by link. Built without
-//! `LETTERS_WEB_DIST` it has no editor, and shows its documents to read. It prints a line of JSON: its
+//! by link. What its pages ask of an AI service goes to the address `assistant`, where one is given. Built
+//! without `LETTERS_WEB_DIST` it has no editor, and shows its documents to read. It prints a line of JSON: its
 //! address, and the cookie of a browser for each of ada (family), grace (reviewers) and alan (friends).
 //!
 //! Each line of input is something for a device to do, signed in as ben (family) with a bearer token:
@@ -23,6 +23,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, Method};
 use letters_api::Person;
 use letters_model::{Block, Model, Notes, Op, Pos, ReplicaId};
+use letters_server::assistant::Line;
 use letters_server::config::Config;
 use letters_server::rooms::{Out, Seat};
 use letters_server::session::{Carrier, Signed};
@@ -188,7 +189,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let config = Config::parse(&settings(&folder.display().to_string(), &url)).map_err(|error| error.to_string())?;
-    let app: Shared = Arc::new(App::new(config, Store::in_memory()));
+    let app = App::new(config, Store::in_memory());
+    let app: Shared = Arc::new(match given.next() {
+        Some(assistant) => app.with_assistant(Line::to(assistant)),
+        None => app,
+    });
 
     let signed = |username: &str, name: &str, group: &str, carrier| {
         let person = Person { id: format!("sub-{username}"), username: username.into(), name: name.into() };

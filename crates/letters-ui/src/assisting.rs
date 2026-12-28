@@ -29,18 +29,23 @@ const HERE_DOES: &str = "It has a password, so the assistant is off in it unless
                          choice is kept on this device.";
 const RULED_OUT: &str = "The owner of this server has switched AI off for every document kept on it. Your \
                          documents elsewhere are not affected.";
+/// The same on a page, which has only the server to ask anything through.
+const RULED_OUT_HERE: &str = "The owner of this server has switched AI off.";
 /// Where a person makes a key, what the link there says, and what is worth knowing about the key.
 const CLAUDE_KEY: [&str; 3] = [
     "https://platform.claude.com/settings/keys",
     "Make a key in the Claude Console",
-    "The monthly API credits of a Max, Ultra or Team plan can pay for it. Your key stays in this computer's keychain.",
+    "The monthly API credits of a Max, Ultra or Team plan can pay for it.",
 ];
 const OPENAI_KEY: [&str; 3] = [
     "https://platform.openai.com/api-keys",
     "Make a key at OpenAI",
-    "It is paid for by itself, and not by a ChatGPT plan. Your key stays in this computer's keychain.",
+    "It is paid for by itself, and not by a ChatGPT plan.",
 ];
-const ROUTER_DOES: &str = "Opens your browser. No key to copy, and one account reaches Claude and most other models.";
+/// What the sign-in at OpenRouter opens: the person's browser, or a tab beside the page.
+const ROUTER_OPENS: [&str; 2] = ["Opens your browser", "Opens a new tab"];
+const ROUTER_WAITS: [&str; 2] = ["Waiting for your browser", "Waiting for OpenRouter"];
+const ROUTER_DOES: &str = "No key to copy, and one account reaches Claude and most other models.";
 const STUDIO_DOES: &str = "Runs on this computer. No account, and nothing leaves it. Start its local server first.";
 const OTHER_DOES: &str = "Ollama, llama.cpp, vLLM, or anything that answers as Anthropic's or OpenAI's API does.";
 /// Where Ollama answers, which is the most common of them.
@@ -70,6 +75,9 @@ pub struct Assistant {
     pub models: Vec<Model>,
     /// What the model in use can do, or why that could not be found out. `None` until it was tried.
     pub able: Option<Result<Able, Trouble>>,
+    /// The server behind the page, by its name, where the window is a page in a browser. It seals the key and
+    /// passes on what is asked, and reaches no service that runs on the person's own computer.
+    pub server: Option<String>,
 }
 
 /// How the document that is open stands to the assistant, for `Window::set_assistant_here`.
@@ -160,7 +168,8 @@ impl Assisting {
             // The shell says how the other one stands. Until then it is not connected.
             Setting::Service(service) if *service != settings.service => {
                 self.forget();
-                self.assistant = self.assistant.take().map(|_| Assistant::default());
+                let left = self.assistant.take();
+                self.assistant = left.map(|left| Assistant { server: left.server, ..Assistant::default() });
                 std::mem::take(&mut self.busy).then_some(Request::CancelAssistant)
             }
             // Nor is it known what another model can do.
@@ -228,39 +237,41 @@ impl Assisting {
     /// what it needs.
     pub fn section(&self, settings: &Settings, secret: bool, width: f32) -> Option<Element<Message>> {
         let assistant = self.assistant.as_ref()?;
+        let server = assistant.server.as_deref();
+        if let (Some(_), Some(ruled)) = (server, &self.here.ruled_out) {
+            return Some(ruled_out(SWITCH, ruled, RULED_OUT_HERE));
+        }
         let on = settings.assistant;
         let mut rows = vec![switch(SWITCH, SWITCH, SWITCH_DOES, on, Setting::Assistant(!on))];
         if on {
             rows.extend(self.here(secret));
-            rows.push(services(settings.service));
+            rows.push(services(settings.service, server.is_some()));
             if assistant.connected {
                 rows.push(account(settings.service, assistant.key.as_deref()));
                 rows.extend(model(settings, assistant, width));
             } else {
-                rows.push(self.unconnected(settings));
+                rows.push(self.unconnected(settings, server));
             }
-            let said = Element::paragraph(privacy(settings), quiet()).fg(tokens::FG_MUTED).shrink();
+            let said = Element::paragraph(privacy(settings, server), quiet()).fg(tokens::FG_MUTED).shrink();
             let said = Element::column().padding(Edges::top(tokens::SPACE_XS)).shrink().child(said);
             rows.push(row("Privacy", said, None));
         }
-        let rows = Element::column().gap(tokens::SPACE_MD).children(rows);
-        Some(rows)
+        Some(Element::column().gap(tokens::SPACE_MD).children(rows))
     }
 
     /// How the document that is open stands to it, where there is something to say.
     fn here(&self, secret: bool) -> Option<Element<Message>> {
         const NAME: &str = "This document";
         if let Some(server) = &self.here.ruled_out {
-            let said = Element::text(format!("Off on {server}"), TextStyle::control().weight(600)).shrink();
-            let said = Element::row().align(Align::Center).height(tokens::CONTROL_HEIGHT).child(said);
-            return Some(row(NAME, said, Some(RULED_OUT)));
+            return Some(ruled_out(NAME, server, RULED_OUT));
         }
         let on = self.here.answer == Some(true);
         (secret || self.here.password).then(|| switch(NAME, HERE, HERE_DOES, on, Setting::Here(!on)))
     }
 
-    /// What it takes to connect the service that is chosen, and what was wrong with the last try.
-    fn unconnected(&self, settings: &Settings) -> Element<Message> {
+    /// What it takes to connect the service that is chosen, and what was wrong with the last try. `server` is
+    /// the one behind a page.
+    fn unconnected(&self, settings: &Settings, server: Option<&str>) -> Element<Message> {
         let connect = || {
             let says = if self.busy { "Connecting" } else { "Connect" };
             Button::new(says).disabled(!self.ready(settings)).on_press(Message::Settings(Setting::Connect))
@@ -271,7 +282,7 @@ impl Assisting {
         let (name, control, does) = match settings.service {
             Provider::Anthropic => ("Anthropic key", beside(self.key("Anthropic API key", "sk-ant-...")), None),
             Provider::OpenAi => ("OpenAI key", beside(self.key("OpenAI API key", "sk-...")), None),
-            Provider::OpenRouter => ("Account", self.sign_in(), Some(ROUTER_DOES)),
+            Provider::OpenRouter => ("Account", self.sign_in(server.is_some()), None),
             Provider::LmStudio => (
                 "Address",
                 {
@@ -299,10 +310,14 @@ impl Assisting {
             .refused
             .as_deref()
             .map(|why| Element::paragraph(why, quiet()).fg(tokens::DANGER).role(Role::Alert).label(why).shrink());
+        let says = |says: &str| Element::paragraph(says, quiet()).fg(tokens::FG_MUTED).shrink();
         let about = match settings.service {
-            Provider::Anthropic => Some(make(CLAUDE_KEY)),
-            Provider::OpenAi => Some(make(OPENAI_KEY)),
-            _ => does.map(|does| Element::paragraph(does, quiet()).fg(tokens::FG_MUTED).shrink()),
+            Provider::Anthropic => Some(make(CLAUDE_KEY, server)),
+            Provider::OpenAi => Some(make(OPENAI_KEY, server)),
+            Provider::OpenRouter => {
+                Some(says(&format!("{}. {ROUTER_DOES}", ROUTER_OPENS[usize::from(server.is_some())])))
+            }
+            _ => does.map(says),
         };
         let column = Element::column().gap(tokens::SPACE_XS).shrink().child(control);
         row(name, column.children(refused).children(about), None)
@@ -320,19 +335,27 @@ impl Assisting {
         self.field(label, self.typed.expose(), |typed| Setting::Key(Password::new(typed))).masked().placeholder(example)
     }
 
-    fn sign_in(&self) -> Element<Message> {
+    fn sign_in(&self, page: bool) -> Element<Message> {
         let button = |says: &str, sends| Button::new(says).on_press(Message::Settings(sends));
         if !self.busy {
             return Element::row().child(button("Sign in with OpenRouter", Setting::Connect));
         }
-        let waits = Element::text("Waiting for your browser", TextStyle::control()).shrink().grow(1.0);
+        let waits = Element::text(ROUTER_WAITS[usize::from(page)], TextStyle::control()).shrink().grow(1.0);
         let cancel = button("Cancel", Setting::GiveUp);
         Element::row().align(Align::Center).gap(tokens::SPACE_SM).child(waits).child(cancel)
     }
 }
 
-/// The services to choose from: a button for each, of which one is down.
-fn services(chosen: Provider) -> Element<Message> {
+/// Says that the owner of `server` ruled the assistant out, beside `name`.
+fn ruled_out(name: &str, server: &str, why: &str) -> Element<Message> {
+    let said = Element::text(format!("Off on {server}"), TextStyle::control().weight(600)).shrink();
+    let said = Element::row().align(Align::Center).height(tokens::CONTROL_HEIGHT).child(said);
+    row(name, said, Some(why))
+}
+
+/// The services to choose from: a button for each, of which one is down. A `page` reaches none that runs on
+/// the person's own computer.
+fn services(chosen: Provider, page: bool) -> Element<Message> {
     let button = |service: Provider| {
         let button = Button::new(service.name()).small().pressed(service == chosen);
         let button = button.on_press(Message::Settings(Setting::Service(service)));
@@ -340,11 +363,12 @@ fn services(chosen: Provider) -> Element<Message> {
         Element::from(button).padding(Edges::xy(tokens::SPACE_SM, 0.0))
     };
     let buttons = Element::row().align(Align::Center).height(tokens::CONTROL_HEIGHT).gap(tokens::SPACE_XS);
-    row("Service", buttons.children(Provider::ALL.map(button)), None)
+    let offered = Provider::ALL.into_iter().filter(|service| !(page && service.near()));
+    row("Service", buttons.children(offered.map(button)), None)
 }
 
 /// The way to a key, and what to know of it.
-fn make([href, says, about]: [&str; 3]) -> Element<Message> {
+fn make([href, says, about]: [&str; 3], server: Option<&str>) -> Element<Message> {
     // The address is Letters' own, so the shell opens it without asking whether to trust it.
     let make = Request::OpenLink { href: href.to_owned(), confirmed: true };
     let make = Element::row()
@@ -357,7 +381,11 @@ fn make([href, says, about]: [&str; 3]) -> Element<Message> {
         .on_press(Message::Ask(make))
         .child(Element::text(says, quiet()));
     let make = Element::row().justify(Justify::Start).child(make);
-    let about = Element::paragraph(about, quiet()).fg(tokens::FG_MUTED).shrink();
+    let kept = match server {
+        Some(server) => format!("Your key is sealed in a cookie that only {server} can open."),
+        None => "Your key stays in this computer's keychain.".to_owned(),
+    };
+    let about = Element::paragraph(format!("{about} {kept}"), quiet()).fg(tokens::FG_MUTED).shrink();
     Element::column().shrink().child(make).child(about)
 }
 
@@ -377,8 +405,8 @@ fn account(service: Provider, key: Option<&str>) -> Element<Message> {
     row("Account", control, None)
 }
 
-/// Where what the author asks goes to.
-fn privacy(settings: &Settings) -> String {
+/// Where what the author asks goes to, by way of the `server` behind a page.
+fn privacy(settings: &Settings, server: Option<&str>) -> String {
     let to = match settings.service {
         Provider::Anthropic => "Anthropic",
         Provider::OpenAi => "OpenAI",
@@ -388,8 +416,9 @@ fn privacy(settings: &Settings) -> String {
         Provider::LmStudio => "LM Studio on this computer and nowhere else,",
         Provider::Other => "that address and nowhere else,",
     };
+    let through = server.map(|server| format!("through {server}, which keeps none of it, ")).unwrap_or_default();
     format!(
-        "What you ask goes to {to} with the passage and the section it is in, or with what the model looks up in the \
+        "What you ask goes {through}to {to} with the passage and the section it is in, or with what the model looks up in the \
          document, and only when you ask. In a document with a password it all stays off until you turn it on there."
     )
 }

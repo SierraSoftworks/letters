@@ -161,8 +161,9 @@ pub struct Links {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assistant {
-    /// Whether the apps may offer their writing assistant in the documents kept here. The server itself
-    /// asks no such service: the apps are told with each document they open, and keep to it.
+    /// Whether the apps may offer their writing assistant in the documents kept here. The apps are told with
+    /// each document they open, and keep to it. With this off the server also passes on nothing to an AI
+    /// service, so that a browser has no assistant at all.
     #[serde(default = "yes")]
     pub enabled: bool,
 }

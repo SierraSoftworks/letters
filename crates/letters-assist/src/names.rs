@@ -75,6 +75,22 @@ impl Provider {
         }
     }
 
+    /// What settings and addresses call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenRouter => "openrouter",
+            Self::OpenAi => "openai",
+            Self::LmStudio => "lmstudio",
+            Self::Other => "other",
+        }
+    }
+
+    /// The service that settings and addresses call `id`.
+    pub fn of(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|service| service.id() == id)
+    }
+
     /// Where it answers, if that is always the same place.
     pub fn address(self) -> Option<&'static str> {
         match self {

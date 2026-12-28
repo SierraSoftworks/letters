@@ -2,6 +2,7 @@
 
 /// What one model can do for the author. Every model answers questions about a passage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Able {
     /// Whether it works with the tools that a chat and a written passage take.
     pub tools: bool,

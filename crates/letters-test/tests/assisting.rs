@@ -203,3 +203,22 @@ fn a_server_s_owner_can_rule_it_out() {
     window.settings("Assistant");
     assert!(!shows(&mut window, Role::Switch, "In this document"));
 }
+
+#[test]
+fn a_page_offers_what_its_server_can_pass_on() {
+    let served = Assistant { server: Some("letters.example".into()), ..Assistant::default() };
+    let mut window = window(true, served);
+    window.settings("Assistant");
+    // Another service is as much the server's to pass on.
+    for service in ["OpenAI", "Claude", "OpenRouter"] {
+        assert!(shows(&mut window, Role::Button, service), "{service}");
+        window.click(Role::Button, service);
+        for near in ["LM Studio", "Other"] {
+            assert!(!shows(&mut window, Role::Button, near), "{near} runs where the server does not reach");
+        }
+    }
+    let ruled_out = Here { ruled_out: Some("letters.example".into()), ..Here::default() };
+    window.ui().set_assistant_here(ruled_out);
+    assert!(!shows(&mut window, Role::Switch, SWITCH), "there is nothing to switch on");
+    assert!(!shows(&mut window, Role::Button, "Claude"));
+}

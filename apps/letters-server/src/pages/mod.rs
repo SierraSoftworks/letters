@@ -226,6 +226,21 @@ pub async fn failed(app: &App, refusal: &Refusal) -> Response {
     card(app, status(refusal), title, said, None).await
 }
 
+/// Tells the person who came back from OpenRouter that its key is there.
+pub async fn connected(app: &App) -> Response {
+    let title = "OpenRouter is connected";
+    let message = "You can close this tab and go back to your document.";
+    let said = Card::Done { title: title.into(), message: message.into() };
+    card(app, StatusCode::OK, title, said, None).await
+}
+
+/// Tells the person that it is not.
+pub async fn not_connected(app: &App, refusal: &Refusal) -> Response {
+    let title = "OpenRouter was not connected";
+    let said = Card::Failed { title: title.into(), message: refusal.0.message.clone(), again: None };
+    card(app, status(refusal), title, said, None).await
+}
+
 /// Tells the person what a page could not show, inside the frame when they are signed in. Whoever only a
 /// link let in has no frame: nothing in it would be theirs.
 pub async fn refused(app: &App, who: Option<&Signed>, refusal: &Refusal) -> Response {
