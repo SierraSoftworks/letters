@@ -86,6 +86,7 @@ const CELL_PAD: (u32, u32) = (200, 120);
 ///   description.
 /// - A link that would run script is written as its text alone, and an unknown block as its fallback text.
 pub fn to_docx(doc: &Document, style: &Style, notes: &Notes, title: &str, assets: Assets) -> Vec<u8> {
+    let doc = &*doc.plain();
     let page = &style.page;
     let labels = letters_layout::figure_numbers(doc).into_iter().map(|(id, number)| {
         // The page's label, cut around its number, which Word writes.
@@ -527,6 +528,7 @@ impl<'d> Writer<'d, '_> {
                     let style = CALLOUTS.iter().find(|(known, ..)| known == tone).map_or("Quote", |(_, id, _)| *id);
                     self.container(block, style, within);
                 }
+                BlockKind::Generated(_) => self.blocks(block.body.blocks(), within),
                 BlockKind::Divider => self.paragraph(DIVIDER.0, None, &[], Vec::new()),
                 BlockKind::Figure { .. } => self.figure(block, spans),
                 BlockKind::Gallery { .. } => self.gallery(block, within),

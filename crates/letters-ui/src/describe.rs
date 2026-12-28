@@ -420,6 +420,7 @@ fn push_block(block: &Block, inner: Vec<NodeId>, telling: &mut Telling) -> NodeI
         }
         BlockKind::Figure { alt, .. } => alt.hash(&mut reads),
         BlockKind::Callout { .. } => block.kind.callout_look().map(|look| look.title.to_owned()).hash(&mut reads),
+        BlockKind::Generated(made) => made.assistant.hash(&mut reads),
         BlockKind::Code { language } => language.hash(&mut reads),
         BlockKind::LinkPreview { url, title, .. } => (url, title).hash(&mut reads),
         _ => {}
@@ -440,6 +441,7 @@ fn push_block(block: &Block, inner: Vec<NodeId>, telling: &mut Telling) -> NodeI
         BlockKind::Formula => Role::Math,
         BlockKind::Quote => Role::Blockquote,
         BlockKind::Callout { .. } => Role::Note,
+        BlockKind::Generated(_) => Role::Group,
         BlockKind::Divider => Role::Splitter,
         BlockKind::Caption => Role::Caption,
         BlockKind::Figure { .. } => Role::Figure,
@@ -503,6 +505,7 @@ fn push_block(block: &Block, inner: Vec<NodeId>, telling: &mut Telling) -> NodeI
                 part(COPY, copy, &mut children);
             }
         }
+        BlockKind::Generated(made) => node.set_label(crate::generated::name(made)),
         BlockKind::TableOfContents { .. } => node.set_label("Table of contents"),
         BlockKind::LinkPreview { url, title, .. } => {
             // A card is named by the title of its page, and by its address while it has none.

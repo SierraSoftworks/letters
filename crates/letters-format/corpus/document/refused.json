@@ -19,6 +19,8 @@
   { "why": "a callout's colour is not #rrggbb", "at": "blocks[0].color", "json": { "format": 1, "blocks": [{ "id": "a", "type": "callout", "tone": "info", "color": "red" }] } },
   { "why": "a callout's title has two lines", "at": "blocks[0].title", "json": { "format": 1, "blocks": [{ "id": "a", "type": "callout", "tone": "info", "title": "one\ntwo" }] } },
   { "why": "a callout's icon is not a string", "at": "blocks[0].icon", "json": { "format": 1, "blocks": [{ "id": "a", "type": "callout", "tone": "info", "icon": 3 }] } },
+  { "why": "a generated block has no prompt", "at": "blocks[0].prompt", "json": { "format": 1, "blocks": [{ "id": "a", "type": "generated", "model": "m" }] } },
+  { "why": "a generated block's model is not a string", "at": "blocks[0].model", "json": { "format": 1, "blocks": [{ "id": "a", "type": "generated", "prompt": "Compare", "model": 5 }] } },
   { "why": "content is not a list of runs", "at": "blocks[0].content", "json": { "format": 1, "blocks": [{ "id": "a", "type": "paragraph", "content": "plain" }] } },
   { "why": "a run has no text", "at": "blocks[0].content[0].text", "json": { "format": 1, "blocks": [{ "id": "a", "type": "paragraph", "content": [{ "marks": [] }] }] } },
   { "why": "marks is not a list of names", "at": "blocks[0].content[0].marks", "json": { "format": 1, "blocks": [{ "id": "a", "type": "paragraph", "content": [{ "text": "x", "marks": "bold" }] }] } },

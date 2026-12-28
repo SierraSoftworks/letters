@@ -39,7 +39,7 @@ use crate::figures;
 /// - An unknown block is written as its fallback text. Unknown marks and fields are left out, and so are the
 ///   languages of blocks and runs and the page breaks before blocks, which Markdown has no way to say.
 pub fn to_markdown(doc: &Document) -> String {
-    let mut doc = figures::labelled(doc);
+    let mut doc = figures::labelled(&doc.plain());
     list_contents(&mut doc);
     title_links(&mut doc);
     let doc = &doc;
@@ -314,6 +314,7 @@ fn other(block: &Block) -> Vec<String> {
             let title = title.as_deref().filter(|title| !title.is_empty());
             quote(Some((*tone, title)), block.body.blocks())
         }
+        BlockKind::Generated(_) => blocks(block.body.blocks()),
         BlockKind::Divider => vec!["---".to_owned()],
         BlockKind::Table { columns, header } => table(columns, *header, block.body.blocks()),
         // A merge can leave a row outside a table and a cell outside a row.

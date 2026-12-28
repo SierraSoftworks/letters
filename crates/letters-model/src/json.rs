@@ -15,8 +15,8 @@ use serde_json::{Map, Value};
 use crate::doc::{ASSETS, line};
 use crate::style::{ALIGNS, write_number};
 use crate::{
-    Block, BlockId, BlockKind, Body, BodyShape, Document, Extra, FORMAT, ListKind, Mark, Preview, Properties,
-    PropertiesFormat, Run, Tone,
+    Block, BlockId, BlockKind, Body, BodyShape, Document, Extra, FORMAT, Generated, ListKind, Mark, Preview,
+    Properties, PropertiesFormat, Run, Tone,
 };
 
 mod stream;
@@ -295,7 +295,7 @@ pub(crate) fn shape(type_name: &str) -> Option<BodyShape> {
     match type_name {
         "paragraph" | "heading" | "list_item" | "code" | "formula" => Some(BodyShape::Text),
         "caption" | "figure" | "table_cell" => Some(BodyShape::Text),
-        "quote" | "callout" | "gallery" | "table" | "table_row" => Some(BodyShape::Blocks),
+        "quote" | "callout" | "generated" | "gallery" | "table" | "table_row" => Some(BodyShape::Blocks),
         _ => None,
     }
 }
@@ -357,6 +357,20 @@ fn block_from(mut map: Map<String, Value>, read: Option<Body>, path: &str) -> Re
                 color => color.map(|color| color.to_ascii_lowercase()),
             };
             BlockKind::Callout { tone, title, icon, color }
+        }
+        "generated" => {
+            let Some(prompt) = string(&mut map, "prompt", path)? else {
+                return err(&format!("{path}.prompt"), "expected the prompt as text");
+            };
+            let mut told = |name: &str| Ok(string(&mut map, name, path)?.unwrap_or_default());
+            BlockKind::Generated(Box::new(Generated {
+                prompt,
+                assistant: told("assistant")?,
+                model: told("model")?,
+                author: told("author")?,
+                created: told("created")?,
+                digest: told("digest")?,
+            }))
         }
         "divider" => BlockKind::Divider,
         "caption" => BlockKind::Caption,
@@ -512,6 +526,22 @@ fn write_block(block: &Block) -> Value {
                 }
             }
             "callout"
+        }
+        BlockKind::Generated(made) => {
+            let Generated { prompt, assistant, model, author, created, digest } = &**made;
+            map.insert("prompt".into(), prompt.as_str().into());
+            for (name, value) in [
+                ("assistant", assistant),
+                ("model", model),
+                ("author", author),
+                ("created", created),
+                ("digest", digest),
+            ] {
+                if !value.is_empty() {
+                    map.insert(name.into(), value.as_str().into());
+                }
+            }
+            "generated"
         }
         BlockKind::Divider => "divider",
         BlockKind::Caption => "caption",

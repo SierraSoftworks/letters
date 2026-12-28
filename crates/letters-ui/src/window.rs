@@ -15,8 +15,8 @@ use letters_editor::{
 };
 use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
-    Align as TextAlign, Block, BlockId, BlockKind, Body, Change, Document, Mark, Marker, Note, NoteKind, Notes, Pos,
-    Revision, Selection, Style, StyleFont,
+    Align as TextAlign, Block, BlockId, BlockKind, Body, Change, Document, Generated, Mark, Marker, Note, NoteKind,
+    Notes, Pos, Revision, Selection, Style, StyleFont,
 };
 use letters_render::image::{Image, Images};
 use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Size};
@@ -43,6 +43,7 @@ use crate::element::{Cursor, Element, Fitted, Paint, Pointer};
 use crate::families::{self, Families, FontOffer, Fonting};
 use crate::figures::{self, Grip, Moving, Resizing};
 use crate::finding::{self, Find, Finding};
+use crate::generated::{self, Making};
 use crate::highlight;
 use crate::history::{self, Compare, History, Historying, Naming};
 use crate::icon::{self, Icon};
@@ -333,6 +334,8 @@ pub enum Message {
     Chat(Chatting),
     /// What is asked of Look up: the card on a selected word, and the search.
     Look(Looking),
+    /// What is asked of the sparkle beside what an assistant wrote.
+    Made(Making),
     /// What the safe mode bar, a link and the card about a link ask for.
     Safe(Safely),
     /// What the bar about conflict copies and the card about files to merge ask for.
@@ -379,7 +382,7 @@ impl Message {
             Message::Language(_) | Message::Callout(_) | Message::Contents(_) | Message::Preview(_) => true,
             Message::Written(_) | Message::Seen(_) => true,
             Message::Alt(_) | Message::Styles(_) | Message::Restyle(_) | Message::Draft(..) => true,
-            Message::Font(_) | Message::Assist(_) | Message::Chat(_) => true,
+            Message::Font(_) | Message::Assist(_) | Message::Chat(_) | Message::Made(_) => true,
             Message::Apply(_) | Message::Merge(_) | Message::History(_) | Message::Sharing(_) => true,
             Message::Panel(panel) => *panel == Panel::Styles,
             Message::Linked(asked) => matches!(asked, Linking::Embed | Linking::EmbedAll),
@@ -1571,6 +1574,8 @@ pub struct EditorApp {
     chats: Chats,
     /// What is looked up: the card on the selected word, the search, and the answers.
     looks: Lookups,
+    /// The block an assistant wrote whose card is out.
+    made: Option<BlockId>,
     /// The conflict whose two versions show in the page.
     review: Review,
     /// What the note that is open says, set to be drawn.
@@ -1734,6 +1739,7 @@ impl EditorApp {
             asks: Asks::default(),
             chats: Chats::default(),
             looks: Lookups::default(),
+            made: None,
             review: Review::default(),
             said: Said::default(),
             cards: Cards::default(),
@@ -5171,6 +5177,11 @@ impl EditorApp {
         for (passage, open) in self.margin.commented() {
             notes::mark(&self.layout.selection_in(&passage, viewport), open, self.scheme, &mut list);
         }
+        // What an assistant wrote has its own ground while its card is out.
+        for (_, _, block) in self.prompted().into_iter().filter(|(id, ..)| self.made.as_ref() == Some(id)) {
+            let color = resolve(asking::GROUND, self.scheme, 1.0);
+            list.items.push(Item::Fill { rect: generated::ground(block), color, radius: tokens::RADIUS_CARD });
+        }
         for passage in self.chats.marks() {
             asking::mark(&self.layout.selection_in(passage, viewport), self.scheme, &mut list);
         }
@@ -5738,6 +5749,39 @@ impl EditorApp {
             stats::Place::Text { left: self.column.0, top, bottom: top + self.tall() }
         };
         Some(stats::view(&whole, picked.as_ref(), place, room))
+    }
+
+    /// The blocks in view that an assistant wrote, where from, and the stretch of the column each takes up.
+    /// One inside another goes by the outer one. They are marked for those who write the document, whether
+    /// or not they use an assistant themselves.
+    fn prompted(&self) -> Vec<(BlockId, Generated, Rect)> {
+        // A conflict that is open cuts the page in parts.
+        if !self.writes() || self.away() || self.cut().is_some() {
+            return Vec::new();
+        }
+        let mut found: Vec<(BlockId, Generated, Rect)> = Vec::new();
+        // The layout tells of an outer one after what it holds.
+        for (id, rect) in self.layout.generated(self.viewport()).into_iter().rev() {
+            let Some(Block { kind: BlockKind::Generated(made), .. }) = self.editor.doc().block(&id) else { continue };
+            let end = |rect: &Rect| rect.y + rect.height;
+            if !found.iter().any(|(.., outer)| outer.y <= rect.y && end(&rect) <= end(outer)) {
+                found.push((id, (**made).clone(), rect));
+            }
+        }
+        found.reverse();
+        found
+    }
+
+    /// The sparkles in the margin beside what an assistant wrote, over a page area of `room`.
+    fn sparkles(&self, room: Size) -> Vec<Element<Message>> {
+        if self.carded() {
+            return Vec::new();
+        }
+        let shown = self.prompted().into_iter().filter_map(|(id, made, rect)| {
+            let open = self.made.as_ref() == Some(&id);
+            generated::sparkle((&id, &made), (self.onto(rect), self.column.0), open, &self.margin.now, room)
+        });
+        shown.collect()
     }
 
     fn bar(&self) -> Element<Message> {
@@ -6691,6 +6735,15 @@ impl EditorApp {
             Message::Assist(asked) => self.assist(asked, platform),
             Message::Chat(asked) => self.chatting(asked, platform),
             Message::Look(asked) => self.looking(asked, platform),
+            Message::Made(Making::Open(block)) => {
+                self.margin.now = platform.wall_time().map(notes::stamp).unwrap_or_default();
+                self.made = Some(block);
+            }
+            Message::Made(Making::Close) => self.made = None,
+            Message::Made(Making::Plain(block)) => {
+                self.made = None;
+                self.edit(platform, |editor, platform| editor.run(Command::Unmark(block), platform));
+            }
             Message::Commands(asked) => self.commanding(asked, platform),
             Message::Find(asked) => self.finding(asked, platform),
             Message::Print(asked) => self.print(asked, platform),
@@ -6932,7 +6985,8 @@ impl App for EditorApp {
             Element::row().grow(1.0).child(page).children(toast).children(beside).children(drawer).children(chapters);
         // The writing stats stand at the edge of the page, for someone who writes it.
         let stats = if away || printing { None } else { self.stats(room) };
-        let page = page.children(pill).children(zoom).children(stats);
+        let sparkles = self.sparkles(room);
+        let page = page.children(sparkles).children(pill).children(zoom).children(stats);
         let (panel, over_page) = if lies { (None, panel) } else { (panel, None) };
         let over_page = over_page.map(|panel| {
             let place = Element::row().overlay().hollow().width(window.width).height(room.height);

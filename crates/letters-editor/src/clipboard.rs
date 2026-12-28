@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use letters_convert::{from_html, from_markdown, to_html_fragment, to_markdown};
-use letters_model::{Block, BlockId, BlockKind, Body, Document, Mark, Op, Pos, Preview, PropertiesFormat, Run};
+use letters_model::{Block, BlockId, BlockKind, Body, Document, Mark, Op, Pos, Preview, PropertiesFormat, Run, plain};
 use serde_json::Value;
 
 use crate::{Clip, Editor, Platform, links, parts, refs, text, tree};
@@ -194,11 +194,20 @@ impl Editor {
         let index = |id: &BlockId| order.iter().position(|other| *other == id).unwrap_or(usize::MAX);
         let (from, to) = (index(&start.block), index(&end.block));
         // The fragment starts at the deepest quote or callout that holds both ends, so text copied inside
-        // one does not bring it along.
+        // one does not bring it along. What an assistant wrote brings its mark when it is copied whole.
         let mut scope = &doc.blocks;
+        let whole = |block: &Block| {
+            let starts = tree::first_text(block).is_some_and(|first| first.id == start.block) && start.offset == 0;
+            let ends = |last: &Block| last.id == end.block && end.offset == text::len(last);
+            starts && tree::last_text(block).is_some_and(ends)
+        };
         let holds = |block: &&Block| {
-            let quote = matches!(block.kind, BlockKind::Quote | BlockKind::Callout { .. });
-            quote && tree::contains(block, &start.block) && tree::contains(block, &end.block)
+            let around = match block.kind {
+                BlockKind::Quote | BlockKind::Callout { .. } => true,
+                BlockKind::Generated(_) => !whole(block),
+                _ => false,
+            };
+            around && tree::contains(block, &start.block) && tree::contains(block, &end.block)
         };
         while let Some(Body::Blocks(children)) = scope.iter().find(holds).map(|block| &block.body) {
             scope = children;
@@ -317,6 +326,10 @@ impl Editor {
         self.delete_selection();
         let Some(at) = self.selection().map(|selection| selection.head.clone()) else { return };
         let mut blocks = parts::settled(blocks);
+        if self.around(&at.block).any(tree::is_generated) {
+            // One mark says it for all that is inside.
+            blocks = plain(&blocks).into_owned();
+        }
         let mut taken: BTreeSet<BlockId> = self.doc().walk().map(|block| block.id.clone()).collect();
         let mut renewed = Renewed::new();
         blocks.iter_mut().for_each(|block| renew(block, &mut taken, &mut renewed, platform));

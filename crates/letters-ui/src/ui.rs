@@ -20,7 +20,7 @@ use crate::style::{Align, Dir};
 use crate::text::TextShaper;
 use crate::theme::{self, Accent};
 use crate::tokens::Scheme;
-use crate::tree::{Id, Kept, Tree};
+use crate::tree::{Id, Kept, Layer, Tree};
 use crate::widgets::Placement;
 
 /// What asks to be called again sooner than this is moving, and not waiting for something to be over.
@@ -1216,19 +1216,38 @@ impl<A: App> Ui<A> {
         self.stale.view |= changed;
     }
 
-    /// Opens the popover that shows while the pointer rests on its anchor, and closes every other such one.
+    /// Opens the popover that shows while the pointer rests on its anchor, and closes every other such one
+    /// that the pointer is not on either.
     fn open_hovering(&mut self) {
         let hovering = |i: &usize| self.tree.nodes[*i].trigger.is_some_and(|trigger| trigger.hovering);
         let hit = self.pointer.and_then(|at| self.hit(at));
         let over = hit.and_then(|hit| self.tree.ancestors(hit).find(hovering)).filter(|&i| !self.tree.disabled(i));
-        let over = over.map(|i| self.tree.nodes[i].id);
         let mut changed = false;
         for i in (0..self.tree.nodes.len()).filter(hovering) {
-            let id = self.tree.nodes[i].id;
-            changed |= Some(id) != over && self.open.remove(&id);
+            let node = &self.tree.nodes[i];
+            let layer = self.tree.layers.iter().find(|layer| layer.anchor == Some(i));
+            let controlled = node.trigger.is_some_and(|trigger| trigger.controlled);
+            match layer {
+                None if Some(i) == over && controlled => self.queue.extend(node.el.on_press.clone()),
+                None if Some(i) == over => changed |= self.open.insert(node.id),
+                Some(layer) if Some(i) != over && !self.on_way(layer) => {
+                    if controlled {
+                        self.queue.extend(layer.on_close.clone());
+                    } else {
+                        changed |= self.open.remove(&node.id);
+                    }
+                }
+                _ => {}
+            }
         }
-        changed |= over.is_some_and(|over| self.open.insert(over));
         self.stale.view |= changed;
+    }
+
+    /// Whether the pointer is on a popover, or in the gap between it and its anchor.
+    fn on_way(&self, layer: &Layer<A::Msg>) -> bool {
+        let (rect, gap) = (self.tree.nodes[layer.root].rect, layer.placement.gap + 1.0);
+        let reach = Rect::new(rect.x - gap, rect.y - gap, rect.width + 2.0 * gap, rect.height + 2.0 * gap);
+        self.pointer.is_some_and(|at| reach.contains(at))
     }
 
     /// Tells a field that focus is leaving it.
@@ -1583,8 +1602,6 @@ impl<A: App> Ui<A> {
         self.pressed = self.pressed.filter(|id| tree.find(*id).is_some());
     }
 }
-
-use crate::tree::Layer;
 
 fn step(dir: Dir, key: &Key) -> Option<Step> {
     match (dir, key) {

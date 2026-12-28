@@ -153,7 +153,7 @@ impl Writer {
 
     fn kind(script: &mut Script) -> BlockKind {
         let depth = script.pick(4) as u8;
-        match script.pick(10) {
+        match script.pick(11) {
             0 => BlockKind::Paragraph,
             1 => BlockKind::Heading { level: 1 + depth },
             2 => BlockKind::ListItem { list: ListKind::Bullet, depth },
@@ -163,12 +163,13 @@ impl Writer {
             6 => BlockKind::Formula,
             7 => BlockKind::Quote,
             8 => BlockKind::callout(script.one(&TONES)),
+            9 => BlockKind::Generated(Box::default()),
             _ => BlockKind::Divider,
         }
     }
 
     fn command(&self, script: &mut Script) -> Option<Command> {
-        Some(match script.pick(36) {
+        Some(match script.pick(37) {
             0 | 1 => Command::Move { to: script.one(&MOTIONS), extend: script.flag() },
             2 => Command::Delete(script.one(&MOTIONS)),
             3 => Command::LineBelow,
@@ -209,6 +210,7 @@ impl Writer {
             32 => Command::SetLanguage(script.one(&["fr", "de-CH", ""]).to_owned()),
             33 => Command::AddWord(script.text(8)),
             34 => Command::RemoveWord(script.text(8)),
+            35 => Command::Unmark(self.block(script)?),
             _ => Command::PastePlain,
         })
     }

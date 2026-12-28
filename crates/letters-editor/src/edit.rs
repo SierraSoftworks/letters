@@ -377,7 +377,8 @@ impl Editor {
             self.apply(vec![Op::SetKind { block: id, kind }]);
             return;
         }
-        if let Some(parent) = place.parent.filter(|_| place.index == 0) {
+        // Nothing shows where an assistant's text starts, so there is nothing to take away there.
+        if let Some(parent) = place.parent.filter(|parent| place.index == 0 && !tree::is_generated(parent)) {
             // At the top of a callout the tag goes first, which leaves a quote. Then the block leaves the quote.
             if matches!(parent.kind, BlockKind::Callout { .. }) {
                 self.apply(vec![Op::SetKind { block: parent.id.clone(), kind: BlockKind::Quote }]);
@@ -644,12 +645,24 @@ impl Editor {
             }
             let last = place.parent.is_some_and(|parent| place.index + 1 == parent.body.blocks().len());
             if last && block.kind == paragraph {
+                let shows = !place.parent.is_some_and(tree::is_generated);
                 self.lift(&id, true);
-                return Kind::Other;
+                // Nothing on the page tells that the line left what an assistant wrote, so Enter does its work too.
+                return if shows { Kind::Other } else { self.split(pressed, platform) };
             }
         }
 
         let new = BlockId::new(platform.new_id());
+        // A line started above or below what an assistant wrote is the author's own.
+        let edge = place.parent.filter(|parent| tree::is_generated(parent)).and_then(|parent| {
+            let line = |made: &BlockId| (made.clone(), at_end);
+            match block.kind {
+                BlockKind::ListItem { .. } => None,
+                _ if at_end && place.index + 1 == parent.body.blocks().len() => Some(line(&new)),
+                _ if at_start && place.index == 0 => Some(line(&id)),
+                _ => None,
+            }
+        });
         let mut ops = vec![Op::Split { at, new_id: new.clone() }];
         match &block.kind {
             // A heading is followed by body text, and one pushed down leaves body text behind it.
@@ -663,6 +676,9 @@ impl Editor {
             _ => {}
         }
         self.apply(ops);
+        if let Some((line, below)) = edge {
+            self.lift(&line, below);
+        }
         self.place_with(Pos::new(new, 0), caret.marks);
         Kind::Other
     }
@@ -845,13 +861,26 @@ impl Editor {
     }
 
     /// Puts the selected blocks in a quote or callout. Inside one already, changes it or takes it away.
-    /// A gallery or a table goes in whole.
+    /// A gallery or a table goes in whole, and so does what an assistant wrote unless the selection stays
+    /// inside it.
     fn wrap(&mut self, kind: BlockKind, platform: &mut dyn Platform) {
         let Some(selection) = self.selection().cloned() else { return };
         let (head, anchor) = (self.unit(&selection.head.block), self.unit(&selection.anchor.block));
         let doc = self.doc();
+        let within = |id: &BlockId| self.seat(id).and_then(|place| place.parent_id());
+        let apart = within(&head) != within(&anchor);
+        let stand = |mut id: BlockId| {
+            while let Some(parent) = self.seat(&id).and_then(|place| place.parent).filter(|_| apart) {
+                if !tree::is_generated(parent) {
+                    break;
+                }
+                id = parent.id.clone();
+            }
+            id
+        };
+        let (head, anchor) = (stand(head), stand(anchor));
         let Some(place) = self.seat(&head) else { return };
-        if let Some(parent) = place.parent {
+        if let Some(parent) = place.parent.filter(|parent| !tree::is_generated(parent)) {
             if !parent.kind.admits(&kind) {
                 return;
             }
@@ -871,27 +900,28 @@ impl Editor {
             self.unwrap(&parent);
             return;
         }
-        // The blocks wrapped are the top-level ones from the anchor's to the head's.
-        let other = self.seat(&anchor).filter(|place| place.parent.is_none());
+        // The blocks wrapped are the siblings from the anchor's to the head's.
+        let parent = place.parent_id();
+        let other = self.seat(&anchor).filter(|place| place.parent_id() == parent);
         let other = other.map_or(place.index, |place| place.index);
         let (from, to) = (place.index.min(other), place.index.max(other));
-        let children = doc.blocks[from..=to].to_vec();
+        let children = place.siblings(doc)[from..=to].to_vec();
         let mut ops: Vec<Op> = children.iter().map(|child| Op::RemoveBlock { block: child.id.clone() }).collect();
         let mut container = Block::new(platform.new_id().as_str(), kind);
         container.body = Body::Blocks(children);
-        ops.push(Op::InsertBlock { parent: None, index: from, block: container });
+        ops.push(Op::InsertBlock { parent, index: from, block: container });
         self.apply(ops);
     }
 
-    /// Takes a quote or callout away and leaves what it held in its place.
+    /// Takes a quote, a callout or the mark of an assistant away and leaves what it held in its place.
     pub(crate) fn unwrap(&mut self, holder: &BlockId) {
         let (Some(block), Some(outer)) = (self.doc().block(holder), self.seat(holder)) else { return };
         let mut ops = vec![Op::RemoveBlock { block: holder.clone() }];
-        let children = block.body.blocks().iter().enumerate();
-        ops.extend(children.map(|(i, child)| Op::InsertBlock {
+        let children = block.clone().freed().into_iter().enumerate();
+        ops.extend(children.map(|(i, block)| Op::InsertBlock {
             parent: outer.parent_id(),
             index: outer.index + i,
-            block: child.clone(),
+            block,
         }));
         self.apply(ops);
     }

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 pub use read::from_html;
 
 use letters_layout::{Palette, TokenKind as Ink, figure_label, figure_numbers};
-use letters_model::{Align, Block, BlockId, BlockKind, Document, ListKind, Mark, Run, Style, TextStyle, Tone};
+use letters_model::{Align, Block, BlockId, BlockKind, Document, ListKind, Mark, Run, Style, TextStyle, Tone, plain};
 use letters_render::{Color, Size};
 use yewi_highlight::{TokenKind, tokenize};
 
@@ -119,6 +119,7 @@ pub struct Column {
 
 /// As [`to_html`], with the changes `page` asks for.
 pub fn to_html_with(doc: &Document, style: &Style, title: &str, assets: Assets, page: &HtmlPage) -> String {
+    let doc = &*doc.plain();
     let mut out = String::from("<!doctype html>\n<html lang=\"");
     escape(&doc.language, &mut out);
     out.push_str(concat!(
@@ -174,7 +175,7 @@ pub fn to_html_fragment(blocks: &[Block]) -> String {
         contents: None,
         titles: BTreeMap::new(),
     };
-    self::blocks(blocks, &mut writing, &mut out);
+    self::blocks(&plain(blocks), &mut writing, &mut out);
     out
 }
 
@@ -378,6 +379,8 @@ fn written(block: &Block, page: &mut Writing, out: &mut String) {
             let open = callout(&block.kind, tone_name(*tone));
             container(&open, "</div>", block.body.blocks(), page, out);
         }
+        // Its blocks stand on their own in what is written.
+        BlockKind::Generated(_) => blocks(block.body.blocks(), page, out),
         BlockKind::Divider => out.push_str("<hr>\n"),
         BlockKind::Figure { asset, src, alt, width, height, .. } => {
             let image = Figure { asset: asset.as_deref(), src: src.as_deref(), alt, width: *width, height: *height };

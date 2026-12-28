@@ -168,6 +168,9 @@ pub enum Command {
     Table(TableEdit),
     /// Changes the callout the caret is in, which [`Editor::callout`] tells of.
     Callout(CalloutEdit),
+    /// Takes the mark and the prompt off what an assistant wrote, and leaves its blocks on their own. The
+    /// block is named, since the caret can be anywhere.
+    Unmark(BlockId),
     /// Puts in a table of contents: a list of the document's headings down to Heading 3, made where it is
     /// shown by [`letters_model::Document::contents`]. It is a block that holds no text, placed as a
     /// divider is: below the caret's block, or in place of an empty line, with the caret in the text
@@ -815,6 +818,9 @@ impl Editor {
         if let Command::Reword(passages) = command {
             return self.takes_words(passages);
         }
+        if let Command::Unmark(block) = command {
+            return self.block(block).is_some_and(tree::is_generated);
+        }
         if let Command::Restore(revision) = command {
             // The document has no caret to ask, and a restore of what is there has nothing to do.
             return *revision != self.model.revision();
@@ -901,6 +907,7 @@ impl Editor {
             Command::InsertTable { rows, columns } => self.insert_table(rows, columns, platform),
             Command::Table(edit) => self.table_edit(edit, platform),
             Command::Callout(edit) => self.callout_edit(edit),
+            Command::Unmark(block) => self.unwrap(&block),
             Command::InsertContents => self.insert_contents(platform),
             Command::InsertPreview(url) => self.insert_preview(&url, platform),
             Command::SetContentsLevels { table, levels } => self.set_levels(&table, levels),

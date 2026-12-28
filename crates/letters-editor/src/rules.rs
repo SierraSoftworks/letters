@@ -9,7 +9,7 @@ use std::ops::Range;
 use letters_model::{Block, BlockId, BlockKind, Body, ListKind, Mark, Op, Pos, Run, Tone};
 
 use crate::markers::Sides;
-use crate::{Caret, Editor, Platform, text};
+use crate::{Caret, Editor, Platform, text, tree};
 
 /// Whether a block is a quote or a callout, which a tag at its top makes a callout.
 fn quoted(block: &Block) -> bool {
@@ -191,12 +191,12 @@ impl Editor {
                 self.apply(vec![clear, Op::SetKind { block: id.clone(), kind }]);
             }
             // Quotes do not nest by shorthand, which keeps `>` typed inside one as text.
-            Some(BlockRule::Quote) if place.parent.is_none() => {
+            Some(BlockRule::Quote) if place.parent.is_none_or(tree::is_generated) => {
                 let mut inner = block.clone();
                 inner.body = Body::Text(text::slice(block.body.runs(), pos.offset..text.len()));
                 let mut quote = Block::new(platform.new_id().as_str(), BlockKind::Quote);
                 quote.body = Body::Blocks(vec![inner]);
-                let insert = Op::InsertBlock { parent: None, index: place.index, block: quote };
+                let insert = Op::InsertBlock { parent: place.parent_id(), index: place.index, block: quote };
                 self.apply(vec![Op::RemoveBlock { block: id.clone() }, insert]);
             }
             Some(BlockRule::Divider) => {

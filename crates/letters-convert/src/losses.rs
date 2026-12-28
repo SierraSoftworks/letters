@@ -78,6 +78,7 @@ pub fn losses(doc: &Document, notes: &Notes, to: Target) -> Vec<Loss> {
 pub fn losses_with(doc: &Document, notes: &Notes, to: Target, loaded: &dyn Fn(&str) -> bool) -> Vec<Loss> {
     use LossKind::*;
     use Target::*;
+    let doc = &*doc.plain();
     let blocks = |is: &dyn Fn(&Block) -> bool| doc.walk().filter(|block| is(block)).count();
     let runs = || doc.walk().flat_map(|block| block.body.runs());
 
