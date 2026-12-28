@@ -109,6 +109,10 @@ const STYLESHEETS: &str = "Letters stylesheet";
 /// A session and a document of its server that is ready to open from its copy on this device.
 type Entered = Box<(Arc<Session>, Reached)>;
 
+/// A key of the writing assistant that works, with the models it may use, and why the keychain did not keep
+/// it if it did not.
+type Proved = (Arc<Connected>, Vec<Assists>, Option<Unkept>);
+
 /// What reaches the event loop from outside winit.
 pub enum Event {
     Access(accesskit_winit::Event),
@@ -220,7 +224,7 @@ pub enum Event {
     Models(Arc<Connected>, Vec<Assists>),
     /// The key a window was given was tried with the assistant's service: what it may use, and why it was
     /// not kept if it was not. Else a sentence on why it is not connected.
-    Connected(WindowId, Result<(Arc<Connected>, Vec<Assists>, Option<Unkept>), String>),
+    Connected(WindowId, Result<Proved, String>),
     /// The assistant answered the question a window gave this number.
     Answered(WindowId, u64, Result<Answer, Trouble>),
 }
