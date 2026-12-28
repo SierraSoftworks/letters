@@ -47,6 +47,23 @@ pub fn dictionary_dic(tag: &str) -> String {
     format!("{DICTIONARIES}/{}/dic", segment(tag))
 }
 
+/// `GET`: the languages the server looks words up in, as a list of tags. `["en"]` today. A browser asks
+/// here what a word means so that it need not carry the dictionary itself. Needs no session, as the
+/// spelling dictionaries need none.
+pub const LOOK_UP: &str = "/api/v1/lookup";
+
+/// `GET`: what `word` means, as a `letters_lookup::Entry` in JSON, or `null` for a word the dictionary
+/// lacks. Its sounds are British where `british` and the dictionary has them so.
+pub fn look_up_entry(word: &str, british: bool) -> String {
+    format!("{LOOK_UP}/{}/entry/{}", if british { "en-GB" } else { "en-US" }, segment(word))
+}
+
+/// `GET`: the words `typed` may be meant to be, however it was spelt, as a list of
+/// `letters_lookup::Match` in JSON, the likeliest first.
+pub fn look_up_matches(typed: &str) -> String {
+    format!("{LOOK_UP}/en/matches/{}", segment(typed))
+}
+
 /// `GET`: the families of the Google Fonts library a writer can choose, as `letters_fonts::library` reads
 /// them: a line each of the name, the weights and whether it has italics, apart by tabs.
 pub const FONTS: &str = "/api/v1/fonts";

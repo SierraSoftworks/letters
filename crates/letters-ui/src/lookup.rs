@@ -89,7 +89,9 @@ pub enum Looking {
     /// What the field holds.
     Type(String),
     /// Moves the pick one word down the list, or up, round its ends.
-    Step { down: bool },
+    Step {
+        down: bool,
+    },
     /// A listed word was pressed, counted from the first.
     Take(usize),
     /// Enter, which takes the word that is picked.
@@ -115,7 +117,8 @@ impl Word {
         let text = stretch.trim_matches(|c: char| !c.is_alphanumeric());
         let words = text.split_whitespace().count();
         let fits = (1..=WORDS).contains(&words) && text.chars().count() <= LONGEST && !text.contains('\n');
-        (fits && text.chars().any(char::is_alphabetic)).then(|| Self { selection: selection.clone(), text: text.to_owned() })
+        (fits && text.chars().any(char::is_alphabetic))
+            .then(|| Self { selection: selection.clone(), text: text.to_owned() })
     }
 
     /// Whether it is one word, which is what shows its card to a pointer that rests on it.
@@ -356,7 +359,7 @@ impl Lookups {
     pub fn update(&mut self, asked: Looking, requests: &mut Vec<Request>) -> Option<(Word, String)> {
         match asked {
             Looking::Card => {
-                let Some(word) = self.word.clone() else { return None };
+                let word = self.word.clone()?;
                 if self.card().is_some() {
                     self.hush();
                 } else {
@@ -458,14 +461,17 @@ impl Lookups {
                 .gap(tokens::SPACE_XS)
                 .child(head(Some(format!("({tongue})"))))
                 .child(quiet(format!("This passage is marked as {tongue}, and {NAME} has English words only."))),
-            (None, Answer::Waits) => Element::column().gap(tokens::SPACE_XS).child(head(None)).child(quiet("Looking it up.".to_owned())),
+            (None, Answer::Waits) => {
+                Element::column().gap(tokens::SPACE_XS).child(head(None)).child(quiet("Looking it up.".to_owned()))
+            }
             (None, Answer::Lacks) => Element::column()
                 .gap(tokens::SPACE_XS)
                 .child(head(None))
                 .child(quiet("No entry for this word. Names and very new words are often missing.".to_owned()))
                 .child(foot(None, Some(more("Search in Look up")))),
             (None, Answer::Has(entry)) => {
-                let shown: usize = entry.groups.iter().take(GROUPS).map(|group| group.meanings.len().min(MEANINGS)).sum();
+                let shown: usize =
+                    entry.groups.iter().take(GROUPS).map(|group| group.meanings.len().min(MEANINGS)).sum();
                 let all: usize = entry.groups.iter().map(|group| group.meanings.len()).sum();
                 let rest = match all - shown {
                     0 => None,
@@ -479,9 +485,14 @@ impl Lookups {
                         near.push(word);
                     }
                 }
-                let near = (!near.is_empty()).then(|| chips("Similar", &near, MEASURE, &|word| Some(send(Looking::Open(word.to_owned())))));
+                let near = (!near.is_empty())
+                    .then(|| chips("Similar", &near, MEASURE, &|word| Some(send(Looking::Open(word.to_owned())))));
                 let body = entry_view(entry, Detail::Card, &|_| None);
-                Element::column().gap(tokens::SPACE_SM).child(body).children(near).child(foot(rest, Some(more("Open in Look up"))))
+                Element::column()
+                    .gap(tokens::SPACE_SM)
+                    .child(body)
+                    .children(near)
+                    .child(foot(rest, Some(more("Open in Look up"))))
             }
         };
         let content = content.min_width(NARROW).on_hover(send(Looking::Hold(true)), send(Looking::Hold(false)));
@@ -512,12 +523,15 @@ impl Lookups {
                 let back = Button::icon_only(icon::ARROW_LEFT, "Back").subtle().small().on_press(send(Looking::Back));
                 Element::from(back).tooltip(format!("Back to \u{201c}{before}\u{201d}"), Side::Bottom)
             }
-            None => Element::row().padding(Edges::xy(tokens::SPACE_XS, 0.0)).child(Element::icon(icon::SEARCH, 18.0)).fg(tokens::FG_MUTED),
+            None => Element::row()
+                .padding(Edges::xy(tokens::SPACE_XS, 0.0))
+                .child(Element::icon(icon::SEARCH, 18.0))
+                .fg(tokens::FG_MUTED),
         };
         let head = Element::row().align(Align::Center).gap(tokens::SPACE_SM).padding(Edges::all(tokens::SPACE_SM));
         let head = head.child(lead).child(field);
 
-        let room = (window.height - top - HEAD - 2.0 * MARGIN - 44.0).min(BODY).max(LEAST);
+        let room = (window.height - top - HEAD - 2.0 * MARGIN - 44.0).clamp(LEAST, BODY);
         let width = WIDTH.min(window.width - 2.0 * MARGIN).max(0.0);
         let said = |said: String| {
             let said = Element::paragraph(said, BODY_TEXT).fg(tokens::FG_MUTED).role(Role::Status);
@@ -530,11 +544,16 @@ impl Lookups {
                 let entry_body = entry_view(entry, Detail::Whole(width - 2.0 * tokens::SPACE_XL), &go);
                 let body = Element::column().padding(Edges::xy(tokens::SPACE_XL, tokens::SPACE_LG)).child(entry_body);
                 // A word stands in for the one selected on the page, unless it is that word.
-                let from = search.from.as_ref().filter(|from| writes && !same(&from.text, &entry.word) && !asked_is(entry, &from.text));
+                let from = search
+                    .from
+                    .as_ref()
+                    .filter(|from| writes && !same(&from.text, &entry.word) && !asked_is(entry, &from.text));
                 let replace = from.map(|from| {
                     let with = cased(&entry.word, &from.text);
                     let label = format!("Replace \u{201c}{}\u{201d} with \u{201c}{with}\u{201d}", from.text);
-                    Element::from(Button::new(label).icon(icon::REPLACE).primary().small().on_press(send(Looking::Replace)))
+                    Element::from(
+                        Button::new(label).icon(icon::REPLACE).primary().small().on_press(send(Looking::Replace)),
+                    )
                 });
                 (body.max_height(room).scroll(), replace)
             }
@@ -544,7 +563,9 @@ impl Lookups {
                             like it. Enter opens the first match.";
                 (said(hint.to_owned()), None)
             }
-            (_, Some([])) => (said(format!("No entry for \u{201c}{}\u{201d}, and no word like it.", search.typed.trim())), None),
+            (_, Some([])) => {
+                (said(format!("No entry for \u{201c}{}\u{201d}, and no word like it.", search.typed.trim())), None)
+            }
             (_, Some(listed)) => {
                 let mut options = Options::new("Matches").picked(search.picked.min(listed.len() - 1));
                 for (at, found) in listed.iter().enumerate() {
@@ -597,7 +618,9 @@ fn asked_is(entry: &Entry, word: &str) -> bool {
 fn cased(word: &str, like: &str) -> String {
     let mut letters = word.chars();
     match (like.chars().next().filter(|first| first.is_uppercase()), letters.next()) {
-        (Some(_), Some(first)) if word.chars().all(|c| !c.is_uppercase()) => first.to_uppercase().chain(letters).collect(),
+        (Some(_), Some(first)) if word.chars().all(|c| !c.is_uppercase()) => {
+            first.to_uppercase().chain(letters).collect()
+        }
         _ => word.to_owned(),
     }
 }
@@ -658,7 +681,8 @@ fn group_view(
     (whole, most, measure): (bool, usize, f32),
     go: &dyn Fn(&str) -> Option<Message>,
 ) -> Element<Message> {
-    let tag = if group.hint.is_empty() { format!("({})", group.kind) } else { format!("({}, {})", group.kind, group.hint) };
+    let tag =
+        if group.hint.is_empty() { format!("({})", group.kind) } else { format!("({}, {})", group.kind, group.hint) };
     let said = said.map(|said| Element::text(format!("/{said}/"), BODY_TEXT).fg(tokens::FG_MUTED));
     // The line never wraps: the card widens for a long word and how it is said.
     let head = Element::row()
@@ -675,9 +699,16 @@ fn group_view(
     Element::column().gap(tokens::SPACE_XS).child(head).child(list)
 }
 
-fn meaning_view(meaning: &Meaning, whole: bool, measure: f32, go: &dyn Fn(&str) -> Option<Message>) -> Element<Message> {
+fn meaning_view(
+    meaning: &Meaning,
+    whole: bool,
+    measure: f32,
+    go: &dyn Fn(&str) -> Option<Message>,
+) -> Element<Message> {
     let inner = measure - 20.0;
-    let mut said = Element::column().gap(tokens::SPACE_XS).child(Element::paragraph(&meaning.definition, BODY_TEXT).max_width(inner));
+    let mut said = Element::column()
+        .gap(tokens::SPACE_XS)
+        .child(Element::paragraph(&meaning.definition, BODY_TEXT).max_width(inner));
     if whole {
         if let Some(example) = &meaning.example {
             let example = format!("\u{201c}{example}\u{201d}");
@@ -708,7 +739,13 @@ fn chips(label: &str, words: &[&String], measure: f32, go: &dyn Fn(&str) -> Opti
             .radius(CHIP / 2.0)
             .child(Element::text(word, style));
         match go(word) {
-            Some(message) => chip.fg(tokens::FG).hover(Look::bg(tokens::NEUTRAL_SOFT)).focused(Look::bg(tokens::NEUTRAL_SOFT)).role(Role::Button).label(word.as_str()).on_press(message),
+            Some(message) => chip
+                .fg(tokens::FG)
+                .hover(Look::bg(tokens::NEUTRAL_SOFT))
+                .focused(Look::bg(tokens::NEUTRAL_SOFT))
+                .role(Role::Button)
+                .label(word.as_str())
+                .on_press(message),
             None => chip.fg(tokens::FG_MUTED),
         }
     };
@@ -871,7 +908,8 @@ mod tests {
         let (from, with) = lookups.update(Looking::Replace, requests).expect("a word to put there");
         assert_eq!((from.text.as_str(), with.as_str()), ("Big", "Large"));
         assert!(!lookups.open());
-        for (word, like, cased_as) in [("large", "big", "large"), ("Paris", "Big", "Paris"), ("large", "BIG", "Large")] {
+        for (word, like, cased_as) in [("large", "big", "large"), ("Paris", "Big", "Paris"), ("large", "BIG", "Large")]
+        {
             assert_eq!(cased(word, like), cased_as);
         }
     }

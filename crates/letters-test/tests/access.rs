@@ -568,7 +568,8 @@ fn the_menu_about_any_place_lists_only_what_reads() {
         }),
     ];
     // How the names of the rows that read start. A row is named with its key, where it has one.
-    let reads = ["Copy", "Comment", "Open link", "Select all", "Find Ctrl", "All commands", "Load", "Always load"];
+    let reads =
+        ["Copy", "Comment", "Open link", "Select all", "Find Ctrl", "All commands", "Load", "Always load", "Look up"];
     let writes = |listed: &[String]| -> Vec<String> {
         let read = |name: &&String| !reads.iter().any(|reads| name.starts_with(reads));
         listed.iter().filter(read).cloned().collect()

@@ -273,7 +273,12 @@ pub(crate) static ENTRIES: [Entry; 116] = [
     entry("Edit", "Next spelling mistake", "misspelled word typo check", Act::Misspelling { back: false }),
     entry("Edit", "Previous spelling mistake", "misspelled word typo check", Act::Misspelling { back: true }),
     entry("Edit", "Menu at the caret", "context right click secondary", Act::Menu),
-    entry("Edit", "Look up", "dictionary thesaurus define definition meaning synonym antonym word pronounce", Act::LookUp),
+    entry(
+        "Edit",
+        "Look up",
+        "dictionary thesaurus define definition meaning synonym antonym word pronounce",
+        Act::LookUp,
+    ),
     entry("Edit", "Find", "search look for text", Act::Find),
     entry("Edit", "Find and replace", "search substitute change text", Act::Replace),
     entry("Edit", "Find next", "search result", Act::FindStep { back: false }),

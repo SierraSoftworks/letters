@@ -182,7 +182,7 @@ fn selected_text_has_tools_over_it_to_link_it_or_comment_on_it() {
 
     window.select("written quote");
     let (bar, buttons) = tools(&mut window).expect("tools over the selection");
-    assert_eq!(buttons.iter().map(|button| button.name.as_str()).collect::<Vec<_>>(), ["Link", "Comment"]);
+    assert_eq!(buttons.iter().map(|button| button.name.as_str()).collect::<Vec<_>>(), ["Link", "Comment", "Look up"]);
     let line = window.ui().selection_ends()[0].expect("the selection starts in view");
     assert!(bar.bounds.y + bar.bounds.height <= line.y, "they are over the text, not on it: {:?}", bar.bounds);
     assert!(window.focused().is_some_and(|found| found.role == Role::Document), "and typing still goes to the page");

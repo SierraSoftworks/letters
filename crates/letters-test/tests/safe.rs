@@ -116,7 +116,8 @@ fn a_link_pressed_with_ctrl_or_cmd_is_the_shells_to_open() {
     for (text, held, asked) in cases {
         let mut window = letter();
         let at = on(&mut window, text);
-        window.select("Reply");
+        // What is selected is on the links' own line, so that its tools are over none of them.
+        window.select("slates");
         let before = window.editor().selection().cloned();
         match held {
             true => window.mod_click_at(at),

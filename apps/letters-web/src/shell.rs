@@ -1902,6 +1902,8 @@ impl Shell {
                 }
                 // The window has dropped the word already, and the person's other tabs hear of it from the
                 // browser's storage.
+                Request::LookUp { word, accent } => self.look_up(word, accent),
+                Request::LookUpMatches { typed } => self.look_up_matches(typed),
                 Request::ForgetWord(word) => {
                     self.platform.forget_word(&word);
                     self.tell_word(word, false);
@@ -2605,6 +2607,19 @@ impl Shell {
             shell.want_dictionaries();
             shell.arrived();
         });
+        // The server looks words up for the page, which carries no dictionary of what they mean. One that
+        // does not say so leaves the page without Look up, as a page with no server is.
+        let asked = browser::ask(&self.window, "GET", paths::LOOK_UP, None);
+        let shell = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(Ok(languages)) = asked.await.map(|answer| serde_json::from_slice::<Vec<String>>(&answer)) else {
+                return;
+            };
+            let Some(shell) = shell.upgrade() else { return };
+            let mut shell = shell.borrow_mut();
+            shell.view.set_look_up(languages.iter().any(|language| language == "en"));
+            shell.arrived();
+        });
         // A visitor has no sources of their own, and their settings then list none.
         let asked = browser::ask(&self.window, "GET", paths::OWN_SOURCES, None);
         let shell = self.me.clone();
@@ -2613,6 +2628,34 @@ impl Shell {
             let Some(shell) = shell.upgrade() else { return };
             let mut shell = shell.borrow_mut();
             shell.take_sources(sources);
+            shell.arrived();
+        });
+    }
+
+    /// Asks the server what a word means. An answer that does not come reads as a word it lacks, so the
+    /// card does not wait for ever.
+    fn look_up(&mut self, word: String, accent: letters_lookup::Accent) {
+        let british = accent == letters_lookup::Accent::British;
+        let asked = browser::ask(&self.window, "GET", &paths::look_up_entry(&word, british), None);
+        let shell = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let entry = asked.await.ok().and_then(|answer| serde_json::from_slice(&answer).ok()).flatten();
+            let Some(shell) = shell.upgrade() else { return };
+            let mut shell = shell.borrow_mut();
+            shell.view.looked_up(&word, accent, entry);
+            shell.arrived();
+        });
+    }
+
+    /// Asks the server which words were meant by what is typed into the search.
+    fn look_up_matches(&mut self, typed: String) {
+        let asked = browser::ask(&self.window, "GET", &paths::look_up_matches(&typed), None);
+        let shell = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let found = asked.await.ok().and_then(|answer| serde_json::from_slice(&answer).ok());
+            let Some(shell) = shell.upgrade() else { return };
+            let mut shell = shell.borrow_mut();
+            shell.view.look_up_matches(&typed, found.unwrap_or_default());
             shell.arrived();
         });
     }

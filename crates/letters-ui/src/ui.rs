@@ -1128,7 +1128,7 @@ impl<A: App> Ui<A> {
         if hover != self.hover {
             // What asked to hear of the pointer is told that it left, and then where it came.
             let told = |id: &Id, came: bool| {
-                let (over, away) = self.tree.nodes[self.tree.find(*id)?].el.on_hover.clone()?;
+                let (over, away) = *self.tree.nodes[self.tree.find(*id)?].el.on_hover.clone()?;
                 Some(if came { over } else { away })
             };
             let left = self.hover.iter().filter(|id| !hover.contains(id)).filter_map(|id| told(id, false));

@@ -26,7 +26,6 @@ use letters_spell::Dictionary;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::asking::{self, Asking, Asks};
-use crate::lookup::{self, Looking, Lookups, Word};
 use crate::assisting::{Assistant, Assisting, Here};
 use crate::browsing::{Browsed, Browser, Browsing, Stored};
 use crate::callouts::{self, Calling, Callouts};
@@ -52,6 +51,7 @@ use crate::importing::{self, Import, ImportOffer, Imported, Importing};
 use crate::insert::{Insert, Inserting, Put};
 use crate::kept::{TrustedFolder, TrustedSource};
 use crate::languages::{self, Fence, Fencing, Languages, Languaging};
+use crate::lookup::{self, Looking, Lookups, Word};
 use crate::maths::{self, Maths, Sheet, SheetLines, Source};
 use crate::merging::{Confirmed, MergeAsk, MergeFile, Merges, Merging};
 use crate::motion::{self, FRAME_MS};
@@ -2548,7 +2548,8 @@ impl EditorApp {
         if selection.anchor.block != selection.head.block || self.editor.picture().is_some() {
             return None;
         }
-        let (from, to) = (selection.anchor.offset.min(selection.head.offset), selection.anchor.offset.max(selection.head.offset));
+        let (from, to) =
+            (selection.anchor.offset.min(selection.head.offset), selection.anchor.offset.max(selection.head.offset));
         let text = self.editor.doc().block(&selection.head.block)?.plain_text();
         Word::of(selection, text.get(from..to)?)
     }
@@ -2592,11 +2593,17 @@ impl EditorApp {
         let at_caret = || {
             let caret = self.editor.selection().filter(|selection| selection.is_caret())?;
             let text = self.editor.doc().block(&caret.head.block)?.plain_text();
-            let word = text.split_word_bound_indices().find(|(at, word)| (*at..=*at + word.len()).contains(&caret.head.offset) && word.chars().any(char::is_alphabetic))?;
+            let word = text.split_word_bound_indices().find(|(at, word)| {
+                (*at..=*at + word.len()).contains(&caret.head.offset) && word.chars().any(char::is_alphabetic)
+            })?;
             Some(word.1.to_owned())
         };
         let word = fix.or_else(selected).or_else(at_caret)?;
-        let named = if word.chars().count() > 24 { format!("{}\u{2026}", word.chars().take(23).collect::<String>()) } else { word.clone() };
+        let named = if word.chars().count() > 24 {
+            format!("{}\u{2026}", word.chars().take(23).collect::<String>())
+        } else {
+            word.clone()
+        };
         Some((named, Message::Look(Looking::Open(word))))
     }
 
@@ -5253,8 +5260,17 @@ impl EditorApp {
             let (mac, writes) = (self.mac, self.writes());
             let copies = self.allows.copy;
             let (look, tip) = (self.look_offer(), |word: &str| self.looks.tip(word));
-            let about =
-                About { editor: &self.editor, asked: &asked, mac, writes, copies, fix, look, tip: &tip, room: room.height };
+            let about = About {
+                editor: &self.editor,
+                asked: &asked,
+                mac,
+                writes,
+                copies,
+                fix,
+                look,
+                tip: &tip,
+                room: room.height,
+            };
             element = element.popover(context.menu(&about));
         } else if let Some(address) = &self.link {
             let field = TextField::new("Link", address)

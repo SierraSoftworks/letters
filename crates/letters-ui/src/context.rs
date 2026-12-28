@@ -365,14 +365,18 @@ impl Context {
             items.extend(about.items(&[Act::Misspelling { back: false }, Act::Misspelling { back: true }]));
             menu = section(menu, "Spelling", items);
         }
-        if let Some((word, message)) = &about.look {
+        // The word is looked up right under its corrections, and among the general rows otherwise.
+        let look = about.look.as_ref().map(|(word, message)| {
             let look = MenuItem::new(format!("Look up \u{201c}{word}\u{201d}")).icon(icon::BOOK_A);
             let look = look.on_select(message.clone());
-            menu = menu.separator().item(match commands::shortcut(&Act::LookUp, about.keymap(), about.mac) {
+            match commands::shortcut(&Act::LookUp, about.keymap(), about.mac) {
                 Some(key) => look.aside(key),
                 None => look,
-            });
-            menu = menu.separator();
+            }
+        });
+        let (look_first, look_later) = if about.fix.is_some() { (look, None) } else { (None, look) };
+        if let Some(look) = look_first {
+            menu = menu.separator().item(look).separator();
         }
         if let Some(address) = editor.link().filter(|_| !picture) {
             let mut items = vec![
@@ -468,6 +472,9 @@ impl Context {
         let more = [run(Command::PastePlain), run(Command::SelectAll), Act::Find, Act::Replace, Act::SelectionHistory];
         for item in about.items(&more) {
             menu = menu.item(item);
+        }
+        if let Some(look) = look_later {
+            menu = menu.item(look);
         }
         if let Some(palette) = (about.asked)(&Act::Palette) {
             let all = MenuItem::new("All commands").icon(icon::SEARCH).on_select(palette);

@@ -140,7 +140,7 @@ pub struct Element<M> {
     pub(crate) children: Vec<Element<M>>,
     pub(crate) access: Access,
     pub(crate) on_press: Option<M>,
-    pub(crate) on_hover: Option<(M, M)>,
+    pub(crate) on_hover: Option<Box<(M, M)>>,
     pub(crate) on_drag: Option<M>,
     pub(crate) on_double: Option<M>,
     pub(crate) on_menu: Option<MenuHandler<M>>,
@@ -531,7 +531,8 @@ impl<M> Element<M> {
     /// Sends `over` when the pointer comes onto the element or onto anything in it, and `away` when it
     /// leaves. An element that goes while the pointer is on it sends nothing.
     pub fn on_hover(mut self, over: M, away: M) -> Self {
-        self.on_hover = Some((over, away));
+        // Boxed: few elements ask, and every element would carry the room for two messages.
+        self.on_hover = Some(Box::new((over, away)));
         self
     }
 

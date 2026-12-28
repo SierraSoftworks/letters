@@ -13,6 +13,7 @@
 //!   addresses that let in whoever holds one.
 //! - [`dictionaries`] are the word lists of other languages, for the spell checker of the editor in a
 //!   browser.
+//! - [`lookup`] says what a word means, for the same editor, which carries no dictionary of that.
 //! - [`fetch`] is what the server fetches for a document from elsewhere: a linked picture, a link's page.
 //! - [`export`] writes a document as a PDF, a Word file, Markdown or a web page, for a browser to keep.
 //! - [`seen`] is where each person read a document up to.
@@ -40,6 +41,7 @@ pub mod keys;
 pub mod library;
 pub mod links;
 pub mod logs;
+pub mod lookup;
 pub mod oidc;
 pub mod pages;
 pub mod rooms;

@@ -37,7 +37,11 @@ fn written(window: &mut Harness, role: Role, name: &str) -> String {
         let at = found.center();
         within.x <= at.x && at.x <= within.x + within.width && within.y <= at.y && at.y <= within.y + within.height
     };
-    let names = window.controls().into_iter().filter(inside).flat_map(|found| [found.name, found.value.unwrap_or_default(), found.description.unwrap_or_default()]);
+    let names = window
+        .controls()
+        .into_iter()
+        .filter(inside)
+        .flat_map(|found| [found.name, found.value.unwrap_or_default(), found.description.unwrap_or_default()]);
     names.collect::<Vec<_>>().join("\n")
 }
 
@@ -72,7 +76,8 @@ fn a_selected_word_says_what_it_means_once_the_pointer_rests_on_it() {
 #[test]
 fn the_pointer_shows_no_card_where_there_is_no_one_word_to_explain() {
     // What is selected, and where the pointer rests.
-    let cases = [("volatile", "plain"), ("weather here is volatile and the quik", "volatile"), ("is volatile", "volatile")];
+    let cases =
+        [("volatile", "plain"), ("weather here is volatile and the quik", "volatile"), ("is volatile", "volatile")];
     for (selected, rests) in cases {
         let mut window = letter();
         let at = on(&mut window, rests);
@@ -118,13 +123,19 @@ fn the_menu_looks_a_word_up_and_says_what_a_correction_means() {
     let at = on(&mut window, "quik");
     window.secondary_click_at(at).assert_open(Role::Menu, MENU);
     window.assert_closed(Role::Dialog, CARD);
-    let quick = window.controls().into_iter().find(|found| found.name.starts_with("quick")).expect("the correction").center();
+    let quick =
+        window.controls().into_iter().find(|found| found.name.starts_with("quick")).expect("the correction").center();
     window.hover_at(quick);
     wait(&mut window, 500);
     let all = written(&mut window, Role::Window, "Letters");
     assert!(all.contains("(adj"), "the correction's entry shows beside it: {all}");
     // The menu's own row opens the search on the word.
-    let row = window.controls().into_iter().find(|found| found.name.starts_with("Look up \u{201c}quik")).expect("the row").center();
+    let row = window
+        .controls()
+        .into_iter()
+        .find(|found| found.name.starts_with("Look up \u{201c}quik"))
+        .expect("the row")
+        .center();
     window.click_at(row).assert_closed(Role::Menu, MENU).assert_open(Role::Dialog, SEARCH);
     assert!(matches(&mut window).iter().any(|word| word.starts_with("quick")), "{:?}", matches(&mut window));
 }
@@ -132,7 +143,8 @@ fn the_menu_looks_a_word_up_and_says_what_a_correction_means() {
 #[test]
 fn the_search_finds_a_word_however_it_was_spelt() {
     // What is typed, and the word that must be among the first few.
-    let cases = [("volat", "volatile"), ("nesesary", "necessary"), ("fenomenon", "phenomenon"), ("skedule", "schedule")];
+    let cases =
+        [("volat", "volatile"), ("nesesary", "necessary"), ("fenomenon", "phenomenon"), ("skedule", "schedule")];
     for (typed, word) in cases {
         let mut window = letter();
         window.key("Mod+D").assert_open(Role::Dialog, SEARCH);

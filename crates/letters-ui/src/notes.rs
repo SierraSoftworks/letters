@@ -507,7 +507,12 @@ impl Margin {
     /// the writing assistant. They hang over the first line of
     /// the selection, or under `under` when there is no room above it. `linked` is whether the selection
     /// is a link, for someone who can make it one: anyone else has the comment alone.
-    pub fn tools(linked: Option<bool>, ask: Option<String>, look: Option<(String, bool)>, above: bool) -> Popover<Message> {
+    pub fn tools(
+        linked: Option<bool>,
+        ask: Option<String>,
+        look: Option<(String, bool)>,
+        above: bool,
+    ) -> Popover<Message> {
         let tool = |icon, label: &str| Button::icon_only(icon, label).subtle().small();
         let link = linked.map(|linked| tool(icon::LINK, "Link").pressed(linked).on_press(Message::EditLink));
         let comment = tool(icon::MESSAGE_SQUARE_PLUS, "Comment").on_press(Message::Note(Noting::Write));
