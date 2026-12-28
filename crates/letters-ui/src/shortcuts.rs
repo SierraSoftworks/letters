@@ -55,8 +55,9 @@ fn plain(key: Key) -> KeyEvent {
 }
 
 /// Everything the sheet lists, as `keymap` and the window's own table bind it. The keys that open and
-/// close windows are listed for an `application`: a browser keeps them.
-pub(crate) fn groups(keymap: &Keymap, mac: bool, application: bool) -> Vec<Group> {
+/// close windows are listed for an `application`: a browser keeps them. The key that asks the writing
+/// assistant is listed for one who `assists`: nobody else is told of it.
+pub(crate) fn groups(keymap: &Keymap, mac: bool, (application, assists): (bool, bool)) -> Vec<Group> {
     let written = |key: &KeyEvent| commands::chord(key, mac);
     let line = |name: &str, keys: Vec<String>| Line { name: name.to_owned(), keys };
     let mut groups: Vec<Group> = ORDER.iter().map(|title| Group { title, lines: Vec::new() }).collect();
@@ -68,7 +69,8 @@ pub(crate) fn groups(keymap: &Keymap, mac: bool, application: bool) -> Vec<Group
     if let Some(key) = commands::shortcut(&Act::Palette, keymap, mac) {
         add("View", line("Commands", vec![key]));
     }
-    for (group, name, act) in commands::listed().filter(|(.., act)| application || !commands::of_application(act)) {
+    let fits = |act: &Act| (application || !commands::of_application(act)) && (assists || *act != Act::Ask);
+    for (group, name, act) in commands::listed().filter(|(.., act)| fits(act)) {
         let keys: Vec<String> = match act {
             // Every key an editor's command has: redo has two outside a Mac.
             Act::Run(command) => {
@@ -152,8 +154,8 @@ fn column(groups: &[Group]) -> Element<Message> {
 
 /// The dialog over the middle of a window of the size `window`. It hangs from an element of no size, as
 /// the settings do.
-pub(crate) fn view(keymap: &Keymap, (mac, application): (bool, bool), window: Size) -> Element<Message> {
-    let groups = groups(keymap, mac, application);
+pub(crate) fn view(keymap: &Keymap, mac: bool, offers: (bool, bool), window: Size) -> Element<Message> {
+    let groups = groups(keymap, mac, offers);
     let width = WIDTH.min(window.width - 2.0 * MARGIN).max(0.0);
     let head = Element::row()
         .align(Align::Center)
@@ -223,7 +225,7 @@ mod tests {
         ];
         for (mac, title, name, keys) in cases {
             let keymap = if mac { Keymap::mac() } else { Keymap::standard() };
-            let groups = groups(&keymap, mac, true);
+            let groups = groups(&keymap, mac, (true, true));
             let written: Option<Vec<&str>> =
                 keys_of(&groups, title, name).map(|keys| keys.iter().map(String::as_str).collect());
             assert_eq!(written.as_deref(), Some(keys), "{title}, {name}");
@@ -231,8 +233,16 @@ mod tests {
     }
 
     #[test]
+    fn the_assistant_s_key_is_told_only_to_who_has_it_on() {
+        for (assists, keys) in [(true, Some(&["Ctrl+Alt+A".to_owned()][..])), (false, None)] {
+            let groups = groups(&Keymap::standard(), false, (true, assists));
+            assert_eq!(keys_of(&groups, "Format", "Ask"), keys, "{assists}");
+        }
+    }
+
+    #[test]
     fn a_command_without_a_key_is_left_to_the_palette() {
-        let groups = groups(&Keymap::standard(), false, true);
+        let groups = groups(&Keymap::standard(), false, (true, true));
         assert_eq!(keys_of(&groups, "Document", "Share"), None);
         assert!(groups.iter().all(|group| group.title != "Table"), "no command of a table has a key");
         assert!(groups.iter().all(|group| group.lines.iter().all(|line| !line.keys.is_empty())));
@@ -240,7 +250,7 @@ mod tests {
 
     #[test]
     fn two_columns_are_near_one_height() {
-        let groups = groups(&Keymap::standard(), false, true);
+        let groups = groups(&Keymap::standard(), false, (true, true));
         let at = halved(&groups);
         let tall = |groups: &[Group]| groups.iter().map(|group| group.lines.len() + 2).sum::<usize>();
         let (first, second) = (tall(&groups[..at]), tall(&groups[at..]));

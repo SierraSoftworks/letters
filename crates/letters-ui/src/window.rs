@@ -24,6 +24,8 @@ use letters_render::image::{Image, Images};
 use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Size};
 use letters_spell::Dictionary;
 
+use crate::asking::{self, Asking, Asks};
+use crate::assisting::{Assistant, Assisting, Here};
 use crate::browsing::{Browsed, Browser, Browsing, Stored};
 use crate::callouts::{self, Calling, Callouts};
 use crate::captions::{self, Altering, Captions};
@@ -69,7 +71,7 @@ use crate::review::{self, Review, Reviewing, Shown};
 use crate::safe::{self, Safe, SafeMode, Safely};
 use crate::seen::{Seeing, Seen};
 use crate::servers::{Server, Servers, SignIn, Signing};
-use crate::settings::{Dialog, Setting, Settings};
+use crate::settings::{self, Dialog, Setting, Settings};
 use crate::sharing::{Share, Shared, Sharing};
 use crate::shortcuts;
 use crate::spelling::Spelling;
@@ -320,6 +322,8 @@ pub enum Message {
     Alt(Altering),
     /// What the tools over a selection and the field of a comment ask for.
     Note(Noting),
+    /// What the card that asks the writing assistant about a passage asks for.
+    Assist(Asking),
     /// What the safe mode bar, a link and the card about a link ask for.
     Safe(Safely),
     /// What the bar about conflict copies and the card about files to merge ask for.
@@ -366,7 +370,7 @@ impl Message {
             Message::Language(_) | Message::Callout(_) | Message::Contents(_) | Message::Preview(_) => true,
             Message::Written(_) | Message::Seen(_) => true,
             Message::Alt(_) | Message::Styles(_) | Message::Restyle(_) | Message::Draft(..) => true,
-            Message::Font(_) => true,
+            Message::Font(_) | Message::Assist(_) => true,
             Message::Apply(_) | Message::Merge(_) | Message::History(_) | Message::Sharing(_) => true,
             Message::Panel(panel) => *panel == Panel::Styles,
             Message::Linked(asked) => matches!(asked, Linking::Embed | Linking::EmbedAll),
@@ -645,6 +649,35 @@ impl Ui<EditorApp> {
         let app = self.app_mut();
         app.settings = settings;
         app.tint();
+        app.dismiss();
+    }
+
+    /// Says what the shell has for a writing assistant: at the start, in answer to a
+    /// [`Request::ConnectAssistant`] or a [`Request::DisconnectAssistant`], and whenever it changes. The
+    /// settings offer one from then on, off until the person turns it on. `None` is a shell that has none.
+    pub fn set_assistant(&mut self, assistant: Option<Assistant>) {
+        let app = self.app_mut();
+        app.assisting.told(assistant);
+        app.dismiss();
+    }
+
+    /// Says why the key of a [`Request::ConnectAssistant`] was not taken, in a sentence.
+    pub fn refuse_key(&mut self, why: &str) {
+        self.app_mut().assisting.refuse(why);
+    }
+
+    /// Says how the document that is open stands to the writing assistant: see [`Here`]. Say it for every
+    /// document, before it shows.
+    pub fn set_assistant_here(&mut self, here: Here) {
+        let app = self.app_mut();
+        app.assisting.here = here;
+        app.dismiss();
+    }
+
+    /// Hands over what the assistant answered to the [`Request::Ask`] with this number, or why it did not.
+    /// The author alone sees it, and an answer nobody waits for is let go.
+    pub fn answer(&mut self, number: u64, answer: Result<letters_assist::Answer, letters_assist::Trouble>) {
+        self.app_mut().asks.answer(number, answer);
     }
 
     pub fn settings(&self) -> &Settings {
@@ -765,7 +798,9 @@ impl Ui<EditorApp> {
     /// Password dialog, which the window offers from then on, asks that request. `None` says that this
     /// person sets no password on the document, as on one that was only shared with them.
     pub fn set_protected(&mut self, protected: Option<bool>) {
-        self.app_mut().protecting.told(protected);
+        let app = self.app_mut();
+        app.protecting.told(protected);
+        app.dismiss();
     }
 
     /// Says why a [`Request::SetPassword`] could not be done, as the person is to read it.
@@ -1490,6 +1525,9 @@ pub struct EditorApp {
     grip: Grip,
     captions: Captions,
     margin: Margin,
+    assisting: Assisting,
+    /// What the author asks the assistant about a passage, while its card is open.
+    asks: Asks,
     /// The conflict whose two versions show in the page.
     review: Review,
     /// What the note that is open says, set to be drawn.
@@ -1649,6 +1687,8 @@ impl EditorApp {
             grip: Grip::default(),
             captions: Captions::default(),
             margin: Margin::default(),
+            assisting: Assisting::default(),
+            asks: Asks::default(),
             review: Review::default(),
             said: Said::default(),
             cards: Cards::default(),
@@ -2300,21 +2340,27 @@ impl EditorApp {
     /// line of its passage, or at the top of its block while that is out of view, where only an estimate of
     /// it is laid out. A note whose text is gone stands at the top of the page.
     fn card_at(&self, note: &Note, view: Rect) -> f32 {
+        self.passage_at(&note.anchor.block, view, || self.note_lines(note).map(|(first, _)| first))
+    }
+
+    /// The same of any passage: `block` is the one it starts in, and `first` finds its first line.
+    fn passage_at(&self, block: &BlockId, view: Rect, first: impl FnOnce() -> Option<Rect>) -> f32 {
         // A table or a row has no place of its own in the layout: its first text has.
         let inside = || {
             let mut texts = Vec::new();
-            written(self.editor.doc().block(&note.anchor.block)?, &mut texts);
+            written(self.editor.doc().block(block)?, &mut texts);
             self.layout.band(&texts.first()?.id)
         };
-        let Some((top, bottom)) = self.layout.band(&note.anchor.block).or_else(inside) else { return 0.0 };
+        let Some((top, bottom)) = self.layout.band(block).or_else(inside) else { return 0.0 };
         if bottom < view.y || top > view.y + view.height {
             return top;
         }
-        self.note_lines(note).map_or(top, |(first, _)| first.y)
+        first().map_or(top, |first| first.y)
     }
 
     /// The cards of the open comments and import notes, over the page area beside the text. `None` where
     /// the notes open under their passages instead.
+    /// The assistant's card stands among them.
     fn beside(&mut self, room: Size) -> Option<Element<Message>> {
         if !self.cards.on() {
             return None;
@@ -2343,7 +2389,7 @@ impl EditorApp {
             });
         let open = open.map(|(note, _)| note.id.as_str());
         let said: Vec<_> = notes.iter().map(|note| self.said.card(note, cards::SAID, palette)).collect();
-        let wants: Vec<(&str, f32, f32)> = notes
+        let mut wants: Vec<(&str, f32, f32)> = notes
             .iter()
             .zip(&said)
             .map(|(note, said)| {
@@ -2351,7 +2397,19 @@ impl EditorApp {
                 (note.id.as_str(), self.card_at(note, view), cards::tall(said, under))
             })
             .collect();
-        let tops = self.cards.place(&wants, open);
+        let asks = self.asks.beside(self.editor.doc(), self.shaper.as_ref(), room.height);
+        let passage = self.asks.passage(self.editor.doc());
+        let asks = asks.zip(passage.first()).map(|((card, tall), first)| {
+            // The card of a passage that starts above the view stays in view with the rest of it.
+            let top = self.asked_lines(&passage).map(|(line, last)| line.y.max(view.y + tokens::SPACE_MD).min(last.y));
+            let passage = top.unwrap_or_else(|| self.passage_at(&first.anchor.block, view, || None));
+            let at = wants.iter().position(|(_, other, _)| *other > passage).unwrap_or(wants.len());
+            wants.insert(at, (asking::CARD, passage, tall));
+            (at, card)
+        });
+        // A note that was opened since is the one that is read.
+        let mut tops = self.cards.place(&wants, open.or(asks.is_some().then_some(asking::CARD)));
+        let asks = asks.map(|(at, card)| (at, tops.remove(at), wants.remove(at).2, card));
         // Only the cards that show are made.
         let down = TOP - self.scrolled();
         let mut shown = Vec::new();
@@ -2364,6 +2422,13 @@ impl EditorApp {
             let under = if open { under.take() } else { None };
             let card = Card { note, said, now: &self.margin.now, open, under, refused: refused.is_some() };
             shown.push((top, *tall, card.view()));
+        }
+        if let Some((_, top, tall, card)) = asks {
+            let top = (top + down).round();
+            if top + tall > 0.0 && top < room.height {
+                let at = shown.iter().position(|(other, ..)| *other > top).unwrap_or(shown.len());
+                shown.insert(at, (top, tall, card));
+            }
         }
         let left = self.cards.starts(self.column.0 + self.column.1, room.width);
         Some(cards::column(shown, left, room))
@@ -2429,7 +2494,34 @@ impl EditorApp {
         let above = self.onto(*first).y >= notes::TOOLS_ROOM;
         let from = if above { first } else { last };
         let linked = self.writes().then(|| self.editor.link().is_some());
-        Some(Margin::tools(linked, above).at(self.onto(*from)))
+        let ask = self.assists().then(|| {
+            let key = commands::shortcut(&Act::Ask, self.editor.keymap(), self.mac);
+            key.map_or("Ask".to_owned(), |key| format!("Ask ({key})"))
+        });
+        Some(Margin::tools(linked, ask, above).at(self.onto(*from)))
+    }
+
+    /// The first and the last line in view of the passage that is asked about.
+    fn asked_lines(&self, passage: &[Selection]) -> Option<(Rect, Rect)> {
+        let view = self.viewport();
+        let mut lines = passage.iter().flat_map(|part| self.layout.selection_in(part, view));
+        let first = lines.next()?;
+        Some((first, lines.last().unwrap_or(first)))
+    }
+
+    /// The assistant's card under the last line of its passage, where it has no place beside the page.
+    fn under(&self, room: Size) -> Option<Popover<Message>> {
+        if self.cards.on() {
+            return None;
+        }
+        let (doc, shaper) = (self.editor.doc(), self.shaper.as_ref());
+        let card = self.asks.under(doc, shaper, (self.column.1, room.height))?;
+        let passage = self.asks.passage(doc);
+        let seen = self.asked_lines(&passage).map(|(_, last)| last);
+        let last = seen.or_else(|| self.layout.selection(passage.last()?).last().copied());
+        // It is as wide as the text where it can be, so it starts where the text does.
+        let spot = self.onto(last.unwrap_or_default());
+        Some(card.at(Rect { x: self.column.0, width: 0.0, ..spot }))
     }
 
     /// Does what the field of a picture's alt text asked.
@@ -2587,6 +2679,7 @@ impl EditorApp {
             Act::Find | Act::FindStep { .. } | Act::Palette | Act::Shortcuts | Act::Note { .. } => true,
             Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
+            Act::Ask => false,
             Act::MoveRow { .. } | Act::MoveColumn { .. } | Act::Link | Act::Pictures | Act::Preview => false,
             Act::CardAsLink => false,
             Act::AltText | Act::Callout | Act::CodeLanguage | Act::Embed | Act::EmbedAll => false,
@@ -2636,6 +2729,12 @@ impl EditorApp {
             Act::Comment => {
                 let selection = editor.selection().filter(|selection| !selection.is_caret())?;
                 notes::passage(editor.doc(), selection).map(|_| Message::Note(Noting::Write))?
+            }
+            Act::Ask => {
+                let selection = editor.selection().filter(|selection| !selection.is_caret())?;
+                let shows = self.assists() && !self.carded() && !self.away();
+                let passage = notes::passage(editor.doc(), selection).filter(|_| shows);
+                passage.map(|_| Message::Assist(Asking::Start))?
             }
             // A note opens under its passage on the page, so only while the page shows.
             Act::Note { back } => {
@@ -2749,6 +2848,66 @@ impl EditorApp {
         self.access == Access::Edits
     }
 
+    /// Whether the writing assistant may be asked about this document. Someone who may not copy its text
+    /// may not send it either.
+    fn assists(&self) -> bool {
+        self.writes() && self.allows.copy && self.assisting.may(&self.settings, self.protecting.protected())
+    }
+
+    /// Takes the assistant's card away once it may no longer be asked.
+    fn dismiss(&mut self) {
+        if !self.assists() {
+            self.asks.close();
+        }
+    }
+
+    /// The bar that asks whether the assistant may be used in a document with a password.
+    fn lets_in(&self, window: f32) -> Option<Element<Message>> {
+        let asks = self.writes() && self.allows.copy && !self.away() && !self.carded();
+        asks.then(|| self.assisting.banner(&self.settings, self.protecting.protected(), window))?
+    }
+
+    /// Does what the assistant's card asked.
+    fn assist(&mut self, asked: Asking, platform: &mut dyn Platform) {
+        if !self.assists() {
+            return;
+        }
+        if asked == Asking::Start {
+            if self.asks.start(self.editor.model(), self.editor.selection()) {
+                self.margin.shut();
+                self.margin.put_away(self.editor.selection());
+                (self.link, self.spelling.fix, self.linked.open, self.captions.alt) = (None, None, None, None);
+                self.context = None;
+                // The passage is marked as what is asked about, and is no longer selected.
+                self.caret_after_passage();
+            }
+            return;
+        }
+        match self.asks.update(asked, self.editor.model()) {
+            asking::Does::Nothing => {}
+            asking::Does::Ask(number, asked) => self.requests.push(Request::Ask { number, asked }),
+            asking::Does::Write(command, by) => {
+                let hand = self.asks.hand(&self.margin.author, || platform.new_id());
+                // The page keeps its place: the card and the passage are what is being looked at.
+                self.held(|app| {
+                    let change = app.run(platform, |editor, platform| match by {
+                        asking::By::Assistant => editor.run_as(&hand, command, platform),
+                        asking::By::Author => editor.run(command, platform),
+                    });
+                    app.follow(&change);
+                    app.caret_after_passage();
+                });
+            }
+        }
+    }
+
+    /// Puts the caret after the passage that is asked about, so that what is typed next does not replace it.
+    fn caret_after_passage(&mut self) {
+        if let Some(Selection { head, .. }) = self.asks.passage(self.editor.doc()).pop() {
+            self.editor.select(Selection { anchor: head.clone(), head });
+        }
+    }
+
     /// Whether the person is offered what was written before. The history has it to be had back, which is
     /// for someone who writes, and a shell can keep it from them all the same.
     fn rewinds(&self) -> bool {
@@ -2775,6 +2934,7 @@ impl EditorApp {
         self.spelling.hush(!writes, self.editor.doc(), &mut self.layout);
         self.printing.iter_mut().for_each(|print| print.fix(!writes));
         self.mark();
+        self.dismiss();
         if writes {
             return;
         }
@@ -2807,6 +2967,7 @@ impl EditorApp {
         if !allows.download {
             self.copying = None;
         }
+        self.dismiss();
         // The pointer may rest where a code block's button stood, or stands again.
         self.repoint();
     }
@@ -3203,6 +3364,7 @@ impl EditorApp {
     /// while another is out, and the one asked for takes its place.
     fn undialog(&mut self) {
         self.dialog.update(Setting::Close, &mut self.settings);
+        self.assisting.asks(&Setting::Close);
         self.written = false;
         self.shortcuts = false;
         self.share.close();
@@ -3457,6 +3619,7 @@ impl EditorApp {
             let caret = self.editor.selection().filter(|selection| selection.is_caret()).map(|caret| &caret.head);
             self.spelling.edited(change, self.editor.doc(), caret, &mut self.layout);
             self.margin.edited(self.editor.model());
+            self.asks.edited(self.editor.model());
             self.find.refresh(&self.editor);
         }
         if change.document {
@@ -4561,7 +4724,8 @@ impl EditorApp {
         let width = text.min(room.width - 2.0 * GUTTER).max(1.0);
         // The notes have their cards beside the page where the window has the room, unless a conflict
         // is open: its two versions take the width.
-        let carded = self.margin.cards().next().is_some() && self.margin.reviewing().is_none();
+        let carded = self.margin.cards().next().is_some() || self.asks.open();
+        let carded = carded && self.margin.reviewing().is_none();
         let fit = if carded { cards::fit(text, room.width) } else { Fit::Under };
         let beside = self.cards.left(fit, (width, room.width));
         let left = beside.unwrap_or(((room.width - width) / 2.0).max(0.0)).round();
@@ -4670,6 +4834,9 @@ impl EditorApp {
         }
         for (passage, open) in self.margin.commented() {
             notes::mark(&self.layout.selection_in(&passage, viewport), open, self.scheme, &mut list);
+        }
+        for passage in self.asks.passage(self.editor.doc()) {
+            asking::mark(&self.layout.selection_in(&passage, viewport), self.scheme, &mut list);
         }
         // Every place the find bar found, but for the one that is selected.
         let band = |block: &BlockId| self.layout.band(block);
@@ -5033,6 +5200,8 @@ impl EditorApp {
             element = element.popover(self.maths.sheet(source, caret, rect.width, self.wide(), self.scheme).at(spot));
         } else if let Some(tools) = self.selection_tools(viewport) {
             element = element.popover(tools);
+        } else if let Some(card) = self.under(room) {
+            element = element.popover(card);
         }
         // A press on a reference follows it, one on a copy button copies and one on a cloud opens its menu,
         // which the pointer's shape says.
@@ -5992,6 +6161,9 @@ impl EditorApp {
         if !self.writes() && message.writes() {
             return;
         }
+        if matches!(message, Message::Text(_) | Message::Run(_) | Message::Pointer(Pointer::Down { .. })) {
+            self.asks.turned();
+        }
         match message {
             Message::Text(event) => {
                 let dollar =
@@ -6144,6 +6316,7 @@ impl EditorApp {
             Message::Merge(asked) => self.merging(asked),
             Message::Alt(asked) => self.altering(asked, platform),
             Message::Note(asked) => self.noting(asked, platform),
+            Message::Assist(asked) => self.assist(asked, platform),
             Message::Commands(asked) => self.commanding(asked, platform),
             Message::Find(asked) => self.finding(asked, platform),
             Message::Print(asked) => self.print(asked, platform),
@@ -6168,10 +6341,12 @@ impl EditorApp {
                     self.spelling.reworded(None, self.editor.doc(), &mut self.layout);
                 }
                 self.requests.extend(self.dialog.kept.asks(&message));
+                self.requests.extend(self.assisting.asks(&message));
                 if self.dialog.update(message, &mut self.settings) {
                     self.tint();
                     self.requests.push(Request::Settings(self.settings.clone()));
                 }
+                self.dismiss();
             }
             Message::Jump(block) => self.jump(block),
             Message::EditLink => self.link = Some(self.editor.link().unwrap_or_default().to_owned()),
@@ -6256,6 +6431,10 @@ impl EditorApp {
         }
         // The editor leaves some keys to the window: the palette, the link that is edited in place, the
         // settings, saving where it is asked for, and the card that saves a copy.
+        if event.key == Key::Escape && self.asks.open() {
+            self.asks.close();
+            return true;
+        }
         let asked = commands::bound(event).and_then(|act| self.asked(act));
         let bound = asked.is_some();
         if let Some(message) = asked {
@@ -6303,6 +6482,9 @@ impl App for EditorApp {
         // So does what a server said when it ended the session.
         let refused = self.refused();
         let bar = bar + if refused.is_some() { banner::HEIGHT } else { 0.0 };
+        // And so does the question whether the assistant may be used in a document with a password.
+        let lets_in = self.lets_in(window.width);
+        let bar = bar + if lets_in.is_some() { banner::HEIGHT } else { 0.0 };
         // The history has a strip of its versions under the page and the panel.
         let strip = self.history.as_ref().map(History::strip);
         let foot = if strip.is_some() { history::STRIP } else { 0.0 };
@@ -6354,7 +6536,9 @@ impl App for EditorApp {
         let page = page.children(zoom).children(stats);
         let body = Element::row().grow(1.0).child(page).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
-        let over = self.dialog.view(&self.settings, self.spelling.mine(), window.height);
+        let secret = self.protecting.protected();
+        let assistant = self.assisting.section(&self.settings, secret, settings::CONTROL);
+        let over = self.dialog.view(&self.settings, self.spelling.mine(), assistant, window.height);
         let over = over.into_iter().chain(self.safe.card());
         let over = over.chain(self.merges.card());
         let over = over.chain(self.share.view(&self.name().0, self.connection.is_some(), window.height));
@@ -6370,7 +6554,9 @@ impl App for EditorApp {
             written::view(&told)
         });
         let over = over.chain(written);
-        let keys = self.shortcuts.then(|| shortcuts::view(self.editor.keymap(), (self.mac, self.application), window));
+        let keys = self
+            .shortcuts
+            .then(|| shortcuts::view(self.editor.keymap(), self.mac, (self.application, self.assists()), window));
         let over = over.chain(keys);
         let over = over.chain(self.browser.view(self.servers.signed_in(), window.width));
         // A document that waits for its password lies over the card it was picked on.
@@ -6383,7 +6569,7 @@ impl App for EditorApp {
         // It comes first, so that whatever else opens lies over it and is the first that Escape puts away.
         let all = Element::column().bg(tokens::BG).fg(tokens::FG).children(find);
         let all = all.child(self.bar()).children(refused).children(self.safe.bar()).children(self.merges.bar());
-        let all = all.children(conflicts).child(body).children(strip).children(over);
+        let all = all.children(lets_in).children(conflicts).child(body).children(strip).children(over);
         if border > 0.0 { all.border(Edges::all(border), tokens::LINE_STRONG) } else { all }
     }
 
@@ -6608,6 +6794,7 @@ impl App for EditorApp {
         self.review.still = reduced;
         self.cards.still = reduced;
         self.references.set_reduced_motion(reduced);
+        self.asks.still = reduced;
     }
 
     fn point(&mut self, at: Option<Point>) -> bool {
@@ -6662,7 +6849,8 @@ impl App for EditorApp {
         let rested = self.peeks.animate(now_ms);
         let named = self.presence.animate(now_ms);
         let carded = self.cards.animate(now_ms);
-        [note, toast, slide, fade, light, copied, slid, rested, named, carded].into_iter().flatten().min()
+        let thinks = self.asks.animate(now_ms);
+        [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks].into_iter().flatten().min()
     }
 
     fn idle(&mut self) -> Idle {

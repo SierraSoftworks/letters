@@ -12,6 +12,7 @@ use crate::color::{fade, same};
 use crate::element::{Cursor, Element};
 use crate::icon;
 use crate::kept::{self, Kept};
+use crate::protecting::Password;
 use crate::style::{Align, Edges, Justify, Look, Ring};
 use crate::text::TextStyle;
 use crate::theme::accent;
@@ -22,6 +23,8 @@ use crate::window::Message;
 /// The width of the dialog, and of the names down its left side.
 const WIDTH: f32 = 560.0;
 pub(crate) const NAMES: f32 = 116.0;
+/// The width of a control that fills its row.
+pub(crate) const CONTROL: f32 = WIDTH - 2.0 * tokens::SPACE_XL - NAMES - tokens::SPACE_LG;
 /// What the dialog takes of the window's height besides what it sets, with the room it keeps clear of the
 /// window's edges, and the least the settings are given before they scroll.
 const AROUND: f32 = 160.0;
@@ -32,9 +35,10 @@ const DOT: f32 = 20.0;
 const LANGUAGES: f32 = 296.0;
 /// The box that is ticked while usage reports are on.
 const TICK: f32 = 16.0;
-/// The switch for the writing stats: its track and its knob, what it is called, and what it shows.
+/// A switch: its track and its knob.
 const SWITCH: Size = Size { width: 36.0, height: 20.0 };
 const KNOB: f32 = 16.0;
+/// What the switch for the writing stats is called, and what it shows.
 const STATS: &str = "Writing stats";
 const STATS_ARE: &str = "Show the word count and reading time at the edge of the window while editing. Hover \
                          over them for more.";
@@ -122,6 +126,10 @@ pub struct Settings {
     pub page_width: PageWidth,
     /// Whether the writing stats are kept off the page. Nothing set shows them.
     pub hide_stats: bool,
+    /// Whether the person turned the writing assistant on. Nothing set shows nothing of it.
+    pub assistant: bool,
+    /// The model that answers, as its service calls it. `None` is the most recent Sonnet.
+    pub model: Option<String>,
 }
 
 impl Settings {
@@ -169,6 +177,17 @@ pub enum Setting {
     Language(String),
     /// Turns the shell's usage reports on or off.
     Usage(bool),
+    /// Turns the writing assistant on or off, wherever the person writes on this device.
+    Assistant(bool),
+    /// Has this model answer, or with none the most recent Sonnet.
+    Model(Option<String>),
+    /// What is typed into the field for the assistant's key, before the shell tries it.
+    Key(Password),
+    Connect,
+    /// Has the shell forget the key.
+    Disconnect,
+    /// Lets the assistant be asked about the document that is open, or keeps it out.
+    Here(bool),
     /// Lets the person choose a folder to trust.
     TrustFolder,
     /// Stops trusting the folder with this path, the source written so, and the document that is open.
@@ -241,6 +260,10 @@ impl Dialog {
             }
             Setting::Forget => (self.name, self.hex) = (None, None),
             Setting::Language(language) => settings.language = Some(language),
+            Setting::Assistant(on) => settings.assistant = on,
+            Setting::Model(model) => settings.model = model,
+            // The key and what was said of this document are the shell's: see `Assisting::asks`.
+            Setting::Key(_) | Setting::Connect | Setting::Disconnect | Setting::Here(_) => {}
             // Shown at once. The shell keeps it: it is no setting of the documents.
             Setting::Usage(on) => self.usage = self.usage.map(|_| on),
             // What the shell keeps is asked of it: see `Kept::asks`.
@@ -252,8 +275,15 @@ impl Dialog {
 
     /// The dialog over the middle of the window, while it is open. It hangs from an element of no size,
     /// which the window puts after everything else so that the dialog lies over it all. `words` are the
-    /// person's own, once the shell has said them, and `room` is the window's height.
-    pub fn view(&self, settings: &Settings, words: Option<&BTreeSet<String>>, room: f32) -> Option<Element<Message>> {
+    /// person's own, once the shell has said them, `assistant` is the part about the writing assistant, and
+    /// `room` is the window's height.
+    pub fn view(
+        &self,
+        settings: &Settings,
+        words: Option<&BTreeSet<String>>,
+        assistant: Option<Element<Message>>,
+        room: f32,
+    ) -> Option<Element<Message>> {
         if !self.open {
             return None;
         }
@@ -283,6 +313,7 @@ impl Dialog {
             )
             .child(SidePanel::section("Writing"))
             .child(Element::column().gap(tokens::SPACE_MD).child(self.name(settings)).child(self.language(settings)))
+            .children(assistant)
             .children(self.usage.map(|_| SidePanel::section("Privacy")))
             .children(self.usage.map(usage))
             .children(self.kept.trust())
@@ -366,8 +397,7 @@ impl Dialog {
             let item = MenuItem::new(language_name(tag)).checked(tag.eq_ignore_ascii_case(chosen));
             menu = menu.item(item.on_select(pick));
         }
-        let width = WIDTH - 2.0 * tokens::SPACE_XL - NAMES - tokens::SPACE_LG;
-        let select = select("Language", language_name(chosen), menu, width);
+        let select = select("Language", language_name(chosen), menu, CONTROL);
         row("Language", select, Some("New documents are written and spell-checked in it."))
     }
 }
@@ -426,9 +456,15 @@ fn page_width(settings: &Settings) -> Element<Message> {
     row("Page width", buttons, Some(settings.page_width.note()))
 }
 
-/// Whether the writing stats show: a switch, with what they are under it.
+/// Whether the writing stats show.
 fn stats(settings: &Settings) -> Element<Message> {
     let on = !settings.hide_stats;
+    switch(STATS, STATS, STATS_ARE, on, Setting::Stats(!on))
+}
+
+/// A setting that is on or off, with what it does under it. `label` is what the switch in the row `name`
+/// is called, and `asks` what a press on it sends.
+pub(crate) fn switch(name: &str, label: &str, about: &str, on: bool, asks: Setting) -> Element<Message> {
     let knob = Element::row().width(KNOB).height(KNOB).radius(KNOB / 2.0).bg(tokens::ON_SOLID);
     let track = Element::row()
         .align(Align::Center)
@@ -445,14 +481,14 @@ fn stats(settings: &Settings) -> Element<Message> {
         .radius(tokens::RADIUS_CONTROL)
         .ring(Ring::Outline(2.0))
         .role(Role::Switch)
-        .label(STATS)
-        .description(STATS_ARE)
+        .label(label)
+        .description(about)
         .checked(on)
         .focusable()
         .cursor(Cursor::Pointer)
-        .on_press(Message::Settings(Setting::Stats(!on)))
+        .on_press(Message::Settings(asks))
         .child(track.decorative());
-    row(STATS, Element::row().child(switch), Some(STATS_ARE))
+    row(name, Element::row().child(switch), Some(about))
 }
 
 /// The switch for the shell's usage reports, with what they hold under it.
@@ -701,6 +737,9 @@ mod tests {
             (Setting::Zoom(8), false),
             (Setting::Stats(false), true),
             (Setting::Stats(false), false),
+            (Setting::Assistant(true), true),
+            (Setting::Model(Some("claude-opus-5-6".into())), true),
+            (Setting::Key(Password::new("sk-ant-1")), false),
             (Setting::Close, false),
         ];
         for (step, changes) in steps {
@@ -714,6 +753,8 @@ mod tests {
             zoom: Some(150),
             page_width: PageWidth::Wide,
             hide_stats: true,
+            assistant: true,
+            model: Some("claude-opus-5-6".into()),
         };
         assert_eq!(settings, expected);
     }

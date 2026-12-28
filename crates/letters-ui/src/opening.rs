@@ -108,6 +108,21 @@ pub enum Request {
     /// the switch once the shell has said `Window::set_usage_reports`. Keep it, follow it, and tell every
     /// other window.
     UsageReports(bool),
+    /// Try this key with the assistant's service and keep it, in the system's keychain and nowhere else.
+    /// Answer with `Window::set_assistant`, or with `Window::refuse_key` when it is not taken.
+    ConnectAssistant(Password),
+    /// Forget the assistant's key. Answer with `Window::set_assistant`, and tell every other window.
+    DisconnectAssistant,
+    /// The person said whether the assistant may be asked about this document, which has a password. Keep
+    /// that on this device, for this document.
+    AssistantHere(bool),
+    /// The author asks the assistant about a passage. Send the question and nothing else of the document,
+    /// with the model of `Window::settings`, and answer with `Window::answer` and this `number`. Keep
+    /// neither the question nor the answer.
+    Ask {
+        number: u64,
+        asked: letters_assist::Asked,
+    },
     /// Move the window with the pointer, which is held down on the bar: a bar that is the title bar asks
     /// (see `Window::set_chrome`).
     DragWindow,

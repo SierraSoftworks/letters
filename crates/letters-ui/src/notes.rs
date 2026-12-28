@@ -11,6 +11,7 @@ use accesskit::Role;
 use letters_model::{Anchor, Block, BlockId, Document, Mark, Model, Note, NoteKind, Notes, Pos, Reply, Run, Selection};
 use letters_render::{DisplayList, Item, Rect};
 
+use crate::asking::{self, Asking};
 use crate::color::{fade, resolve};
 use crate::comment::{Writing, Written};
 use crate::element::Element;
@@ -500,13 +501,18 @@ impl Margin {
         any
     }
 
-    /// The tools over a selection: a link and a comment, and nothing else. They hang over the first line of
+    /// The tools over a selection: a link and a comment, and with `ask`, which is its tooltip, a question for
+    /// the writing assistant. They hang over the first line of
     /// the selection, or under `under` when there is no room above it. `linked` is whether the selection
     /// is a link, for someone who can make it one: anyone else has the comment alone.
-    pub fn tools(linked: Option<bool>, above: bool) -> Popover<Message> {
+    pub fn tools(linked: Option<bool>, ask: Option<String>, above: bool) -> Popover<Message> {
         let tool = |icon, label: &str| Button::icon_only(icon, label).subtle().small();
         let link = linked.map(|linked| tool(icon::LINK, "Link").pressed(linked).on_press(Message::EditLink));
         let comment = tool(icon::MESSAGE_SQUARE_PLUS, "Comment").on_press(Message::Note(Noting::Write));
+        let ask = ask.map(|tooltip| {
+            let ask = tool(icon::MESSAGE_SQUARE, "Ask").on_press(Message::Assist(Asking::Start));
+            Element::from(ask).fg(asking::INK).tooltip(tooltip, Side::Top)
+        });
         let tools = Element::row()
             .align(Align::Center)
             .gap(tokens::SPACE_2XS)
@@ -514,7 +520,8 @@ impl Margin {
             .role(Role::Toolbar)
             .label("Selection")
             .children(link)
-            .child(comment);
+            .child(comment)
+            .children(ask);
         Popover::new(tools)
             .flush()
             .side(if above { Side::Top } else { Side::Bottom })
