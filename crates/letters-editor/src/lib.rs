@@ -303,6 +303,11 @@ pub enum Command {
     /// Makes each of some blocks read as another version of it, as [`Command::UseVersion`] does one: a
     /// passage that is restored from the history. One undo step for all of them.
     UseVersions(Vec<(BlockId, Option<Box<Block>>)>),
+    /// Puts other blocks in the place of some, for each stretch that is named, as an assistant's change to
+    /// the document does. A block that stays keeps its id, and where only its words differ no more than
+    /// those change. A stretch that is no longer there as it is named is passed over. One undo step for all
+    /// of them, wherever the caret is.
+    Revise(Vec<Revised>),
     /// Puts a block back that the document no longer holds, where it stood: the version of a conflict
     /// whose other side took the block away. Behind the block it stood behind if that is still beside
     /// where it stood, else first there. One undo step.
@@ -336,6 +341,19 @@ pub struct Rewording {
     pub block: BlockId,
     pub range: Range<usize>,
     pub with: String,
+}
+
+/// A stretch of the document's blocks and what is to stand there, for [`Command::Revise`].
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Revised {
+    /// The blocks that stand there now, one after the other at the top of the document. With none, `with`
+    /// is put in behind `after`.
+    pub blocks: Vec<BlockId>,
+    /// The block the stretch stands behind, or `None` at the start. It counts only where `blocks` is empty.
+    pub after: Option<BlockId>,
+    /// Those that go by an id among `blocks` are that block, and keep to the order. The ids of the others
+    /// are new to the document.
+    pub with: Vec<Block>,
 }
 
 /// Another hand that writes in this session, such as an assistant's. See [`Editor::run_as`].
@@ -784,6 +802,9 @@ impl Editor {
         if let Command::UseVersions(blocks) = command {
             return blocks.iter().any(|(block, version)| self.takes_version(block, version.as_deref()));
         }
+        if let Command::Revise(stretches) = command {
+            return stretches.iter().any(|stretch| self.takes_revised(stretch).is_some());
+        }
         if let Command::PutBack { block, stood } = command {
             return self.takes_back(block, stood).is_some();
         }
@@ -932,6 +953,7 @@ impl Editor {
                     }
                 }
             }
+            Command::Revise(stretches) => stretches.into_iter().for_each(|stretch| self.revise(stretch)),
             Command::PutBack { block, stood } => self.put_back(*block, &stood),
             Command::Restore(revision) => self.restore_version(&revision),
             Command::ReplaceStyle(style) => _ = self.apply(vec![Op::ReplaceStyle { style }]),

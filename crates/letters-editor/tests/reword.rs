@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::Harness;
-use letters_editor::{Command, Hand, Rewording};
-use letters_model::{BlockId, ReplicaId};
+use common::{Harness, parse};
+use letters_editor::{Command, Hand, Revised, Rewording};
+use letters_model::{Block, BlockId, ReplicaId};
 
 /// The passages a list of `(block, words, words to read as)` names, by where the words are.
 fn passages(editor: &Harness, asked: &[(usize, &str, &str)]) -> Vec<Rewording> {
@@ -78,4 +78,54 @@ fn what_another_hand_writes_carries_its_name_and_the_writer_undoes_it() {
     editor.key("Mod+z");
     editor.key("Mod+z");
     assert_eq!(editor.state(), "p Slates slip|");
+}
+
+/// Puts what `with` reads in place of the blocks numbered `blocks`, each under the id beside it.
+fn revised(blocks: std::ops::Range<usize>, with: &str, ids: &[&str]) -> Command {
+    let id = |number: usize| BlockId::new(format!("b{number}"));
+    let written = if with.is_empty() { Vec::new() } else { parse(with).0.blocks };
+    let with = written.into_iter().zip(ids).map(|(block, id)| Block { id: BlockId::new(*id), ..block }).collect();
+    let after = blocks.start.checked_sub(1).filter(|&before| before > 0).map(id);
+    Command::Revise(vec![Revised { blocks: blocks.map(id).collect(), after, with }])
+}
+
+#[test]
+fn other_blocks_take_the_place_of_a_stretch_in_one_undo_step() {
+    let doc = "p One **two**\np Three\np Four|";
+    let cases = [
+        // (the stretch, what is to stand there, the document then)
+        (revised(1..2, "p One and **two**", &["b1"]), "p One and **two**\np Three\np Four|"),
+        (revised(1..2, "p One two", &["b1"]), "p One two\np Three\np Four|"),
+        (revised(2..3, "h2 Three", &["b2"]), "p One **two**\nh2 Three\np Four|"),
+        (revised(2..3, "", &[]), "p One **two**\np Four|"),
+        (revised(1..3, "p New\np 3\np Newer", &["n1", "b2", "n2"]), "p New\np 3\np Newer\np Four|"),
+        (revised(1..1, "p First", &["n1"]), "p First\np One **two**\np Three\np Four|"),
+        (revised(3..3, "p Between", &["n1"]), "p One **two**\np Three\np Between\np Four|"),
+    ];
+    for (command, reads) in cases {
+        let mut editor = Harness::new(doc);
+        assert!(editor.editor.applies(&command), "{command:?}");
+        editor.run(command);
+        assert_eq!(editor.state(), reads);
+        editor.key("Mod+z");
+        assert_eq!(editor.state(), doc, "one step back from {reads}");
+    }
+}
+
+#[test]
+fn a_stretch_that_is_no_longer_there_as_it_is_named_is_left_alone() {
+    let apart = Revised { blocks: vec![BlockId::new("b1"), BlockId::new("b3")], ..Revised::default() };
+    let cases = [
+        revised(4..5, "p x", &["b4"]),
+        revised(1..2, "p One", &["b1"]),
+        revised(1..2, "p One\np Two", &["b1", "b2"]),
+        revised(1..3, "p Two\np One", &["b2", "b1"]),
+        Command::Revise(vec![apart]),
+    ];
+    for command in cases {
+        let mut editor = Harness::new("p One\np Two\np Three|");
+        assert!(!editor.editor.applies(&command), "{command:?}");
+        editor.run(command);
+        assert_eq!(editor.state(), "p One\np Two\np Three|");
+    }
 }
