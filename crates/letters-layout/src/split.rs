@@ -105,6 +105,10 @@ impl Piece {
     }
 }
 
+/// A stretch of a page that is split: a name for its pieces, and where it is in the first version's column and
+/// in the second's, from its top to its bottom.
+pub type Stretch = (BlockId, (f32, f32), (f32, f32));
+
 /// Two versions of a document as one page, in a window. See the [module](self).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Split {
@@ -127,9 +131,8 @@ impl Split {
         Self::of(second, blocks.iter().filter_map(bands).collect(), window)
     }
 
-    /// Splits the page at stretches of it, each with a name for its pieces and where it is in the first
-    /// column and in the second's. One that a version lacks is a place with no height there.
-    pub fn of(second: &DocLayout, mut pairs: Vec<(BlockId, (f32, f32), (f32, f32))>, window: &Window) -> Self {
+    /// Splits the page at stretches of it. One that a version lacks is a place with no height there.
+    pub fn of(second: &DocLayout, mut pairs: Vec<Stretch>, window: &Window) -> Self {
         let (measure, margin, head) = (second.width(), window.margin.max(0.0), window.head.max(0.0));
         let (room, version) = (window.width.max(1.0), measure + 2.0 * margin);
         let arrangement = Arrangement::of(room, version);

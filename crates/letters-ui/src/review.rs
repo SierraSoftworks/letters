@@ -118,7 +118,7 @@ pub(crate) enum Under<'a> {
 enum About {
     Conflict {
         note: String,
-        versions: [Version; 2],
+        versions: Box<[Version; 2]>,
         /// Which of the note's two versions the page stands for. The other is held back.
         page: usize,
         /// The block as the version held back has it: as the note does, or as the page read when the two
@@ -216,8 +216,12 @@ impl Open {
         let on_page = stands_for(versions, page);
         let traded = traded.filter(|(side, _)| *side != on_page);
         let held = traded.map(|(_, block)| block.clone()).or_else(|| versions[1 - on_page].block.clone());
-        let about =
-            About::Conflict { note: note.id.clone(), versions: versions.clone(), page: on_page, held: held.clone() };
+        let about = About::Conflict {
+            note: note.id.clone(),
+            versions: Box::new(versions.clone()),
+            page: on_page,
+            held: held.clone(),
+        };
         let mut open = Self::new(about, doc);
         (open.page, open.held, open.name) = (vec![block.clone()], vec![block.clone()], block);
         open.hold(held);
@@ -416,7 +420,7 @@ impl Review {
         let Some(page) = doc.block(&note.anchor.block) else { return false };
         let same = |open: &Open| {
             let About::Conflict { note: id, versions: held, .. } = &open.about else { return false };
-            *id == note.id && open.name == note.anchor.block && *held == **versions
+            *id == note.id && open.name == note.anchor.block && **held == **versions
         };
         if !self.open.as_ref().is_some_and(same) {
             self.open = Some(Open::conflict(note, versions, doc, page, self.traded.get(&note.id)));
