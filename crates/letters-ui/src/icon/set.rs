@@ -9,6 +9,8 @@ pub const ARROW_LEFT: Icon = Icon::new("M12 19l-7-7 7-7M19 12H5");
 pub const ARROW_LEFT_RIGHT: Icon = Icon::new("M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4");
 /// `baseline`
 pub const BASELINE: Icon = Icon::new("M4 20h16M6 16l6-12 6 12M8 12h8");
+/// `book-a`
+pub const BOOK_A: Icon = Icon::new("M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20M8 13l4-7 4 7M9.1 11h5.7");
 /// `bold`
 pub const BOLD: Icon = Icon::new("M6 12h9a4 4 0 010 8H7a1 1 0 01-1-1V5a1 1 0 011-1h7a4 4 0 010 8");
 /// `case-sensitive`

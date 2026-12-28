@@ -4060,6 +4060,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "letters-lookup"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "letters-math"
 version = "0.1.0"
 dependencies = [
@@ -4126,6 +4136,7 @@ dependencies = [
  "letters-format",
  "letters-guard",
  "letters-layout",
+ "letters-lookup",
  "letters-model",
  "letters-render",
  "letters-spell",
@@ -4204,6 +4215,7 @@ dependencies = [
  "letters-editor",
  "letters-fonts",
  "letters-layout",
+ "letters-lookup",
  "letters-math",
  "letters-model",
  "letters-render",
@@ -4227,6 +4239,7 @@ dependencies = [
  "letters-fonts",
  "letters-format",
  "letters-layout",
+ "letters-lookup",
  "letters-math",
  "letters-model",
  "letters-render",

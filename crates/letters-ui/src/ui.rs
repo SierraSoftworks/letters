@@ -1131,6 +1131,16 @@ impl<A: App> Ui<A> {
         let hover: Vec<Id> =
             hit.into_iter().flat_map(|i| self.tree.ancestors(i)).map(|i| self.tree.nodes[i].id).collect();
         if hover != self.hover {
+            // What asked to hear of the pointer is told that it left, and then where it came.
+            let told = |id: &Id, came: bool| {
+                let (over, away) = *self.tree.nodes[self.tree.find(*id)?].el.on_hover.clone()?;
+                Some(if came { over } else { away })
+            };
+            let left = self.hover.iter().filter(|id| !hover.contains(id)).filter_map(|id| told(id, false));
+            let came = hover.iter().filter(|id| !self.hover.contains(id)).filter_map(|id| told(id, true));
+            let told: Vec<A::Msg> = left.chain(came).collect();
+            self.stale.view |= !told.is_empty();
+            self.queue.extend(told);
             self.hover = hover;
             self.stale.paint = true;
         }

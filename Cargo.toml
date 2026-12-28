@@ -25,6 +25,7 @@ letters-trust = { path = "crates/letters-trust" }
 letters-api = { path = "crates/letters-api" }
 letters-sync = { path = "crates/letters-sync" }
 letters-assist = { path = "crates/letters-assist" }
+letters-lookup = { path = "crates/letters-lookup" }
 letters-test = { path = "crates/letters-test" }
 # The crates with unsafe code. Only the desktop shell may name the first, and only the server the second.
 letters-frame = { path = "platform/letters-frame" }
@@ -34,6 +35,8 @@ serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Accents taken off letters, where a search does not tell them apart.
 unicode-normalization = "0.1"
+# Unpacks the words Look up knows, a block at a time. Pure Rust, and already under zip and image.
+miniz_oxide = "0.9"
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 proptest = "1"

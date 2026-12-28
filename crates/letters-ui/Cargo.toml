@@ -22,6 +22,7 @@ letters-convert.workspace = true
 letters-math.workspace = true
 letters-api.workspace = true
 letters-assist.workspace = true
+letters-lookup.workspace = true
 image.workspace = true
 accesskit.workspace = true
 yewi-highlight.workspace = true
