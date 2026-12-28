@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use accesskit::{Node, NodeId};
+use letters_editor::compare;
 use letters_layout::{Arrangement, DocLayout, Fonts, Named, Palette, Piece, Side, Split, Uncovered, Window, WordList};
 use letters_model::{Block, BlockId, BlockKind, Body, Document, Note, NoteKind, Pos, Selection, Style, Version};
 use letters_render::{Color, DisplayList, Item, Point, Rect, Size};
@@ -57,8 +58,6 @@ const BRING: f32 = 32.0;
 pub(crate) const SLIDE_MS: f32 = 150.0;
 /// How much of the page's colour lies over the version that is not the active one of a pinned pair.
 const ASIDE: f32 = 0.5;
-/// The most pairs of words that are compared one by one. Longer texts are compared by their ends alone.
-const MOST: usize = 1 << 20;
 
 /// What is asked about the conflict that is open, and about those that wait.
 #[derive(Clone, Debug, PartialEq)]
@@ -833,147 +832,12 @@ pub(crate) fn differing(held: &Block, page: &Block) -> [Vec<Selection>; 2] {
     let mut marks: [Vec<Selection>; 2] = Default::default();
     for (id, text) in &was {
         let other = now.iter().find(|(other, _)| other == id).map_or("", |(_, text)| text.as_str());
-        let (gone, came) = words(text, other);
+        let (gone, came) = compare::words(text, other);
         marks[0].extend(gone.into_iter().map(|range| stretch(id, range)));
         marks[1].extend(came.into_iter().map(|range| stretch(id, range)));
     }
     for (id, text) in now.iter().filter(|(id, _)| !was.iter().any(|(other, _)| other == id)) {
-        marks[1].extend(words("", text).1.into_iter().map(|range| stretch(id, range)));
+        marks[1].extend(compare::words("", text).1.into_iter().map(|range| stretch(id, range)));
     }
     marks
-}
-
-/// A text cut into its words and what stands between them: each run of letters and digits, each run of
-/// white space, and every other character by itself.
-fn tokens_of(text: &str) -> Vec<Range<usize>> {
-    #[derive(PartialEq)]
-    enum Sort {
-        Word,
-        Space,
-        Other,
-    }
-    let sort = |c: char| match c {
-        c if c.is_alphanumeric() || c == '\'' || c == '\u{2019}' => Sort::Word,
-        c if c.is_whitespace() => Sort::Space,
-        _ => Sort::Other,
-    };
-    let mut tokens: Vec<Range<usize>> = Vec::new();
-    let mut last = Sort::Other;
-    for (at, c) in text.char_indices() {
-        let this = sort(c);
-        match tokens.last_mut() {
-            Some(token) if this == last && this != Sort::Other => token.end = at + c.len_utf8(),
-            _ => tokens.push(at..at + c.len_utf8()),
-        }
-        last = this;
-    }
-    tokens
-}
-
-/// The stretches of each of two texts that the other does not have, word by word. Stretches that only
-/// white space parts are one, and none begins or ends with white space.
-fn words(a: &str, b: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let (cut_a, cut_b) = (tokens_of(a), tokens_of(b));
-    let (of_a, of_b) = (|i: usize| &a[cut_a[i].clone()], |i: usize| &b[cut_b[i].clone()]);
-    let (long_a, long_b) = (cut_a.len(), cut_b.len());
-    // What the two start and end with alike is no part of the search.
-    let lead = (0..long_a.min(long_b)).take_while(|i| of_a(*i) == of_b(*i)).count();
-    let most = long_a.min(long_b) - lead;
-    let tail = (1..=most).take_while(|i| of_a(long_a - i) == of_b(long_b - i)).count();
-    let (n, m) = (long_a - lead - tail, long_b - lead - tail);
-    let (mut same_a, mut same_b) = (vec![false; long_a], vec![false; long_b]);
-    same_a[..lead].fill(true);
-    same_b[..lead].fill(true);
-    same_a[long_a - tail..].fill(true);
-    same_b[long_b - tail..].fill(true);
-    if n > 0 && m > 0 && n.saturating_mul(m) <= MOST {
-        // The longest run of words that both keep in order, by its length from each pair of places on.
-        let mut longest = vec![0u32; (n + 1) * (m + 1)];
-        let at = |i: usize, j: usize| i * (m + 1) + j;
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                longest[at(i, j)] = match of_a(lead + i) == of_b(lead + j) {
-                    true => longest[at(i + 1, j + 1)] + 1,
-                    false => longest[at(i + 1, j)].max(longest[at(i, j + 1)]),
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < n && j < m {
-            if of_a(lead + i) == of_b(lead + j) {
-                (same_a[lead + i], same_b[lead + j]) = (true, true);
-                (i, j) = (i + 1, j + 1);
-            } else if longest[at(i + 1, j)] >= longest[at(i, j + 1)] {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-    }
-    (stretches(a, &cut_a, &same_a), stretches(b, &cut_b, &same_b))
-}
-
-/// The stretches of a text made of the tokens that are not `same`, joined over white space.
-fn stretches(text: &str, tokens: &[Range<usize>], same: &[bool]) -> Vec<Range<usize>> {
-    let space = |token: &&Range<usize>| text[(*token).clone()].chars().all(char::is_whitespace);
-    let mut found: Vec<Range<usize>> = Vec::new();
-    // Whether nothing but white space has come since the last stretch, which then goes on.
-    let mut open = false;
-    for (token, same) in tokens.iter().zip(same).filter(|(token, _)| !space(token)) {
-        match (*same, found.last_mut()) {
-            (false, Some(last)) if open => last.end = token.end,
-            (false, _) => found.push(token.clone()),
-            (true, _) => {}
-        }
-        open = !*same;
-    }
-    found
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_words_that_differ_are_found_in_each_text() {
-        let cases = [
-            // (one text, the other, what only the first has, what only the second has)
-            (
-                "start on 10 March.",
-                "start once the scaffold is up.",
-                vec!["on 10 March"],
-                vec!["once the scaffold is up"],
-            ),
-            ("one two three", "one three", vec!["two"], vec![]),
-            ("one three", "one two three", vec![], vec!["two"]),
-            (
-                "up for three weeks. Gutters",
-                "up until repointed. Gutters",
-                vec!["for three weeks"],
-                vec!["until repointed"],
-            ),
-            ("a b c d", "a x c y", vec!["b", "d"], vec!["x", "y"]),
-            ("same text", "same text", vec![], vec![]),
-            ("", "all of it", vec![], vec!["all of it"]),
-            ("caf\u{e9} cr\u{e8}me", "caf\u{e9} noir", vec!["cr\u{e8}me"], vec!["noir"]),
-            ("it's here", "its here", vec!["it's"], vec!["its"]),
-        ];
-        for (a, b, only_a, only_b) in cases {
-            let (gone, came) = words(a, b);
-            let read = |text: &'static str, found: Vec<Range<usize>>| -> Vec<&str> {
-                found.into_iter().map(|range| &text[range]).collect()
-            };
-            assert_eq!((read(a, gone), read(b, came)), (only_a, only_b), "{a:?} against {b:?}");
-        }
-    }
-
-    #[test]
-    fn texts_too_long_to_compare_word_by_word_differ_between_what_they_share_at_their_ends() {
-        let middle = |word: &str| vec![word; 1100].join(" ");
-        let (a, b) = (format!("first {} last", middle("one")), format!("first {} last", middle("two")));
-        let (gone, came) = words(&a, &b);
-        let whole = |text: &str| Some(6..text.len() - 5);
-        assert_eq!((gone.len(), gone.first().cloned()), (1, whole(&a)));
-        assert_eq!((came.len(), came.first().cloned()), (1, whole(&b)));
-    }
 }

@@ -785,6 +785,25 @@ impl Model {
         Ok(change)
     }
 
+    /// As [`Model::apply`], for an edit that another hand makes in this session, such as an assistant's:
+    /// the history signs it `author`, under `replica`, which must be that hand's alone and new to this
+    /// session as every [`ReplicaId`] is. It is one of the steps [`Model::undo`] goes back over, and taking
+    /// it back is an edit of the session's own writer.
+    pub fn apply_as(
+        &mut self,
+        replica: ReplicaId,
+        author: &str,
+        ops: impl IntoIterator<Item = Op>,
+    ) -> Result<Change, OpError> {
+        let pen = Pen { author: Some(author.to_owned()), signed: false, time: self.pen.time };
+        let own = (mem::replace(&mut self.replica, replica), mem::replace(&mut self.pen, pen));
+        let _ = self.loro().set_peer_id(replica.0);
+        let applied = self.apply(ops);
+        (self.replica, self.pen) = own;
+        let _ = self.loro().set_peer_id(self.replica.0);
+        applied
+    }
+
     /// Steps back one of this replica's edits, leaving what others wrote since. `None` when there is none.
     /// An edit that others have left nothing of is still a step, and stepping back over it changes nothing.
     pub fn undo(&mut self) -> Option<Change> {

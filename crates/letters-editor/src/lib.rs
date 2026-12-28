@@ -8,6 +8,7 @@
 
 mod callout;
 mod clipboard;
+pub mod compare;
 mod edit;
 mod figures;
 mod find;
@@ -275,6 +276,10 @@ pub enum Command {
         with: String,
         only: Option<Selection>,
     },
+    /// Makes passages read as other words, changing no more than the words that differ, so that what stays
+    /// keeps its formatting. What is put in takes the formatting of the first character it replaces. A
+    /// passage is a range of its block's text, and none may share text with another. One undo step.
+    Reword(Vec<Rewording>),
     /// Sets the style of one element type, such as `heading1`, which every block of that type takes.
     /// A style the file format would refuse changes nothing.
     SetStyle {
@@ -323,6 +328,23 @@ pub enum Command {
     /// Adds a word to the document's own dictionary. [`Platform::learn_word`] keeps one for the person.
     AddWord(String),
     RemoveWord(String),
+}
+
+/// A passage of one block and the words it is to read as, for [`Command::Reword`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewording {
+    pub block: BlockId,
+    pub range: Range<usize>,
+    pub with: String,
+}
+
+/// Another hand that writes in this session, such as an assistant's. See [`Editor::run_as`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hand {
+    /// The hand's own, since what the history signs is a replica: see [`ReplicaId`].
+    pub replica: ReplicaId,
+    /// The name its edits carry, for every copy of the document.
+    pub name: String,
 }
 
 impl Command {
@@ -466,6 +488,8 @@ pub struct Editor {
     inline_only: bool,
     /// Whether nothing may be written here, see [`Editor::set_read_only`].
     read_only: bool,
+    /// Who makes the edits of the command in progress, where it is not the writer.
+    hand: Option<Hand>,
 }
 
 impl Editor {
@@ -496,6 +520,7 @@ impl Editor {
             fetching: true,
             inline_only: false,
             read_only: false,
+            hand: None,
         };
         if let Some(pos) = first {
             editor.place(pos);
@@ -710,6 +735,15 @@ impl Editor {
         std::mem::take(&mut self.change)
     }
 
+    /// As [`Editor::run`], with the edits signed by another hand than the writer's. They are undone with the
+    /// writer's own.
+    pub fn run_as(&mut self, hand: &Hand, command: Command, platform: &mut dyn Platform) -> Change {
+        self.hand = Some(hand.clone());
+        let change = self.run(command, platform);
+        self.hand = None;
+        change
+    }
+
     /// Tells the model the time before it is edited, as it has no clock of its own.
     fn date(&mut self, platform: &dyn Platform) {
         if let Some(seconds) = platform.wall_time() {
@@ -756,6 +790,9 @@ impl Editor {
         if let Command::Replace { query, only, .. } = command {
             // What is found is replaced wherever the caret is.
             return self.replaceable(query, only.as_ref());
+        }
+        if let Command::Reword(passages) = command {
+            return self.takes_words(passages);
         }
         if let Command::Restore(revision) = command {
             // The document has no caret to ask, and a restore of what is there has nothing to do.
@@ -878,6 +915,7 @@ impl Editor {
             Command::Paste => self.paste(false, platform),
             Command::PastePlain => self.paste(true, platform),
             Command::Replace { query, with, only } => self.replace_found(&query, &with, only.as_ref()),
+            Command::Reword(passages) => self.reword(&passages),
             Command::SetStyle { element, style } => _ = self.apply(vec![Op::SetStyle { element, style }]),
             Command::SetPage(page) => _ = self.apply(vec![Op::SetPage { page }]),
             Command::SetPageBreak { block, on } => {
@@ -939,7 +977,11 @@ impl Editor {
         if self.steps == 0 && self.origin.held.is_none() {
             self.origin = self.held(self.origin.clone());
         }
-        let change = match self.model.apply(ops) {
+        let applied = match &self.hand {
+            Some(hand) => self.model.apply_as(hand.replica, &hand.name, ops),
+            None => self.model.apply(ops),
+        };
+        let change = match applied {
             Ok(change) => change,
             // The style is the caller's, and the model is the judge of what one may hold.
             Err(OpError::BadStyle(_)) => return false,

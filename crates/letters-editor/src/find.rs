@@ -10,7 +10,7 @@ use std::ops::Range;
 use letters_model::{Block, BlockId, BlockKind, Mark, Pos, Selection};
 use regex::{Regex, RegexBuilder};
 
-use crate::{Editor, text, tree};
+use crate::{Editor, Rewording, compare, text, tree};
 
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -141,6 +141,43 @@ impl Editor {
         if let Some(only) = only {
             found.retain(|found| found.selection() == *only);
         }
+        let caret = only.and(found.first()).map(|one| Pos::new(one.block.clone(), one.range.start + one.with.len()));
+        self.put_words(&found);
+        if let Some(caret) = caret {
+            self.place(caret);
+        }
+    }
+
+    /// Whether [`Command::Reword`](crate::Command::Reword) can be done: every passage is there and at least
+    /// one is to read otherwise.
+    pub(crate) fn takes_words(&self, passages: &[Rewording]) -> bool {
+        let text = |passage: &Rewording| {
+            let block = self.block(&passage.block).filter(|block| tree::is_text(block))?;
+            block.plain_text().get(passage.range.clone()).map(str::to_owned)
+        };
+        let texts: Option<Vec<String>> = passages.iter().map(text).collect();
+        texts.is_some_and(|texts| texts.iter().zip(passages).any(|(text, passage)| *text != passage.with))
+    }
+
+    /// Makes passages read as other words. The selection stays with its text.
+    pub(crate) fn reword(&mut self, passages: &[Rewording]) {
+        let mut found = Vec::new();
+        for Rewording { block, range, with } in passages {
+            let Some(text) = self.block(block).map(Block::plain_text) else { continue };
+            for (gone, came) in compare::changes(&text[range.clone()], with) {
+                let gone = range.start + gone.start..range.start + gone.end;
+                found.push(Found { block: block.clone(), range: gone, with: with[came].to_owned() });
+            }
+        }
+        // A block's own passages may be named in any order.
+        found.sort_by_key(|found| found.range.start);
+        self.put_words(&found);
+    }
+
+    /// Puts words in the places they were found for, which are in the order of the text in each block. What
+    /// is put in takes the formatting of the first character it replaces. The selection stays with its
+    /// text.
+    fn put_words(&mut self, found: &[Found]) {
         // Where each end of the selection is once the text before it has changed length.
         let moved = |pos: &Pos| {
             let mut offset = pos.offset;
@@ -153,24 +190,28 @@ impl Editor {
             }
             Pos::new(pos.block.clone(), offset)
         };
-        let kept = self.caret.as_ref().map(|caret| {
+        let kept = self.caret.as_ref().filter(|caret| !caret.picture).map(|caret| {
             let selection = &caret.selection;
-            (Selection { anchor: moved(&selection.anchor), head: moved(&selection.head) }, caret.picture)
+            Selection { anchor: moved(&selection.anchor), head: moved(&selection.head) }
         });
         // The last goes first, so that the places before it are still where they were found.
         for found in found.iter().rev() {
-            let Some(first) =
-                self.block(&found.block).and_then(|block| text::run_at(block.body.runs(), found.range.start))
-            else {
-                continue;
+            let runs = self.block(&found.block).map(|block| block.body.runs()).unwrap_or_default();
+            let after = text::run_at(runs, found.range.start);
+            let (marks, link) = if found.range.is_empty() {
+                // Words that replace none are formatted as what is on both sides of them.
+                let before = found.range.start.checked_sub(1).and_then(|before| text::run_at(runs, before));
+                let (before, after) = (before.or(after), after.or(before));
+                let alike = before.zip(after).filter(|(before, after)| before.link == after.link);
+                let marks = before.zip(after).map(|(before, after)| &before.marks & &after.marks);
+                (marks.unwrap_or_default(), alike.and_then(|(before, _)| before.link.clone()))
+            } else {
+                after.map(|run| (run.marks.clone(), run.link.clone())).unwrap_or_default()
             };
-            let (marks, link) = (first.marks.clone(), first.link.clone());
             self.replace(&found.block, found.range.clone(), &found.with, &marks, &link);
         }
-        match (only, found.first(), kept) {
-            (Some(_), Some(one), _) => self.place(Pos::new(one.block.clone(), one.range.start + one.with.len())),
-            (None, _, Some((selection, false))) => self.set_selection(selection),
-            _ => {}
+        if let Some(selection) = kept {
+            self.set_selection(selection);
         }
     }
 
