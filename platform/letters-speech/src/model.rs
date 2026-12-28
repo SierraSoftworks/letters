@@ -121,7 +121,12 @@ impl Model {
     }
 
     /// What the encoder makes of the next stretch of sound, given as rows of bands: a row for each step of 80 ms.
-    pub(crate) fn encode(&self, rows: &[f32], memory: Memory, prompt: Option<i32>) -> Result<(Vec<Vec<f32>>, Memory), Error> {
+    pub(crate) fn encode(
+        &self,
+        rows: &[f32],
+        memory: Memory,
+        prompt: Option<i32>,
+    ) -> Result<(Vec<Vec<f32>>, Memory), Error> {
         let sound = Tensor::from_data(&[1, self.again + self.frames, self.filters.shape.bands], rows.to_vec());
         let sound = sound.permuted(&[0, 2, 1]).to_tensor();
         let Memory(channel, time, length) = memory;
