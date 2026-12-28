@@ -22,3 +22,7 @@ rten.workspace = true
 rten-tensor.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+
+[dev-dependencies]
+# Reads the recordings that the model is measured on.
+claxon = "0.4"
