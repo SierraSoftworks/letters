@@ -1,0 +1,25 @@
+[package]
+name = "letters-lookup"
+description = "What a word means, how it is said and what could stand in for it, English bundled"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Leaves the words out of the binary, which they make 6 MB larger. The browser shell asks a document's
+# server instead, and `english()` answers `None`.
+provided = []
+
+[dependencies]
+miniz_oxide.workspace = true
+serde = { workspace = true, features = ["derive"] }
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
