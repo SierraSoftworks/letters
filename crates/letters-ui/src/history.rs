@@ -44,6 +44,7 @@ use letters_model::{
 use letters_render::image::Images;
 use letters_render::{Color, DisplayList, Item, PathEl, Point, Rect, Size};
 
+use crate::asking;
 use crate::color::resolve;
 use crate::copying::{CopyFormat, Copying, Earlier};
 use crate::describe::{self, Told};
@@ -167,6 +168,8 @@ pub enum Historying {
     Whole,
     /// Shows the picked version against another, or as it read.
     Compare(Compare),
+    /// Lists the versions that an assistant wrote alone, or everyone's.
+    Assistants(bool),
     /// The pointer went down on the strip of versions, or moved along it while held: this far across it,
     /// from 0 at the oldest version to 1.
     Scrub(f32),
@@ -235,6 +238,11 @@ impl Version {
     fn name(&self) -> Option<&str> {
         let tag = self.tag.as_ref().filter(|tag| tag.kind == TagKind::Named)?;
         tag.name.as_deref().map(str::trim).filter(|name| !name.is_empty())
+    }
+
+    /// Whether an assistant wrote it.
+    fn assisted(&self) -> bool {
+        assisted(&self.authors)
     }
 
     /// Whether it came from elsewhere: an import, a merge, or an earlier version restored.
@@ -320,15 +328,28 @@ fn changed(added: usize, removed: usize) -> Option<String> {
     }
 }
 
+/// Whether these are an assistant's edits. No version holds them and a person's.
+fn assisted(authors: &[(String, usize)]) -> bool {
+    authors.first().is_some_and(|(name, _)| asking::signs(name))
+}
+
+/// Someone's face. An assistant's is in its own colour.
+fn face(name: &str) -> Element<Message> {
+    if asking::signs(name) { asking::face() } else { threads::face(name) }
+}
+
 /// The versions a history of `steps` lists, oldest first. Where a day ends is told by `zone`, which is how
 /// far the person's clock is ahead of UTC in minutes.
 fn versions(steps: &[Step], zone: i32) -> Vec<Version> {
     let mut versions: Vec<Version> = Vec::new();
     let mut open: Option<Version> = None;
     for step in steps {
-        // A long rest or a night ends a version, and what was written after it is the next.
-        let goes_on =
-            |open: &Version| step.time.abs_diff(open.time) <= PAUSE && day(step.time, zone) == day(open.time, zone);
+        // A long rest or a night ends a version, and what was written after it is the next. So does an
+        // assistant that takes over from a person, or a person from it.
+        let goes_on = |open: &Version| {
+            let rests = step.time.abs_diff(open.time) > PAUSE || day(step.time, zone) != day(open.time, zone);
+            !rests && open.assisted() == assisted(&step.authors)
+        };
         if !open.as_ref().is_some_and(goes_on) {
             versions.extend(open.take());
         }
@@ -463,7 +484,7 @@ fn compare(earlier: &Document, later: &Document) -> (Document, Differences) {
             None => found.sorts.push((block.id.clone(), Sort::Added)),
             Some(old) if *old == block => {}
             Some(old) => {
-                let [gone, came] = review::differing(old, block);
+                let [gone, came] = review::differing([*old], [block]);
                 let sort = match (gone.is_empty(), came.is_empty()) {
                     (true, false) => Sort::Gained(read(block, &came)),
                     (false, true) => {
@@ -738,9 +759,9 @@ fn deed(was: &[Option<Block>], is: &[Option<Block>], apart: bool) -> Deed {
         let empty = |block: &Block| Block::new(block.id.clone(), BlockKind::Paragraph);
         for (was, is) in differ() {
             let [lost, put] = match (was, is) {
-                (Some(was), Some(is)) => review::differing(was, is),
-                (Some(was), None) => review::differing(was, &empty(was)),
-                (None, Some(is)) => review::differing(&empty(is), is),
+                (Some(was), Some(is)) => review::differing([was], [is]),
+                (Some(was), None) => review::differing([was], [&empty(was)]),
+                (None, Some(is)) => review::differing([&empty(is)], [is]),
                 (None, None) => continue,
             };
             gone.extend(lost);
@@ -973,6 +994,8 @@ pub(crate) struct History {
     at: usize,
     /// What it is compared with.
     compare: Compare,
+    /// Whether only the versions that an assistant wrote are listed.
+    assistants: bool,
     /// The revision the person last saw before this visit, where the shell said one and the document
     /// reads otherwise now.
     seen: Option<Revision>,
@@ -1026,6 +1049,7 @@ impl History {
             versions: Rc::default(),
             at: 0,
             compare: Compare::default(),
+            assistants: false,
             seen: None,
             naming: None,
             read: Vec::new(),
@@ -1189,6 +1213,8 @@ impl History {
         // version asked for has it. The passage stays where it is looked at.
         self.at = self.passage.as_ref().map_or(at, |passage| passage.left(at));
         self.seeking = self.passage.is_some();
+        // One that is not listed, as the strip can pick it, brings everyone's back.
+        self.assistants &= self.lists(self.at);
         // What changed since the last visit is told of the document as it reads now. Another version
         // shows what it changed itself.
         if self.compare == Compare::Seen && !self.newest() {
@@ -1243,10 +1269,27 @@ impl History {
                 let next = if back { place.saturating_sub(1) } else { (place + 1).min(passage.changes.len() - 1) };
                 passage.changes[next].0
             }
-            None if back => self.at.saturating_sub(1),
-            None => self.at + 1,
+            None if back => (0..self.at).rev().find(|at| self.lists(*at)).unwrap_or(self.at),
+            None => (self.at + 1..self.versions.len()).find(|at| self.lists(*at)).unwrap_or(self.at),
         };
         self.pick(to);
+    }
+
+    /// Whether the panel lists this version.
+    fn lists(&self, at: usize) -> bool {
+        !self.assistants || self.versions[at].assisted()
+    }
+
+    /// Lists the versions that an assistant wrote alone, or everyone's. One that is listed is picked.
+    pub fn assistants(&mut self, alone: bool) {
+        self.assistants = alone;
+        let listed = |at: &usize| self.lists(*at);
+        let near = (0..=self.at).rev().find(listed).or_else(|| (self.at..self.versions.len()).find(listed));
+        match near {
+            Some(at) if at != self.at => self.pick(at),
+            Some(_) => {}
+            None => self.assistants = false,
+        }
     }
 
     /// Narrows the history to the versions that changed a passage: `blocks`, at the top of the document.
@@ -1969,7 +2012,7 @@ impl History {
     fn days(&self) -> Vec<(String, Vec<usize>)> {
         let today = self.today();
         let mut days: Vec<(String, Vec<usize>)> = Vec::new();
-        for at in (0..self.versions.len()).rev() {
+        for at in (0..self.versions.len()).rev().filter(|at| self.lists(*at)) {
             let name = self.versions[at].day(today, self.zone);
             match days.last_mut().filter(|(last, _)| *last == name) {
                 Some((_, listed)) => listed.push(at),
@@ -1987,11 +2030,21 @@ impl History {
             self.quote(palette, scheme);
             return self.changes();
         }
+        let assisted = self.versions.iter().filter(|version| version.assisted()).count();
         let count = match self.versions.len() {
             1 => "1 version".to_owned(),
+            count if self.assistants => format!("{assisted} of {count} versions"),
             count => format!("{count} versions"),
         };
         let mut panel = SidePanel::new("History").aside(count);
+        // It is offered where an assistant wrote something, and says nothing of one anywhere else.
+        if assisted > 0 {
+            let lists = |alone| Message::History(Historying::Assistants(alone));
+            let whose = Segmented::new("Whose versions").small();
+            let whose = whose.segment("Everyone", !self.assistants, lists(false));
+            let whose = Element::row().child(whose.segment("Assistants", self.assistants, lists(true)));
+            panel = panel.child(whose.padding(Edges::top(tokens::SPACE_MD)));
+        }
         let (count, zone) = (self.versions.len(), self.zone);
         for (name, listed) in self.days() {
             let rows = listed.iter().enumerate().map(|(place, &at)| {
@@ -2083,7 +2136,7 @@ impl History {
         let mut body = Self::lines(head);
         let by = line.by(version);
         if !by.is_empty() {
-            let face = version.authors.first().map(|(name, _)| threads::face(name));
+            let face = version.authors.first().map(|(name, _)| face(name));
             let said = Element::text(by.join(" \u{b7} "), small).fg(tokens::FG_MUTED).shrink();
             let said = Element::row().align(Align::Center).gap(tokens::SPACE_SM).shrink().children(face).child(said);
             body = body.child(said.height(threads::FACE));
@@ -2181,7 +2234,8 @@ impl History {
             .shrink()
             .child(Element::text(title.as_str(), small).shrink())
             .child(Element::spacer());
-        if version.name().is_some() {
+        // An assistant's is called by what it was asked for, which nobody gave it as a name.
+        if version.name().is_some() && !version.assisted() {
             let named = Element::row()
                 .align(Align::Center)
                 .gap(tokens::SPACE_2XS)
@@ -2201,7 +2255,7 @@ impl History {
         let mut body = Self::lines(head);
         let by: Vec<&str> = [who.as_deref(), when.as_deref()].into_iter().flatten().collect();
         if !by.is_empty() {
-            let face = version.authors.first().map(|(name, _)| threads::face(name));
+            let face = version.authors.first().map(|(name, _)| face(name));
             let by = Element::text(by.join(" \u{b7} "), small).fg(tokens::FG_MUTED).shrink();
             let by = Element::row().align(Align::Center).gap(tokens::SPACE_SM).shrink().children(face).child(by);
             // As tall with a face as without, so that the row's height is known before it is built.

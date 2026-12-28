@@ -126,6 +126,15 @@ pub enum Request {
         number: u64,
         asked: letters_assist::Asked,
     },
+    /// The author says something in the chat about the document. Send it with the model of
+    /// `Window::settings`, let the service read what it needs of the talk, and answer with `Window::reply` and
+    /// this `number`. Keep none of it.
+    Chat {
+        number: u64,
+        talk: Box<letters_assist::Talk>,
+    },
+    /// The author stopped what the [`Request::Chat`] of this number asked. Its reply is no longer waited for.
+    StopChat(u64),
     /// Look this word up, for a window that was told `Window::set_look_up`: a build with its own words
     /// never asks. Answer with `Window::looked_up`, with the same word and accent.
     LookUp {

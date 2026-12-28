@@ -16,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use letters_assist::{Answer, Asked, Model as Assists, Trouble};
+use letters_assist::{Answer, Asked, Model as Assists, Reply, Talk, Trouble};
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
 use letters_format::{Cost, Key, Lock, Protection, Replica as _, WorkingCopy};
 use letters_frame::Lights;
@@ -227,6 +227,8 @@ pub enum Event {
     Connected(WindowId, Result<Proved, String>),
     /// The assistant answered the question a window gave this number.
     Answered(WindowId, u64, Result<Answer, Trouble>),
+    /// The assistant replied in the chat of a window, which gave the request this number.
+    Replied(WindowId, u64, Result<Reply, Trouble>),
 }
 
 /// A protected document that waits for its password.
@@ -320,6 +322,7 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         models: Vec::new(),
         key_sought: false,
         asking: Workers::new(4),
+        talks: HashMap::new(),
         trust: trust::store(&home),
         journals: Journals::of(&home),
         decoder: Decoder::default(),
@@ -581,6 +584,8 @@ struct App {
     key_sought: bool,
     /// Asks the assistant, for each question on a thread that waits for the answer.
     asking: Workers,
+    /// What stops the assistant at each request of a chat that it still works on.
+    talks: HashMap<(WindowId, u64), Arc<AtomicBool>>,
     trust: Trusted,
     journals: Journals,
     /// Decodes the pictures the windows' pages ask for.
@@ -3179,6 +3184,8 @@ impl App {
                     }
                 }
                 Request::Ask { number, asked } => self.ask_assistant(id, number, asked),
+                Request::Chat { number, talk } => self.chat(id, number, talk),
+                Request::StopChat(number) => self.stop_chats(|talk| talk == (id, number)),
                 Request::SetPassword { current, password } => {
                     if let Some(window) = self.windows.get_mut(&id) {
                         window.protect(current, password, &self.proxy);
@@ -3343,6 +3350,30 @@ impl App {
             let answer = connected.ask(model.as_deref(), &asked);
             let _ = proxy.send_event(Event::Answered(id, number, answer));
         });
+    }
+
+    /// Hands the assistant what the author said in a window's chat. The reply arrives as an event.
+    fn chat(&mut self, id: WindowId, number: u64, talk: Box<Talk>) {
+        let Some(connected) = self.assistant.clone() else {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.view.reply(number, Err(Trouble::Key), &mut self.platform);
+            }
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.talks.insert((id, number), stop.clone());
+        let (proxy, model) = (self.proxy.clone(), self.settings.model.clone());
+        self.asking.run(move || {
+            let reply = connected.talk(model.as_deref(), &talk, &stop);
+            let _ = proxy.send_event(Event::Replied(id, number, reply));
+        });
+    }
+
+    /// Has the assistant ask no more for the chats that `which` picks, by window and number.
+    fn stop_chats(&mut self, which: impl Fn((WindowId, u64)) -> bool) {
+        for (_, stop) in self.talks.extract_if(|talk, _| which(*talk)) {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Follows the person's word on usage reports in every window, and keeps it for the next launch. A
@@ -4789,6 +4820,7 @@ impl App {
             if let Some(signing) = self.signing.remove(&id) {
                 signing.given_up.store(true, Ordering::Relaxed);
             }
+            self.stop_chats(|(window, _)| window == id);
             self.parting.retain(|telling| !telling.is_finished());
             self.parting.extend(window.leave());
         }
@@ -5410,6 +5442,13 @@ impl ApplicationHandler<Event> for App {
             Event::Answered(id, number, answer) => {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.view.answer(number, answer);
+                    window.sync(now);
+                }
+            }
+            Event::Replied(id, number, reply) => {
+                self.talks.remove(&(id, number));
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.reply(number, reply, &mut self.platform);
                     window.sync(now);
                 }
             }

@@ -8,6 +8,10 @@
 //! The two trade places when the version held back is used, so that either is written on in the page
 //! before one is kept, which settles the conflict.
 //!
+//! A change of the assistant's shows the same way ([`Suggested`]), with what the author wrote always first
+//! and the assistant's after it, wherever the two stand. It may be about several blocks, or about a place
+//! where one of the two has none.
+//!
 //! The layout cuts the page ([`Split`]). This module keeps the held-back version laid out, draws what
 //! stands round the two, and tells the window where each part of the page shows.
 
@@ -21,6 +25,7 @@ use letters_layout::{Arrangement, DocLayout, Fonts, Named, Palette, Piece, Side,
 use letters_model::{Block, BlockId, BlockKind, Body, Document, Note, NoteKind, Pos, Selection, Style, Version};
 use letters_render::{Color, DisplayList, Item, Point, Rect, Size};
 
+use crate::asking;
 use crate::color::resolve;
 use crate::describe;
 use crate::element::Element;
@@ -29,7 +34,7 @@ use crate::motion::{self, FRAME_MS};
 use crate::opening;
 use crate::text::{Shaped, TextShaper, TextStyle};
 use crate::threads;
-use crate::tokens::{self, Color as Ink, Scheme};
+use crate::tokens::{self, Color as Ink, Rgba, Scheme};
 use crate::widgets::{Banner, Button, Tone};
 use crate::window::Message;
 use crate::words::WordLists;
@@ -59,6 +64,9 @@ pub(crate) const SLIDE_MS: f32 = 150.0;
 /// How much of the page's colour lies over the version that is not the active one of a pinned pair.
 const ASIDE: f32 = 0.5;
 
+/// The least room for a version that has no text there, for the words that say so.
+const LEAST: f32 = 28.0;
+
 /// What is asked about the conflict that is open, and about those that wait.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reviewing {
@@ -83,21 +91,62 @@ enum Press {
     Bring(Side),
 }
 
-/// The conflict that is open, with the version it holds back laid out.
+/// A change of the assistant's, as the page stands to it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Suggested {
+    pub id: u64,
+    /// The blocks as the version that is not on the page has them.
+    pub held: Vec<Block>,
+    /// The blocks that stand for the other one on the page. With none, the place is behind `after`, or at
+    /// the start.
+    pub page: Vec<BlockId>,
+    pub after: Option<BlockId>,
+    /// Whether the page reads as the assistant has it, rather than as the author wrote it.
+    pub used: bool,
+    pub why: String,
+    /// Whose the original is.
+    pub author: String,
+}
+
+/// What two versions are shown of.
+#[derive(Clone, Copy)]
+pub(crate) enum Under<'a> {
+    Conflict(&'a Note),
+    Change(&'a Suggested),
+}
+
+enum About {
+    Conflict {
+        note: String,
+        versions: Box<[Version; 2]>,
+        /// Which of the note's two versions the page stands for. The other is held back.
+        page: usize,
+        /// The block as the version held back has it: as the note does, or as the page read when the two
+        /// last traded places. `None` for a version that took the block out.
+        held: Option<Block>,
+    },
+    Change(Suggested),
+}
+
+/// The two versions that are open, with the one held back laid out.
 struct Open {
-    note: String,
-    block: BlockId,
-    versions: [Version; 2],
-    /// Which of the note's two versions the page stands for. The other is held back.
-    page: usize,
-    /// The block as the version held back has it: as the note does, or as the page read when the two
-    /// last traded places. `None` for a version that took the block out.
-    held: Option<Block>,
-    /// The document with the held-back version in the block's place, and its layout.
+    about: About,
+    /// The blocks that differ on the page, and those that stand for them in the version held back.
+    page: Vec<BlockId>,
+    held: Vec<BlockId>,
+    /// Where the page has them: a part of the first and of the last that the layout knows, or where it has
+    /// none a part of the block that the place is behind.
+    stands: Vec<BlockId>,
+    after: Option<BlockId>,
+    /// What the two are called to assistive technology and in the split.
+    name: BlockId,
+    /// The document with the held-back version in its place, and its layout.
     doc: Document,
     first: DocLayout,
     /// What that layout was last made for.
     laid: Option<((f32, f32), Style, Palette)>,
+    /// How tall the words stand that say why the change was made.
+    why: f32,
     /// The version the window is pinned to where it cannot show both whole.
     active: Side,
     /// How far the pair has slid to the active version's end, and when it set off.
@@ -105,8 +154,8 @@ struct Open {
     since: Option<u64>,
     /// The selection when it was last looked at. A change brings the page's version across.
     seen: Option<Selection>,
-    /// The page's block as its words were last compared, and the words that differ in each version.
-    compared: Option<Block>,
+    /// The page's blocks as their words were last compared, and the words that differ in each version.
+    compared: Option<Vec<Block>>,
     words: [Vec<Selection>; 2],
 }
 
@@ -134,8 +183,29 @@ pub(crate) struct Review {
 }
 
 impl Open {
+    fn new(about: About, doc: &Document) -> Self {
+        Self {
+            about,
+            page: Vec::new(),
+            held: Vec::new(),
+            stands: Vec::new(),
+            after: None,
+            name: BlockId::new(""),
+            doc: doc.clone(),
+            first: DocLayout::new(crate::families::fonts()),
+            laid: None,
+            why: 0.0,
+            active: Side::Second,
+            slide: 1.0,
+            since: None,
+            seen: None,
+            compared: None,
+            words: Default::default(),
+        }
+    }
+
     /// `page` is the block as the page has it, and `traded` what the page last read of another version.
-    fn new(
+    fn conflict(
         note: &Note,
         versions: &[Version; 2],
         doc: &Document,
@@ -146,37 +216,88 @@ impl Open {
         let on_page = stands_for(versions, page);
         let traded = traded.filter(|(side, _)| *side != on_page);
         let held = traded.map(|(_, block)| block.clone()).or_else(|| versions[1 - on_page].block.clone());
-        let mut open = Self {
+        let about = About::Conflict {
             note: note.id.clone(),
-            block,
-            versions: versions.clone(),
+            versions: Box::new(versions.clone()),
             page: on_page,
-            held: None,
-            doc: doc.clone(),
-            first: DocLayout::new(crate::families::fonts()),
-            laid: None,
-            active: Side::Second,
-            slide: 1.0,
-            since: None,
-            seen: None,
-            compared: None,
-            words: Default::default(),
+            held: held.clone(),
         };
+        let mut open = Self::new(about, doc);
+        (open.page, open.held, open.name) = (vec![block.clone()], vec![block.clone()], block);
         open.hold(held);
         open
     }
 
-    /// Whose the version held back is and when it was written, or with `on_page` the page's.
-    fn of(&self, on_page: bool) -> &Version {
-        &self.versions[if on_page { self.page } else { 1 - self.page }]
+    /// Whose the version held back is and when it was written, or with `on_page` the page's. `None` for a
+    /// change of the assistant's.
+    fn of(&self, on_page: bool) -> Option<&Version> {
+        let About::Conflict { versions, page, .. } = &self.about else { return None };
+        Some(&versions[if on_page { *page } else { 1 - *page }])
     }
 
-    /// Holds a version back: `None` for one that took the block out.
-    fn hold(&mut self, held: Option<Block>) {
+    /// Holds back a version of a conflict's block: `None` for one that took the block out.
+    fn hold(&mut self, version: Option<Block>) {
         // A version that took the block away stands as an empty line, so that the page has a place for it.
-        let shown = held.clone().unwrap_or_else(|| Block::new(self.block.clone(), BlockKind::Paragraph));
-        put(&mut self.doc.blocks, Block { id: self.block.clone(), ..shown });
-        (self.held, self.laid) = (held, None);
+        let shown = version.clone().unwrap_or_else(|| Block::new(self.name.clone(), BlockKind::Paragraph));
+        put(&mut self.doc.blocks, Block { id: self.name.clone(), ..shown });
+        self.laid = None;
+        if let About::Conflict { held, .. } = &mut self.about {
+            *held = version;
+        }
+    }
+
+    /// Shows a change of the assistant's as it stands to the page now.
+    fn change(&mut self, change: &Suggested, doc: &Document) {
+        if matches!(&self.about, About::Change(shown) if shown == change) {
+            return;
+        }
+        self.doc = doc.clone();
+        let (page, blocks) = (&change.page, &mut self.doc.blocks);
+        let at = |id: &BlockId| doc.blocks.iter().position(|block| block.id == *id);
+        let start = match (page.first(), &change.after) {
+            (Some(first), _) => at(first).unwrap_or(0),
+            (None, Some(after)) => at(after).map_or(0, |after| after + 1),
+            (None, None) => 0,
+        };
+        let mut held = change.held.clone();
+        if held.is_empty() {
+            held.push(Block::new(BlockId::new("held back"), BlockKind::Paragraph));
+        }
+        self.held = held.iter().map(|block| block.id.clone()).collect();
+        blocks.splice(start..(start + page.len()).min(doc.blocks.len()), held);
+        self.page = page.clone();
+        let name = page.first().or(change.after.as_ref()).or(doc.blocks.first().map(|block| &block.id));
+        self.name = name.or(self.held.first()).cloned().unwrap_or_else(|| BlockId::new(""));
+        self.about = About::Change(change.clone());
+        (self.laid, self.compared) = (None, None);
+    }
+
+    /// Whether the version held back has nothing there.
+    fn gone(&self) -> bool {
+        match &self.about {
+            About::Conflict { held, .. } => held.is_none(),
+            About::Change(change) => change.held.is_empty(),
+        }
+    }
+
+    /// Whether the page's version stands first: what the author wrote does, before the assistant's.
+    fn mirrored(&self) -> bool {
+        matches!(&self.about, About::Change(change) if !change.used)
+    }
+
+    /// How a version looks, by its marks and its colour.
+    fn look(&self, side: Side) -> (Side, &'static Tones) {
+        match &self.about {
+            About::Conflict { .. } => (side, &TONES),
+            About::Change(change) if change.used == (side == Side::Second) => (Side::Second, &CHANGED),
+            About::Change(_) => (Side::First, &CHANGED),
+        }
+    }
+
+    /// Why a change was made, if the version of this side is the assistant's.
+    fn why(&self, side: Side) -> Option<&str> {
+        let About::Change(change) = &self.about else { return None };
+        (change.used == (side == Side::Second) && !change.why.is_empty()).then_some(&change.why)
     }
 
     /// Makes `side` the version the window is pinned to, sliding there where the pair is pinned.
@@ -185,6 +306,25 @@ impl Open {
             (self.active, self.since) = (side, None);
             self.slide = if slides { 0.0 } else { 1.0 };
         }
+    }
+}
+
+/// The first part of a block that a layout knows by its id: the block itself, or the first in it.
+fn leaf(doc: &Document, id: &BlockId) -> Option<BlockId> {
+    let mut block = doc.block(id)?;
+    while let Some(part) = block.body.blocks().first() {
+        block = part;
+    }
+    Some(block.id.clone())
+}
+
+/// The stretch of a column that blocks take up which stand one after the other. With none, it is the place
+/// with no height behind `after`, or at the top.
+fn band(layout: &DocLayout, blocks: &[BlockId], after: Option<&BlockId>) -> Option<(f32, f32)> {
+    match (blocks.first().zip(blocks.last()), after) {
+        (Some((first, last)), _) => Some((layout.band(first)?.0, layout.band(last)?.1)),
+        (None, Some(after)) => layout.band(after).map(|(_, end)| (end, end)),
+        (None, None) => Some((0.0, 0.0)),
     }
 }
 
@@ -206,45 +346,52 @@ pub(crate) fn put(blocks: &mut [Block], with: Block) -> Option<Block> {
 }
 
 impl Review {
-    /// Brings what is kept here up to date with the conflict that is open, `note`, and with the
-    /// document. With no note, or one whose block the page does not hold, nothing is open.
+    /// Brings what is kept here up to date with what is open, and with the document. With nothing, or with
+    /// a conflict whose block the page does not hold, nothing is open.
     pub fn follow(
         &mut self,
-        note: Option<&Note>,
+        under: Option<Under<'_>>,
         doc: &Document,
         selection: Option<&Selection>,
+        shaper: &dyn TextShaper,
         (width, zoom, style, palette): (f32, f32, &Style, Palette),
     ) {
-        let conflict = note.and_then(|note| match &note.kind {
-            NoteKind::Conflict { versions } => Some((note, &**versions)),
-            _ => None,
-        });
-        let Some(((note, versions), page)) = conflict.zip(note.and_then(|note| doc.block(&note.anchor.block))) else {
+        let opened = match under {
+            Some(Under::Conflict(note)) => self.follow_conflict(note, doc),
+            Some(Under::Change(change)) => {
+                let same = |open: &Open| matches!(&open.about, About::Change(shown) if shown.id == change.id);
+                let open = self.open.take().filter(same);
+                self.open =
+                    Some(open.unwrap_or_else(|| {
+                        Open::new(About::Change(Suggested { id: u64::MAX, ..change.clone() }), doc)
+                    }));
+                if let Some(open) = &mut self.open {
+                    open.change(change, doc);
+                }
+                true
+            }
+            None => false,
+        };
+        let Some(open) = self.open.as_mut().filter(|_| opened) else {
             (self.open, self.held, self.pressed) = (None, None, None);
             return self.hot.clear();
         };
-        let same = |open: &Open| open.note == note.id && open.block == note.anchor.block && open.versions == *versions;
-        if !self.open.as_ref().is_some_and(same) {
-            let mut open = Open::new(note, versions, doc, page, self.traded.get(&note.id));
+        if open.laid.is_none() {
             open.first.add_fallback_fonts(&self.backup);
             self.lists.hand(&mut open.first);
-            open.seen = selection.cloned();
-            self.open = Some(open);
         }
-        let Some(open) = self.open.as_mut() else { return };
-        if open.compared.as_ref() != Some(page) {
-            // A page that comes to read as the version held back has traded places with it: that version
-            // was used, here or by a writer elsewhere, or a use was taken back. What the page read until
-            // then is the version held back now.
-            let was = open.compared.replace(page.clone());
-            let traded = open.held.as_ref().is_some_and(|held| apart(held, page) == 0);
-            if let Some(was) = was.filter(|_| traded) {
-                self.traded.insert(open.note.clone(), (open.page, was.clone()));
-                open.page = 1 - open.page;
-                open.hold(Some(was));
+        open.seen = open.seen.take().or_else(|| selection.cloned());
+        open.stands = open.page.iter().filter_map(|id| leaf(doc, id)).collect();
+        if let About::Change(change) = &open.about {
+            open.after = change.after.as_ref().and_then(|after| leaf(doc, after));
+        }
+        if let About::Change(_) = &open.about {
+            let page: Vec<Block> = open.page.iter().filter_map(|id| doc.block(id)).cloned().collect();
+            if open.compared.as_ref() != Some(&page) {
+                let held: Vec<&Block> = open.held.iter().filter_map(|id| open.doc.block(id)).collect();
+                open.words = differing(held, &page);
+                open.compared = Some(page);
             }
-            let held = open.doc.block(&open.block);
-            open.words = held.map(|held| differing(held, page)).unwrap_or_default();
         }
         if !open.laid.as_ref().is_some_and(|laid| (laid.0, &laid.1, laid.2) == ((width, zoom), style, palette)) {
             // A formula is typeset in both versions: only the page's has a caret to show its source for.
@@ -255,6 +402,9 @@ impl Review {
             // It shows as large as the page does.
             open.first.set_zoom(zoom);
             open.first.update(&open.doc, style, width, None);
+            let why = open.why(Side::First).or(open.why(Side::Second));
+            let why = why.map(|why| shaper.shape(&because(why), &why_style(), Some(width)).size.height.ceil());
+            open.why = why.map_or(0.0, |tall| tall + tokens::SPACE_SM);
             open.laid = Some(((width, zoom), style.clone(), palette));
         }
         // The version that holds the caret is the active one, and the caret is only ever in the page's.
@@ -262,6 +412,37 @@ impl Review {
             open.seen = selection.cloned();
             open.turn(Side::Second, self.arrangement == Some(Arrangement::Pinned) && !self.still);
         }
+    }
+
+    /// Brings a conflict up to date with its note and its block. Returns whether it is one the page holds.
+    fn follow_conflict(&mut self, note: &Note, doc: &Document) -> bool {
+        let NoteKind::Conflict { versions } = &note.kind else { return false };
+        let Some(page) = doc.block(&note.anchor.block) else { return false };
+        let same = |open: &Open| {
+            let About::Conflict { note: id, versions: held, .. } = &open.about else { return false };
+            *id == note.id && open.name == note.anchor.block && **held == **versions
+        };
+        if !self.open.as_ref().is_some_and(same) {
+            self.open = Some(Open::conflict(note, versions, doc, page, self.traded.get(&note.id)));
+        }
+        let Some(open) = self.open.as_mut() else { return false };
+        if open.compared.as_deref() != Some(std::slice::from_ref(page)) {
+            // A page that comes to read as the version held back has traded places with it: that version
+            // was used, here or by a writer elsewhere, or a use was taken back. What the page read until
+            // then is the version held back now.
+            let was = open.compared.replace(vec![page.clone()]).and_then(|mut was| was.pop());
+            if let About::Conflict { note, page: stands, held, .. } = &mut open.about {
+                let traded = held.as_ref().is_some_and(|held| apart(held, page) == 0);
+                if let Some(was) = was.filter(|_| traded) {
+                    self.traded.insert(note.clone(), (*stands, was.clone()));
+                    *stands = 1 - *stands;
+                    open.hold(Some(was));
+                }
+            }
+            let held = open.doc.block(&open.name);
+            open.words = held.map(|held| differing([held], [page])).unwrap_or_default();
+        }
+        true
     }
 
     /// Takes faces that arrived late, for the version that is held back.
@@ -300,11 +481,25 @@ impl Review {
         self.open.as_mut().map(|open| open.first.take_unlisted()).unwrap_or_default()
     }
 
-    /// The page as the open conflict splits it, in a page area `room` wide: counted from the top of what
-    /// scrolls. `None` while no conflict is open.
+    /// The page as what is open splits it, in a page area `room` wide: counted from the top of what
+    /// scrolls. `None` while nothing is open.
     pub fn split(&self, page: &DocLayout, room: f32) -> Option<Split> {
         let open = self.open.as_ref()?;
-        Some(split(&open.first, page, std::slice::from_ref(&open.block), room, (open.active, open.slide)))
+        let held: Vec<BlockId> = open.held.iter().filter_map(|id| leaf(&open.doc, id)).collect();
+        let pair = band(&open.first, &held, None).zip(band(page, &open.stands, open.after.as_ref()));
+        let pair = pair.map(|(held, on_page)| (open.name.clone(), held, on_page));
+        let foot = |side| FOOT + if open.why(side).is_some() { open.why } else { 0.0 };
+        let window = Window {
+            width: room,
+            margin: MARGIN,
+            head: ABOVE + HEAD,
+            foot: [foot(Side::First), foot(Side::Second)],
+            least: LEAST,
+            mirrored: open.mirrored(),
+            active: open.active,
+            slide: open.slide,
+        };
+        Some(Split::of(page, pair.into_iter().collect(), &window))
     }
 
     /// Lays out what `view`, a part of what scrolls, shows of the held-back version. Returns whether
@@ -318,21 +513,30 @@ impl Review {
         })
     }
 
-    /// The words that differ in the page's version, to be marked under its text.
-    pub fn words(&self) -> &[Selection] {
-        self.open.as_ref().map_or(&[], |open| &open.words[1])
+    /// The words that differ in the page's version, to be marked under its text, and how they are.
+    pub fn words(&self) -> (&[Selection], (Side, &'static Tones)) {
+        self.open.as_ref().map_or((&[], (Side::Second, &TONES)), |open| (&open.words[1], open.look(Side::Second)))
+    }
+
+    /// Whether two versions are open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// The note of the conflict that is open.
     pub fn note(&self) -> Option<&str> {
-        self.open.as_ref().map(|open| open.note.as_str())
+        match &self.open.as_ref()?.about {
+            About::Conflict { note, .. } => Some(note),
+            About::Change(_) => None,
+        }
     }
 
     /// The version a conflict holds back, to put in its block's place: `None` inside for one that took
     /// the block away.
     pub fn held_back(&self) -> Option<(BlockId, Option<Box<Block>>)> {
         let open = self.open.as_ref()?;
-        Some((open.block.clone(), open.held.clone().map(Box::new)))
+        let About::Conflict { held, .. } = &open.about else { return None };
+        Some((open.name.clone(), held.clone().map(Box::new)))
     }
 
     /// Steps the slide of a pinned pair. Returns when it wants to be drawn next.
@@ -425,39 +629,48 @@ impl Review {
             if frame.y + frame.height < 0.0 || frame.y > room.height {
                 continue;
             }
-            let (first, tone) = match piece.side {
-                Side::First => (true, TONES[0].1),
-                Side::Second => (false, TONES[1].1),
-            };
+            let first = piece.side == Side::First;
+            let (look, tones) = open.look(piece.side);
+            let tone = tones[if look == Side::First { 0 } else { 1 }].1;
             out.push(Item::Stroke { rect: frame, color: ink(tokens::LINE), width: 1.0, radius: 0.0 });
             out.push(fill(Rect { height: RULE, ..frame }, ink(tone)));
-            let head = Head {
-                version: open.of(!first),
-                first,
-                gone: open.held.is_none(),
-                can: shown.choosing,
-                now: shown.now,
-            };
+            let head = open.head(first, shown.now, shown.choosing);
             self.hot.extend(head.paint(frame, shaper, scheme, &lit, out));
+            let text = text(piece, shift);
+            if let Some(why) = open.why(piece.side) {
+                let words = shaper.shape(&because(why), &why_style(), Some(measure));
+                let at = Point { x: piece.origin.x + shift.x, y: text.y + text.height + tokens::SPACE_SM };
+                words.paint(at, ink(tokens::FG_MUTED), out);
+            }
+            let gone = || shaper.shape("Nothing here", &TextStyle::control().size(tokens::TEXT_SM), None);
+            if !first && piece.band.1 <= piece.band.0 {
+                let gone = gone();
+                let y = text.y + ((LEAST - gone.size.height) / 2.0).round();
+                gone.paint(Point { x: piece.origin.x + shift.x, y }, ink(tokens::FG_MUTED), out);
+            }
             if !first {
                 continue;
             }
             self.held = Some(frame);
             // The held-back version is painted here. The page paints its own.
-            let text = text(piece, shift);
             let origin = Point { x: piece.origin.x + shift.x, y: piece.origin.y + shift.y };
             out.push(Item::PushClip { rect: text, radius: 0.0 });
             let from = out.items.len();
-            if open.held.is_none() {
+            if open.gone() {
                 // Said on the line the block would start on, level with the first line of the other version.
-                let gone = shaper.shape("Not in this version", &TextStyle::control().size(tokens::TEXT_SM), None);
-                let line = open.first.caret(&Pos::new(open.block.clone(), 0));
+                let gone = match &open.about {
+                    About::Conflict { .. } => {
+                        shaper.shape("Not in this version", &TextStyle::control().size(tokens::TEXT_SM), None)
+                    }
+                    About::Change(_) => gone(),
+                };
+                let line = open.held.first().and_then(|block| open.first.caret(&Pos::new(block.clone(), 0)));
                 let y = line.map_or(piece.band.0, |line| line.y + ((line.height - gone.size.height) / 2.0).round());
                 gone.paint(Point { x: 0.0, y }, ink(tokens::FG_MUTED), out);
             }
             if let Some(cut) = split.shown(Side::First, view) {
                 for words in &open.words[0] {
-                    mark(&open.first.selection_in(words, cut), Side::First, &TONES, scheme, out);
+                    mark(&open.first.selection_in(words, cut), look, tones, scheme, out);
                 }
                 open.first.paint(cut, out);
             }
@@ -471,7 +684,9 @@ impl Review {
             let piece = split.pieces.iter().find(|piece| piece.block.is_some() && piece.side == aside);
             let frame = piece.map(|piece| frame(piece, measure, shift, room.width));
             let lit = |button: Rect| lit(button, Press::Bring(aside));
-            let button = frame.and_then(|frame| veil(frame, aside, room, shown.page, &lit, scheme, over));
+            let at_left = (aside == Side::First) != open.mirrored();
+            let edge = if at_left { Side::First } else { Side::Second };
+            let button = frame.and_then(|frame| veil(frame, edge, room, shown.page, &lit, scheme, over));
             self.hot.extend(button.map(|button| (button, Press::Bring(aside))));
         }
     }
@@ -480,27 +695,40 @@ impl Review {
     /// page's node.
     pub fn describe(&self, page: &mut Node, nodes: &mut Vec<(NodeId, Node)>) {
         let Some(open) = &self.open else { return };
+        let head = |on_page: bool| open.head(!on_page, "", true);
         if let Some(held) = self.held {
-            let by = threads::named(&open.of(false).author);
-            let text = open.held.as_ref().map(Block::plain_text);
-            let text = text.unwrap_or_else(|| "Not in this version".into());
-            describe::held_back(&open.block, &format!("Version held back, by {by}"), &text, held, page, nodes);
+            let blocks = open.held.iter().filter_map(|id| open.doc.block(id));
+            let text = blocks.flat_map(lines).collect::<Vec<_>>().join("\n");
+            let (label, gone) = match &open.about {
+                About::Conflict { .. } => {
+                    (format!("Version held back, by {}", head(false).name), "Not in this version")
+                }
+                About::Change(change) if change.used => ("The original".into(), "Nothing here"),
+                About::Change(_) => (format!("{} suggests", asking::NAME), "Nothing here"),
+            };
+            let text = if open.gone() { gone.into() } else { text };
+            describe::held_back(&open.name, &label, &text, held, page, nodes);
         }
         for (rect, press) in &self.hot {
-            let (keep, label) = match press {
-                Press::Keep => (true, "Keep this version"),
-                Press::Use => (false, "Use this version"),
+            let keep = match press {
+                Press::Keep => true,
+                Press::Use => false,
                 Press::Bring(_) => continue,
             };
-            let by = threads::named(&open.of(keep).author);
-            let place = if keep { format!("By {by}, on the page now") } else { format!("By {by}, held back") };
-            describe::choice(&open.block, keep, label, &place, *rect, page, nodes);
+            let head = head(keep);
+            let place = match (&open.about, keep) {
+                (About::Conflict { .. }, true) => format!("By {}, on the page now", head.name),
+                (About::Conflict { .. }, false) => format!("By {}, held back", head.name),
+                (About::Change(_), true) => format!("{}, on the page now", head.name),
+                (About::Change(_), false) => head.name.to_owned(),
+            };
+            describe::choice(&open.name, keep, head.label, &place, *rect, page, nodes);
         }
     }
 
     /// What a press by assistive technology on a choice about `block` asks.
     pub fn asked(&self, block: &BlockId, keep: bool) -> Option<Reviewing> {
-        let open = self.open.as_ref().is_some_and(|open| &open.block == block);
+        let open = self.open.as_ref().is_some_and(|open| &open.name == block);
         open.then_some(if keep { Reviewing::Keep } else { Reviewing::Use })
     }
 }
@@ -592,13 +820,50 @@ pub(crate) fn pair(split: &Split) -> Option<(f32, f32)> {
 
 /// The line at the head of a version.
 struct Head<'a> {
-    version: &'a Version,
-    /// Whether it is the version held back, and whether that took the block out.
-    first: bool,
-    gone: bool,
-    /// Whether it can be chosen.
+    /// Whose it is, and whose letters its face shows. `None` for the assistant's own face.
+    name: &'a str,
+    face: Option<&'a str>,
+    /// What is said right after the name, and before the button.
+    beside: String,
+    stands: &'a str,
+    /// The button that chooses it, if it can be chosen now.
+    label: &'a str,
+    sign: Icon,
+    press: Press,
     can: bool,
-    now: &'a str,
+}
+
+impl Open {
+    /// The line at the head of the version that is held back, or of the page's.
+    fn head<'a>(&'a self, held: bool, now: &str, can: bool) -> Head<'a> {
+        let press = if held { Press::Use } else { Press::Keep };
+        match &self.about {
+            About::Conflict { .. } => {
+                let version = self.of(!held);
+                let name = threads::named(version.map_or("", |version| &version.author));
+                let (stands, label, sign) = match (held, self.gone()) {
+                    (true, true) => ("Took this out", "Use this version", icon::ARROW_LEFT_RIGHT),
+                    (true, false) => ("Held back", "Use this version", icon::ARROW_LEFT_RIGHT),
+                    (false, _) => ("On the page now", "Keep this version", icon::CHECK),
+                };
+                let beside = version.map(|version| opening::ago(now, &version.edited)).unwrap_or_default();
+                Head { name, face: Some(name), beside, stands, label, sign, press, can }
+            }
+            About::Change(change) => {
+                let assistants = change.used != held;
+                let (label, sign) = match (assistants, held) {
+                    (true, true) => ("Use this", icon::ARROW_LEFT_RIGHT),
+                    (true, false) => ("Keep this", icon::CHECK),
+                    (false, true) => ("Put back", icon::UNDO_2),
+                    (false, false) => ("Keep original", icon::CHECK),
+                };
+                let (name, face) =
+                    if assistants { (asking::NAME, None) } else { ("Original", Some(threads::named(&change.author))) };
+                let beside = if held { String::new() } else { "On the page".to_owned() };
+                Head { name, face, beside, stands: "", label, sign, press, can }
+            }
+        }
+    }
 }
 
 impl Head<'_> {
@@ -614,15 +879,10 @@ impl Head<'_> {
     ) -> Option<(Rect, Press)> {
         let ink = |ink: Ink| resolve(ink, scheme, 1.0);
         let small = TextStyle::control().size(tokens::TEXT_SM);
-        let name = threads::named(&self.version.author);
-        let (stands, label, sign_of, press) = match (self.first, self.gone) {
-            (true, true) => ("Took this out", "Use this version", icon::ARROW_LEFT_RIGHT, Press::Use),
-            (true, false) => ("Held back", "Use this version", icon::ARROW_LEFT_RIGHT, Press::Use),
-            (false, _) => ("On the page now", "Keep this version", icon::CHECK, Press::Keep),
-        };
+        let Self { name, stands, label, sign: sign_of, press, .. } = *self;
         let shape = |text: &str, style: &TextStyle| shaper.shape(text, style, None);
         let by = shape(name, &small.weight(600));
-        let when = shape(&opening::ago(self.now, &self.version.edited), &small);
+        let when = shape(&self.beside, &small);
         let stands = shape(stands, &small);
         let label = shape(label, &small.weight(500));
 
@@ -641,7 +901,10 @@ impl Head<'_> {
         };
 
         out.push(Item::PushClip { rect: Rect::new(left, frame.y, (right - left).max(0.0), HEAD), radius: 0.0 });
-        face(name, Point { x: left, y: middle }, shaper, scheme, out);
+        match self.face {
+            Some(name) => face(name, Point { x: left, y: middle }, shaper, scheme, out),
+            None => asking::paint_face(Point { x: left, y: middle }, FACE, shaper, scheme, out),
+        }
         let mut x = left + FACE + gap;
         text(&by, x, tokens::FG, out);
         x += by.size.width + gap;
@@ -661,38 +924,37 @@ impl Head<'_> {
         if lit(button, press) {
             out.push(Item::Fill { rect: button, color: ink(tokens::NEUTRAL_SOFT), radius });
         }
-        out.push(Item::Stroke { rect: button, color: ink(tokens::LINE_STRONG), width: 1.0, radius });
-        sign(sign_of, Point { x: button.x + PAD, y: middle }, ink(tokens::FG), out);
-        text(&label, button.x + PAD + SIGN + tokens::SPACE_XS, tokens::FG, out);
+        // The assistant's button is in its colour, as its rule and its marks are.
+        let (line, words) = match self.face {
+            Some(_) => (tokens::LINE_STRONG, tokens::FG),
+            None => (asking::LINE, asking::INK),
+        };
+        out.push(Item::Stroke { rect: button, color: ink(line), width: 1.0, radius });
+        sign(sign_of, Point { x: button.x + PAD, y: middle }, ink(words), out);
+        text(&label, button.x + PAD + SIGN + tokens::SPACE_XS, words, out);
         Some((button, press))
     }
 }
 
-/// Two layouts of a document as one page in a page area `room` wide, cut at each of `blocks` that both
-/// hold: with room over each version of a block for the line at its head, and room under its text. `pinned`
-/// is the version the window is pinned to where it cannot show both whole, and how far the pair has slid
-/// to that version's end.
-pub(crate) fn split(
-    first: &DocLayout,
-    second: &DocLayout,
-    blocks: &[BlockId],
-    room: f32,
-    (active, slide): (Side, f32),
-) -> Split {
-    let head = ABOVE + HEAD + FOOT;
-    let window = Window { width: room, margin: MARGIN, head, active, slide };
-    let mut split = Split::new(first, second, blocks, &window);
-    // The layout knows of room over a version and of none under it, so some of what was asked for over
-    // each goes under it here.
-    for piece in split.pieces.iter_mut().filter(|piece| piece.block.is_some()) {
-        piece.head -= FOOT;
-        piece.origin.y -= FOOT;
+/// Why a change was made, as it is said under the assistant's version.
+fn because(why: &str) -> String {
+    format!("Why: {why}")
+}
+
+fn why_style() -> TextStyle {
+    TextStyle::control().size(tokens::TEXT_SM).leading(1.4)
+}
+
+/// The text of a block, and of each block in it.
+fn lines(block: &Block) -> Vec<String> {
+    match &block.body {
+        Body::Blocks(parts) => parts.iter().flat_map(lines).collect(),
+        _ => vec![block.plain_text()],
     }
-    split
 }
 
 /// Draws what lies over the version of a pinned pair that the window does not show whole: a veil, and at
-/// the window's edge the round button that brings the version across. `frame` is where the version stands
+/// the window's edge the round button that brings the version across, on the left where `aside` is the first. `frame` is where the version stands
 /// in the page area, which is `room` large, and `lit` says whether the button is to show as under the
 /// pointer. Returns where the button is. Nothing is drawn for a version out of view.
 pub(crate) fn veil(
@@ -757,6 +1019,12 @@ pub(crate) type Tones = [(Ink, Ink); 2];
 /// The two sides of a conflict are amber and blue: colours that put neither before the other.
 pub(crate) const TONES: Tones = [(tokens::WARN_SOFT, tokens::WARN), (tokens::INFO_SOFT, tokens::INFO)];
 
+/// What the author wrote is told from the assistant's by a colour that puts it neither right nor wrong.
+const CHANGED: Tones = [
+    (tokens::NEUTRAL_SOFT, Ink { light: Rgba::new(133, 145, 160, 255), dark: Rgba::new(124, 135, 148, 255) }),
+    (asking::SOFT, asking::CLAY),
+];
+
 /// Marks the words of one version that the other does not have, under their text and in that version's
 /// colours: with a dotted line for the first version and a whole line for the second, so that the two are
 /// told apart without their colours.
@@ -810,12 +1078,15 @@ pub(crate) fn stands_for(versions: &[Version; 2], page: &Block) -> usize {
 /// where they read alike.
 fn apart(a: &Block, b: &Block) -> usize {
     let long = |words: &Selection| words.head.offset.abs_diff(words.anchor.offset);
-    differing(a, b).iter().flatten().map(long).sum()
+    differing([a], [b]).iter().flatten().map(long).sum()
 }
 
-/// The words in which two versions of a block differ, as selections in each: the held-back version's
+/// The words in which two versions of some blocks differ, as selections in each: the held-back version's
 /// first. Text that only one of them has differs whole.
-pub(crate) fn differing(held: &Block, page: &Block) -> [Vec<Selection>; 2] {
+pub(crate) fn differing<'a>(
+    held: impl IntoIterator<Item = &'a Block>,
+    page: impl IntoIterator<Item = &'a Block>,
+) -> [Vec<Selection>; 2] {
     fn texts<'a>(block: &'a Block, out: &mut Vec<(&'a BlockId, String)>) {
         if matches!(block.body, Body::Text(_)) {
             out.push((&block.id, block.plain_text()));
@@ -823,8 +1094,8 @@ pub(crate) fn differing(held: &Block, page: &Block) -> [Vec<Selection>; 2] {
         block.body.blocks().iter().for_each(|part| texts(part, out));
     }
     let (mut was, mut now) = (Vec::new(), Vec::new());
-    texts(held, &mut was);
-    texts(page, &mut now);
+    held.into_iter().for_each(|block| texts(block, &mut was));
+    page.into_iter().for_each(|block| texts(block, &mut now));
     let stretch = |id: &BlockId, range: Range<usize>| Selection {
         anchor: Pos::new(id.clone(), range.start),
         head: Pos::new(id.clone(), range.end),

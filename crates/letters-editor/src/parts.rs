@@ -5,9 +5,9 @@
 //! A figure, a cell and a gallery's caption are parts: nothing splits them or joins them to other text, and
 //! what moves, wraps and is left behind is the unit they belong to.
 
-use letters_model::{Block, BlockId, BlockKind, Op, Pos, Selection, Stood};
+use letters_model::{Block, BlockId, BlockKind, Body, Op, Pos, Selection, Stood};
 
-use crate::{Caret, Editor, Platform, text, tree};
+use crate::{Caret, Editor, Platform, Revised, Rewording, text, tree};
 
 /// The rows of a table, and the cells of a row. A type this build does not know may sit among them.
 pub(crate) fn rows(table: &Block) -> Vec<&Block> {
@@ -152,6 +152,76 @@ impl Editor {
         if self.apply(ops) {
             // The caret may have stood in text that reads otherwise now, or is gone.
             self.restore(self.caret.clone());
+        }
+    }
+
+    /// Where a stretch of blocks begins among the document's, if it can be made to read as it is to: the
+    /// blocks it names are there one after the other, and what is to stand there is otherwise.
+    pub(crate) fn takes_revised(&self, Revised { blocks, after, with }: &Revised) -> Option<usize> {
+        let held = &self.doc().blocks;
+        let at = |id: &BlockId| held.iter().position(|block| block.id == *id);
+        let start = match (blocks.first(), after) {
+            (Some(first), _) => at(first)?,
+            (None, Some(after)) => at(after)? + 1,
+            (None, None) => 0,
+        };
+        let stood = held.get(start..start + blocks.len())?;
+        if !stood.iter().map(|block| &block.id).eq(blocks) || stood == with {
+            return None;
+        }
+        // Those that stay come in the order they have.
+        let mut rest = blocks.iter();
+        let fits = |block: &Block| match blocks.contains(&block.id) {
+            true => rest.any(|id| *id == block.id),
+            false => self.block(&block.id).is_none(),
+        };
+        with.iter().all(fits).then_some(start)
+    }
+
+    /// Makes a stretch of blocks read as it is to.
+    pub(crate) fn revise(&mut self, stretch: Revised) {
+        let Some(mut index) = self.takes_revised(&stretch) else { return };
+        let stays = |id: &BlockId| stretch.with.iter().any(|block| block.id == *id);
+        let gone = stretch.blocks.iter().filter(|id| !stays(id));
+        let mut ops: Vec<Op> = gone.map(|id| Op::RemoveBlock { block: id.clone() }).collect();
+        for block in &stretch.with {
+            if !stretch.blocks.contains(&block.id) {
+                ops.push(Op::InsertBlock { parent: None, index, block: block.clone() });
+            }
+            index += 1;
+        }
+        if self.apply(ops) {
+            self.restore(self.caret.clone());
+        }
+        for block in stretch.with {
+            if stretch.blocks.contains(&block.id) {
+                self.read_as(block);
+            }
+        }
+    }
+
+    /// Makes the block that goes by the id of `version` read as it does, with as little change as that
+    /// takes, so that a co-author's own edits to the rest of it stand.
+    fn read_as(&mut self, version: Block) {
+        let Some(held) = self.block(&version.id).filter(|held| **held != version) else { return };
+        let alike = (&held.kind, &held.lang, held.page_break) == (&version.kind, &version.lang, version.page_break);
+        let ids = |body: &Body| body.blocks().iter().map(|part| part.id.clone()).collect::<Vec<_>>();
+        match (&held.body, &version.body) {
+            (Body::Blocks(_), Body::Blocks(_)) if alike && ids(&held.body) == ids(&version.body) => {
+                if let Body::Blocks(parts) = version.body {
+                    parts.into_iter().for_each(|part| self.read_as(part));
+                }
+                return;
+            }
+            (Body::Text(_), Body::Text(_)) if alike && held.plain_text() != version.plain_text() => {
+                let (block, range) = (version.id.clone(), 0..held.plain_text().len());
+                self.reword(&[Rewording { block, range, with: version.plain_text() }]);
+            }
+            _ => {}
+        }
+        // What is left is another formatting, or another kind of block.
+        if self.takes_version(&version.id, Some(&version)) {
+            self.use_version(version.id.clone(), Some(Box::new(version)));
         }
     }
 

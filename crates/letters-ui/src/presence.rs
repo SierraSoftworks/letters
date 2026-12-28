@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use letters_layout::DocLayout;
-use letters_model::{Pos, Selection};
+use letters_model::{BlockId, Pos, Selection};
 use letters_render::{DisplayList, Item, Point, Rect};
 
 use crate::color::{fade, mix, resolve};
@@ -111,6 +111,11 @@ impl Presence {
         let head = peer.selection.as_ref()?.head.clone();
         *named = Named::Fresh;
         Some(head)
+    }
+
+    /// The block each of the others has their caret in.
+    pub fn heads(&self) -> impl Iterator<Item = &BlockId> {
+        self.peers.iter().filter_map(|(peer, _)| Some(&peer.selection.as_ref()?.head.block))
     }
 
     /// Takes the names off the carets that have rested long enough. Returns when the next is due to go.

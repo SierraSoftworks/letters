@@ -113,6 +113,8 @@ pub const LIST_ORDERED: Icon = Icon::new("M11 5h10M11 12h10M11 19h10M4 4h1v5M4 9
 pub const LIST_TREE: Icon = Icon::new("M8 5h13M13 12h8M13 19h8M3 10a2 2 0 0 0 2 2h3M3 5v12a2 2 0 0 0 2 2h3");
 /// `lock`
 pub const LOCK: Icon = Icon::new("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2zM7 11V7a5 5 0 0 1 10 0v4");
+/// `message-circle-more`
+pub const MESSAGE_CIRCLE_MORE: Icon = Icon::new("M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719M8 12h.01M12 12h.01M16 12h.01");
 /// `message-square`
 pub const MESSAGE_SQUARE: Icon = Icon::new("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z");
 /// `message-square-plus`
@@ -187,6 +189,8 @@ pub const TEXT_QUOTE: Icon = Icon::new("M17 5H3M21 12H8M21 19H8M3 12v7");
 pub const TEXT_SEARCH: Icon = Icon::new("M21 5H3M10 12H3M10 19H3M14 15a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M21 19l-1.9-1.9");
 /// `trash-2`
 pub const TRASH_2: Icon = Icon::new("M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2");
+/// `triangle-alert`
+pub const TRIANGLE_ALERT: Icon = Icon::new("M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01");
 /// `type`
 pub const TYPE: Icon = Icon::new("M12 4v16M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2M9 20h6");
 /// `underline`

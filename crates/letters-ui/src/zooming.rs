@@ -34,6 +34,14 @@ const OWN: usize = 5;
 /// What the control takes of the height at the foot of the page area, for what else is said there.
 pub(crate) const CLEAR: f32 = HEIGHT + tokens::SPACE_SM;
 
+/// How wide the control is.
+const WIDTH: f32 = SLIDER.width + PERCENT + 1.0 + 2.0 * tokens::CONTROL_HEIGHT_SM + 6.0 * tokens::SPACE_XS + 2.0;
+
+/// Whether the control leaves room for something this wide in the middle of the foot of a page area.
+pub(crate) fn clears(room: f32, middle: f32) -> bool {
+    (room - middle) / 2.0 >= INSET + WIDTH + tokens::SPACE_SM
+}
+
 /// A step of the zoom, as a command or a key asks for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -96,8 +104,8 @@ fn stop_for(key: &KeyEvent, stop: usize) -> Option<usize> {
 
 /// The control over the bottom end of a page area of this size, as an overlay: it goes among the children
 /// of what fills the area, after the page. `keys` are the keys that zoom out, zoom in and go back to the
-/// page's own size, as menus write them.
-pub(crate) fn control(settings: &Settings, room: Size, keys: [Option<String>; 3]) -> Element<Message> {
+/// page's own size, as menus write them. `folded` it is the percent alone, where something else needs the room.
+pub(crate) fn control(settings: &Settings, room: Size, keys: [Option<String>; 3], folded: bool) -> Element<Message> {
     let stop = settings.zoom_stop();
     let to = |stop: usize| Message::Settings(Setting::Zoom(stop));
     let percent = format!("{}%", ZOOMS[stop]);
@@ -147,12 +155,16 @@ pub(crate) fn control(settings: &Settings, room: Size, keys: [Option<String>; 3]
         .radius(tokens::RADIUS_CARD)
         .shadow(tokens::SHADOW_OVERLAY)
         .role(Role::Group)
-        .label("Zoom")
-        .child(step(icon::MINUS, "Zoom out", Step::Out.from(settings), out_key))
-        .child(slider)
-        .child(step(icon::PLUS, "Zoom in", Step::In.from(settings), in_key))
-        .child(line)
-        .child(own);
+        .label("Zoom");
+    let control = match folded {
+        true => control,
+        false => control
+            .child(step(icon::MINUS, "Zoom out", Step::Out.from(settings), out_key))
+            .child(slider)
+            .child(step(icon::PLUS, "Zoom in", Step::In.from(settings), in_key))
+            .child(line),
+    };
+    let control = control.child(own);
     Element::column()
         .overlay()
         .hollow()

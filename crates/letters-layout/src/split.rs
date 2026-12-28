@@ -32,7 +32,7 @@ pub enum Arrangement {
     /// Side by side, with the window on one end of the pair: the active version whole against its margin,
     /// the other as far as the window reaches.
     Pinned,
-    /// The first above the second, each at the page's width.
+    /// One above the other, each at the page's width.
     Stacked,
 }
 
@@ -59,6 +59,12 @@ pub struct Window {
     pub margin: f32,
     /// The room above each version of a block for the line that says whose it is.
     pub head: f32,
+    /// The room under the text of the first version and of the second.
+    pub foot: [f32; 2],
+    /// The least room for a version's text, for one that has none there.
+    pub least: f32,
+    /// Whether the second version stands before the first: left in a pair, on top in a stack.
+    pub mirrored: bool,
     /// The version that holds the caret, or the second where neither does.
     pub active: Side,
     /// How far a pinned pair has slid to its active version's end, from 0 at the other end to 1 when it is
@@ -99,13 +105,17 @@ impl Piece {
     }
 }
 
+/// A stretch of a page that is split: a name for its pieces, and where it is in the first version's column and
+/// in the second's, from its top to its bottom.
+pub type Stretch = (BlockId, (f32, f32), (f32, f32));
+
 /// Two versions of a document as one page, in a window. See the [module](self).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Split {
     pub arrangement: Arrangement,
     /// The height of the whole page as it is split.
     pub height: f32,
-    /// The segments from the top down. The two versions of a block follow one another, first then second.
+    /// The segments from the top down. The two versions of a block follow one another, as they stand.
     pub pieces: Vec<Piece>,
 }
 
@@ -117,14 +127,18 @@ impl Split {
     /// Heights that a layout still estimates are taken as they are. To have them exact where it matters,
     /// settle each layout on what [`Split::shown`] gives for the viewport, and split again.
     pub fn new(first: &DocLayout, second: &DocLayout, blocks: &[BlockId], window: &Window) -> Self {
+        let bands = |block: &BlockId| Some((block.clone(), first.band(block)?, second.band(block)?));
+        Self::of(second, blocks.iter().filter_map(bands).collect(), window)
+    }
+
+    /// Splits the page at stretches of it. One that a version lacks is a place with no height there.
+    pub fn of(second: &DocLayout, mut pairs: Vec<Stretch>, window: &Window) -> Self {
         let (measure, margin, head) = (second.width(), window.margin.max(0.0), window.head.max(0.0));
         let (room, version) = (window.width.max(1.0), measure + 2.0 * margin);
         let arrangement = Arrangement::of(room, version);
 
         // The stretch of each column that every split block takes, down the second's column. Two blocks
         // under one top-level block are one stretch.
-        let mut pairs: Vec<_> =
-            blocks.iter().filter_map(|block| Some((block, first.band(block)?, second.band(block)?))).collect();
         pairs.sort_by(|(_, _, a), (_, _, b)| a.0.total_cmp(&b.0));
         pairs.dedup_by(|(_, _, later), (_, _, earlier)| later.0 < earlier.1);
 
@@ -133,7 +147,8 @@ impl Split {
         let left = match arrangement {
             Arrangement::Pinned => {
                 let ends = (0.0, room - 2.0 * version);
-                let (from, to) = if window.active == Side::First { (ends.1, ends.0) } else { ends };
+                let leads = (window.active == Side::First) != window.mirrored;
+                let (from, to) = if leads { (ends.1, ends.0) } else { ends };
                 from + (to - from) * window.slide.clamp(0.0, 1.0)
             }
             _ => (room - 2.0 * version) / 2.0,
@@ -152,19 +167,23 @@ impl Split {
         };
         for (block, of_first, of_second) in pairs {
             shared(&mut pieces, &mut y, (shown, of_second.0));
-            let sides = [(Side::First, of_first), (Side::Second, of_second)];
-            let tall = |band: (f32, f32)| head + band.1 - band.0;
-            let row = tall(of_first).max(tall(of_second));
+            let mut sides = [(Side::First, of_first), (Side::Second, of_second)];
+            if window.mirrored {
+                sides.reverse();
+            }
+            let foot = |side| window.foot[if side == Side::First { 0 } else { 1 }].max(0.0);
+            let tall = |(side, band): (Side, (f32, f32))| head + (band.1 - band.0).max(window.least) + foot(side);
+            let row = tall(sides[0]).max(tall(sides[1]));
             for (index, (side, band)) in sides.into_iter().enumerate() {
                 let rect = match arrangement {
-                    Arrangement::Stacked => Rect::new(0.0, y, room, tall(band)),
+                    Arrangement::Stacked => Rect::new(0.0, y, room, tall((side, band))),
                     _ => Rect::new(left + index as f32 * version, y, version, row),
                 };
                 let x = if arrangement == Arrangement::Stacked { centre } else { rect.x + margin };
                 let origin = Point { x, y: y + head - band.0 };
                 pieces.push(Piece { side, block: Some(block.clone()), rect, head, origin, band });
-                // A stack goes down with each version, and a pair with its second.
-                if arrangement == Arrangement::Stacked || side == Side::Second {
+                // A stack goes down with each version, and a pair with the last of its two.
+                if arrangement == Arrangement::Stacked || index == 1 {
                     y += rect.height;
                 }
             }

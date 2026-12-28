@@ -400,6 +400,12 @@ impl Harness<EditorApp> {
         self
     }
 
+    /// Hands over what the writing assistant replied to the chat, as the shell does.
+    pub fn reply(&mut self, number: u64, reply: Result<letters_assist::Reply, letters_assist::Trouble>) -> &mut Self {
+        self.ui.reply(number, reply, &mut self.platform);
+        self
+    }
+
     /// Hands over what was found of the page at an address, as a shell that was asked to fetch it does.
     pub fn fill_preview(&mut self, found: LinkPreviewFound) -> &mut Self {
         self.ui.fill_preview(found, &mut self.platform);

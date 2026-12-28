@@ -13,9 +13,7 @@ use letters_editor::{
     Clip, Command, Editor, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture, Platform,
     PreviewEdit, Seek, Spot, TableEdit,
 };
-use letters_layout::{
-    CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Side as Version, Split, Syntax, Uncovered, WordList,
-};
+use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
     Align as TextAlign, Block, BlockId, BlockKind, Body, Change, Document, Mark, Marker, Note, NoteKind, Notes, Pos,
     Revision, Selection, Style, StyleFont,
@@ -31,6 +29,7 @@ use crate::browsing::{Browsed, Browser, Browsing, Stored};
 use crate::callouts::{self, Calling, Callouts};
 use crate::captions::{self, Altering, Captions};
 use crate::cards::{self, Card, Cards, Fit};
+use crate::chatting::{self, Chats, Chatting};
 use crate::chrome::Chrome;
 use crate::code_copy::{self, CodeCopy};
 use crate::color::{fade, resolve, same};
@@ -211,15 +210,19 @@ pub enum Access {
 pub enum Panel {
     Styles,
     Notes,
+    /// The chat with the writing assistant, which its pill opens.
+    Chat,
 }
 
 impl Panel {
+    /// Those the bar has a button for.
     const ALL: [(Panel, Icon); 2] = [(Panel::Styles, icon::PALETTE), (Panel::Notes, icon::MESSAGE_SQUARE)];
 
     fn title(self) -> &'static str {
         match self {
             Panel::Styles => "Styles",
             Panel::Notes => "Notes",
+            Panel::Chat => "Chat",
         }
     }
 }
@@ -326,6 +329,8 @@ pub enum Message {
     Note(Noting),
     /// What the card that asks the writing assistant about a passage asks for.
     Assist(Asking),
+    /// What the chat with the writing assistant asks for.
+    Chat(Chatting),
     /// What is asked of Look up: the card on a selected word, and the search.
     Look(Looking),
     /// What the safe mode bar, a link and the card about a link ask for.
@@ -374,7 +379,7 @@ impl Message {
             Message::Language(_) | Message::Callout(_) | Message::Contents(_) | Message::Preview(_) => true,
             Message::Written(_) | Message::Seen(_) => true,
             Message::Alt(_) | Message::Styles(_) | Message::Restyle(_) | Message::Draft(..) => true,
-            Message::Font(_) | Message::Assist(_) => true,
+            Message::Font(_) | Message::Assist(_) | Message::Chat(_) => true,
             Message::Apply(_) | Message::Merge(_) | Message::History(_) | Message::Sharing(_) => true,
             Message::Panel(panel) => *panel == Panel::Styles,
             Message::Linked(asked) => matches!(asked, Linking::Embed | Linking::EmbedAll),
@@ -579,7 +584,7 @@ impl Ui<EditorApp> {
             Mode::Print
         } else if app.history.is_some() {
             Mode::History
-        } else if app.review.note().is_some() {
+        } else if app.review.is_open() {
             Mode::Review
         } else {
             Mode::Editor
@@ -683,6 +688,18 @@ impl Ui<EditorApp> {
     /// The author alone sees it, and an answer nobody waits for is let go.
     pub fn answer(&mut self, number: u64, answer: Result<letters_assist::Answer, letters_assist::Trouble>) {
         self.app_mut().asks.answer(number, answer);
+    }
+
+    /// Hands over what the assistant replied to the [`Request::Chat`] with this number, or why it did not. The
+    /// author alone sees it. Where they chose that changes go straight onto the page, they do, signed by the
+    /// assistant and as one version. A reply nobody waits for is let go.
+    pub fn reply(
+        &mut self,
+        number: u64,
+        reply: Result<letters_assist::Reply, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        self.app_mut().replied(number, reply, platform);
     }
 
     /// Says whether the shell looks words up, for a build that holds no words of its own: it then answers
@@ -1550,6 +1567,8 @@ pub struct EditorApp {
     assisting: Assisting,
     /// What the author asks the assistant about a passage, while its card is open.
     asks: Asks,
+    /// The chat with the assistant about the document, and its changes.
+    chats: Chats,
     /// What is looked up: the card on the selected word, the search, and the answers.
     looks: Lookups,
     /// The conflict whose two versions show in the page.
@@ -1713,6 +1732,7 @@ impl EditorApp {
             margin: Margin::default(),
             assisting: Assisting::default(),
             asks: Asks::default(),
+            chats: Chats::default(),
             looks: Lookups::default(),
             review: Review::default(),
             said: Said::default(),
@@ -2087,13 +2107,18 @@ impl EditorApp {
         // Before the page was first shown there is no width to lay a version out at.
         let open = self.margin.reviewing().filter(|_| self.column.1 > 0.0);
         let made = (self.column.1, self.layout.zoom(), self.editor.model().style(), self.palette);
-        self.review.follow(open, self.editor.doc(), self.editor.selection(), made);
+        let changed = self.chats.suggested(self.editor.doc(), &self.margin.author).filter(|_| self.column.1 > 0.0);
+        let under = changed.as_ref().map(review::Under::Change).or(open.map(review::Under::Conflict));
+        self.review.follow(under, self.editor.doc(), self.editor.selection(), self.shaper.as_ref(), made);
     }
 
     /// Does what is asked about the conflicts: steps through them, puts the open one away, has its two
     /// versions trade places, or settles it with the one on the page. The page keeps its place while the
     /// block's other version comes or goes.
     fn reviewing(&mut self, asked: Reviewing, platform: &mut dyn Platform) {
+        if self.chats.reviewing() {
+            return self.choose(&asked, platform);
+        }
         if matches!(asked, Reviewing::Keep | Reviewing::Use) && !self.settles() {
             return;
         }
@@ -2304,7 +2329,11 @@ impl EditorApp {
             self.margin.put_away(self.editor.selection());
         }
         self.margin.remark(self.editor.doc());
-        // A conflict is not read under its passage: the page shows both of its versions.
+        // A conflict is not read under its passage: the page shows both of its versions, in place of those of
+        // a change.
+        if opens && self.margin.reviewing().is_some() {
+            self.chats.leave();
+        }
         let reviewed = self.review.note().map(str::to_owned);
         self.held(Self::sync);
         if opens && self.review.note().is_some_and(|open| Some(open) != reviewed.as_deref()) {
@@ -2815,7 +2844,7 @@ impl EditorApp {
             Act::LookUp => true,
             Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
-            Act::Ask => false,
+            Act::Ask | Act::Chat | Act::Panel(Panel::Chat) => false,
             Act::MoveRow { .. } | Act::MoveColumn { .. } | Act::Link | Act::Pictures | Act::Preview => false,
             Act::CardAsLink => false,
             Act::AltText | Act::Callout | Act::CodeLanguage | Act::Embed | Act::EmbedAll => false,
@@ -2871,6 +2900,9 @@ impl EditorApp {
                 let shows = self.assists() && !self.carded() && !self.away();
                 let passage = notes::passage(editor.doc(), selection).filter(|_| shows);
                 passage.map(|_| Message::Assist(Asking::Start))?
+            }
+            Act::Chat => {
+                (self.assists() && !self.carded() && !self.away()).then_some(Message::Chat(Chatting::Toggle))?
             }
             // A note opens under its passage on the page, so only while the page shows.
             Act::Note { back } => {
@@ -2938,6 +2970,8 @@ impl EditorApp {
             Act::Review(asked) => {
                 let (open, can) = (self.margin.reviewing().is_some(), self.settles());
                 let fits = match asked {
+                    // A change of the assistant's is the author's to choose about, and has no notes to be kept in.
+                    _ if self.chats.reviewing() => true,
                     // With one conflict that is open already there is nowhere to step to.
                     Reviewing::Step { .. } => self.margin.conflicts().len() > usize::from(open),
                     Reviewing::Keep | Reviewing::Use => open && can,
@@ -2994,11 +3028,154 @@ impl EditorApp {
         self.writes() && self.allows.copy && self.assisting.may(&self.settings, self.protecting.protected())
     }
 
-    /// Takes the assistant's card away once it may no longer be asked.
+    /// Takes the assistant's card and its chat away once it may no longer be asked.
     fn dismiss(&mut self) {
-        if !self.assists() {
-            self.asks.close();
+        if self.assists() {
+            return;
         }
+        self.asks.close();
+        let does = self.chats.end();
+        self.tell(does);
+        if self.panel == Some(Panel::Chat) {
+            self.show(None);
+        }
+    }
+
+    /// Has the assistant's pill draw back from what the author types.
+    fn typed(&mut self) {
+        if self.pilled() {
+            self.chats.typing();
+        }
+    }
+
+    /// Whether the pill of the assistant shows over the page.
+    fn pilled(&self) -> bool {
+        self.assists() && !self.carded() && !self.away() && self.printing.is_none()
+    }
+
+    /// Does what the chat asked.
+    fn chatting(&mut self, asked: Chatting, platform: &mut dyn Platform) {
+        if !self.assists() {
+            return;
+        }
+        match asked {
+            Chatting::Wrote(asked) => {
+                let layout = self.said.layout(self.palette);
+                let desk = comment::Desk { keys: self.editor.keymap(), layout, width: chatting::TYPED };
+                return self.chats.typed.does(asked, desk, platform);
+            }
+            // From a change it leads back to the chat the change is from.
+            Chatting::Toggle if self.chats.reviewing() => return self.reviewing(Reviewing::Close, platform),
+            Chatting::Toggle => {
+                let open = self.panel == Some(Panel::Chat);
+                return self.show((!open).then_some(Panel::Chat));
+            }
+            _ => {}
+        }
+        let now = platform.wall_time().map(notes::stamp).unwrap_or_default();
+        self.margin.now.clone_from(&now);
+        let around =
+            chatting::Around { doc: self.editor.doc(), selection: self.editor.selection(), auto: !self.safe.on(), now };
+        let does = self.chats.update(asked, &around);
+        self.written_by(does, platform);
+        if self.chats.reviewing() {
+            // The two versions take the width, and what else was open on the page gives way.
+            self.margin.shut();
+            self.asks.close();
+            self.held(Self::sync);
+            self.show_review();
+        }
+    }
+
+    /// Does what is asked about the change of the assistant's that is open, and shows the next.
+    fn choose(&mut self, asked: &Reviewing, platform: &mut dyn Platform) {
+        if matches!(asked, Reviewing::Keep | Reviewing::Use) && !self.writes() {
+            return;
+        }
+        let does = self.chats.review(asked, self.editor.doc());
+        self.written_by(does, platform);
+        self.held(Self::sync);
+        if self.chats.reviewing() {
+            self.show_review();
+        }
+    }
+
+    /// Takes a reply to the chat, and puts on the page what goes there at once.
+    fn replied(
+        &mut self,
+        number: u64,
+        reply: Result<letters_assist::Reply, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        let doc = self.editor.doc();
+        // The blocks at the top of the document that someone else is writing in.
+        let heads: Vec<&BlockId> = self.presence.heads().collect();
+        let holds = |block: &Block| heads.iter().any(|head| chatting::within(block, head));
+        let taken = |id: &BlockId| doc.blocks.iter().any(|block| block.id == *id && holds(block));
+        let arrival = chatting::Arrival {
+            doc,
+            // Nothing is written under what an input method is still composing.
+            auto: !self.safe.on() && self.editor.composition().is_none(),
+            taken: &taken,
+            new_id: &mut || platform.new_id(),
+        };
+        let stretches = self.chats.reply(number, reply, arrival);
+        if self.panel == Some(Panel::Chat) && !self.away() {
+            self.chats.seen();
+        }
+        if stretches.is_empty() {
+            return;
+        }
+        self.written_by(chatting::Does::Write(stretches, true), platform);
+        // The history lists it by what was asked for.
+        let (revision, title) = (self.editor.model().revision(), self.chats.title());
+        if self.editor.name_version(&revision, Some(&title)).is_ok() {
+            self.relist();
+        }
+    }
+
+    /// Does what the chat needs of the window. What the assistant wrote goes in by its own hand, and what the
+    /// author had is put back by theirs.
+    fn written_by(&mut self, does: chatting::Does, platform: &mut dyn Platform) {
+        let chatting::Does::Write(stretches, on) = does else { return self.tell(does) };
+        let command = Command::Revise(stretches);
+        let done = self.editor.applies(&command);
+        let hand = self.asks.hand(&self.margin.author, || platform.new_id());
+        // The page keeps its place: the author may be reading, or writing, elsewhere.
+        self.held(|app| {
+            let change = match (done, on) {
+                (false, _) => Change::default(),
+                (_, true) => app.run(platform, |editor, platform| editor.run_as(&hand, command, platform)),
+                (_, false) => app.run(platform, |editor, platform| editor.run(command, platform)),
+            };
+            app.chats.wrote(on, done, app.editor.doc());
+            app.follow(&change);
+        });
+    }
+
+    /// Passes on what the chat asks of the shell.
+    fn tell(&mut self, does: chatting::Does) {
+        match does {
+            chatting::Does::Ask(number, talk) => self.requests.push(Request::Chat { number, talk }),
+            chatting::Does::Stop(number) => self.requests.push(Request::StopChat(number)),
+            chatting::Does::Nothing | chatting::Does::Write(..) => {}
+        }
+    }
+
+    /// The panel of the chat.
+    fn chat(&mut self) -> Element<Message> {
+        let layout = self.said.layout(self.palette);
+        let desk = comment::Desk { keys: self.editor.keymap(), layout, width: chatting::TYPED };
+        let look = (self.palette.selection, self.shaper.as_ref() as &dyn TextShaper);
+        let sends = comment::Sends {
+            wrote: |asked| Message::Chat(Chatting::Wrote(asked)),
+            submit: Message::Chat(Chatting::Send),
+        };
+        let (field, size) = self.chats.typed.bare(desk, look, ("Message", "Ask, or say what to change"), sends);
+        let named =
+            self.location.name.is_some() || self.heading().is_some_and(|text| !text.plain_text().trim().is_empty());
+        let name = if named { self.name().0 } else { "this document".to_owned() };
+        self.chats.panel(&name, (field, size.height), !self.safe.on(), &self.margin.now)
     }
 
     /// The bar that asks whether the assistant may be used in a document with a password.
@@ -3223,6 +3400,11 @@ impl EditorApp {
             Historying::Compare(with) => {
                 self.take_name();
                 self.history.iter_mut().for_each(|history| history.compare(with));
+                self.turn();
+            }
+            Historying::Assistants(alone) => {
+                self.take_name();
+                self.history.iter_mut().for_each(|history| history.assistants(alone));
                 self.turn();
             }
             Historying::Restore => {
@@ -3763,6 +3945,7 @@ impl EditorApp {
             self.spelling.edited(change, self.editor.doc(), caret, &mut self.layout);
             self.margin.edited(self.editor.model());
             self.asks.edited(self.editor.model());
+            self.chats.edited((!change.structure).then_some(&change.blocks), self.editor.doc());
             self.find.refresh(&self.editor);
         }
         if change.document {
@@ -3799,8 +3982,13 @@ impl EditorApp {
         Rect::new(0.0, y, self.column.1, height)
     }
 
+    /// The height of what scrolls. The end of the text can be brought above the assistant's pill.
+    fn long(&self) -> f32 {
+        self.tall() + TOP + if self.pilled() { TOP.max(chatting::CLEAR) } else { TOP }
+    }
+
     fn max_scroll(&self) -> f32 {
-        (self.tall() + 2.0 * TOP - self.height).max(0.0)
+        (self.long() - self.height).max(0.0)
     }
 
     /// How far down the page shows: the nearest whole device pixel to where it was scrolled to. A frame that
@@ -3820,10 +4008,12 @@ impl EditorApp {
         let top = self.down(caret.y) + TOP;
         let bottom = top + caret.height;
         let margin = GUTTER.min(self.height / 4.0);
+        // The line that is written keeps above the assistant's pill.
+        let under = if self.pilled() { chatting::CLEAR.min(self.height / 4.0) } else { margin };
         if top < self.scroll + margin {
             self.scroll = top - margin;
-        } else if bottom > self.scroll + self.height - margin {
-            self.scroll = bottom + margin - self.height;
+        } else if bottom > self.scroll + self.height - under {
+            self.scroll = bottom + under - self.height;
         }
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
     }
@@ -4876,7 +5066,7 @@ impl EditorApp {
         // The notes have their cards beside the page where the window has the room, unless a conflict
         // is open: its two versions take the width.
         let carded = self.margin.cards().next().is_some() || self.asks.open();
-        let carded = carded && self.margin.reviewing().is_none();
+        let carded = carded && self.margin.reviewing().is_none() && !self.chats.reviewing();
         let fit = if carded { cards::fit(text, room.width) } else { Fit::Under };
         let beside = self.cards.left(fit, (width, room.width));
         let left = beside.unwrap_or(((room.width - width) / 2.0).max(0.0)).round();
@@ -4974,17 +5164,15 @@ impl EditorApp {
         self.maths.follow(sheet.as_ref().map(|(source, _)| source), self.reduced_motion);
         self.margin.follow(selection);
         // The words in which the page's version of a block differs from the one held back.
-        for words in self.review.words() {
-            review::mark(
-                &self.layout.selection_in(words, viewport),
-                Version::Second,
-                &review::TONES,
-                self.scheme,
-                &mut list,
-            );
+        let (differ, (look, tones)) = self.review.words();
+        for words in differ {
+            review::mark(&self.layout.selection_in(words, viewport), look, tones, self.scheme, &mut list);
         }
         for (passage, open) in self.margin.commented() {
             notes::mark(&self.layout.selection_in(&passage, viewport), open, self.scheme, &mut list);
+        }
+        for passage in self.chats.marks() {
+            asking::mark(&self.layout.selection_in(passage, viewport), self.scheme, &mut list);
         }
         for passage in self.asks.passage(self.editor.doc()) {
             asking::mark(&self.layout.selection_in(&passage, viewport), self.scheme, &mut list);
@@ -5131,7 +5319,8 @@ impl EditorApp {
         self.presence.carets(&self.layout, reach, self.shaper.as_ref(), self.scheme, &mut list);
         // What stands round the two versions of the conflict that is open, and the one held back.
         let (mut under, mut over) = (DisplayList::default(), DisplayList::default());
-        let (cut, shift, choosing) = (self.cut(), self.shift(), self.settles());
+        let choosing = if self.chats.reviewing() { self.writes() } else { self.settles() };
+        let (cut, shift) = (self.cut(), self.shift());
         let cuts = cut.as_ref().map_or_else(Vec::new, |cut| {
             let shown = Shown {
                 shift,
@@ -5171,7 +5360,7 @@ impl EditorApp {
             origin: Point { x: left, y: TOP - self.scrolled() },
             cuts,
             page: self.palette.page,
-            content: self.tall() + 2.0 * TOP,
+            content: self.long(),
             scroll: self.scrolled(),
         };
         let mut element = Element::canvas(Rc::new(paint))
@@ -6016,7 +6205,7 @@ impl EditorApp {
         input.into()
     }
 
-    fn side(&self, panel: Panel) -> Element<Message> {
+    fn side(&mut self, panel: Panel) -> Element<Message> {
         let empty = |said: &str| {
             let said = Element::paragraph(said, TextStyle::body()).fg(tokens::FG_MUTED);
             Element::column().padding(Edges::top(tokens::SPACE_MD)).child(said)
@@ -6024,6 +6213,7 @@ impl EditorApp {
         let body = match panel {
             Panel::Styles => self.styles.view(self.editor.model().style(), self.element(), &self.palette),
             Panel::Notes => threads::listed(&self.margin, self.editor.doc()).unwrap_or_else(|| empty("No open notes.")),
+            Panel::Chat => return self.chat(),
         };
         SidePanel::new(panel.title()).on_close(Message::ClosePanel).child(body).into()
     }
@@ -6033,6 +6223,11 @@ impl EditorApp {
         if self.panel == Some(Panel::Styles) && panel != self.panel {
             self.picked = None;
             self.styles.leave();
+        }
+        let chats = panel == Some(Panel::Chat);
+        if chats != (self.panel == Some(Panel::Chat)) {
+            self.chats.leave();
+            self.chats.show(chats);
         }
         self.panel = panel;
     }
@@ -6349,6 +6544,7 @@ impl EditorApp {
                 let before = before.map(|selection| selection.head.clone());
                 let before = before.map(|head| (self.layout.caret(&Pos::new(head.block.clone(), 0)), head));
                 self.unpoint();
+                self.typed();
                 self.edit(platform, |editor, platform| editor.input(event, platform));
                 self.maths.typed(true);
                 self.insert.typed(&self.editor);
@@ -6493,6 +6689,7 @@ impl EditorApp {
             Message::Alt(asked) => self.altering(asked, platform),
             Message::Note(asked) => self.noting(asked, platform),
             Message::Assist(asked) => self.assist(asked, platform),
+            Message::Chat(asked) => self.chatting(asked, platform),
             Message::Look(asked) => self.looking(asked, platform),
             Message::Commands(asked) => self.commanding(asked, platform),
             Message::Find(asked) => self.finding(asked, platform),
@@ -6599,6 +6796,9 @@ impl EditorApp {
         // A key that deletes is typing too. One that moves the caret is not, and puts the symbols away.
         if used {
             self.maths.typed(edited);
+            if edited {
+                self.typed();
+            }
             // The page may have moved under a pointer that rests where it was.
             self.unpoint();
         }
@@ -6606,7 +6806,7 @@ impl EditorApp {
             return true;
         }
         // Escape puts the conflict that is open away, once nothing nearer to the caret took it.
-        if event.key == Key::Escape && self.review.note().is_some() {
+        if event.key == Key::Escape && self.review.is_open() {
             self.reviewing(Reviewing::Close, platform);
             return true;
         }
@@ -6648,13 +6848,23 @@ impl App for EditorApp {
         let (palette, scheme) = (self.palette, self.scheme);
         let panel = match &mut self.history {
             Some(history) => Some(history.panel(palette, scheme)),
-            None => self.panel.filter(|_| !away).map(|panel| self.side(panel)),
+            // The chat makes room for the two versions of a change, and comes back after them.
+            None => {
+                let shown = self.panel.filter(|panel| *panel != Panel::Chat || !self.chats.reviewing());
+                shown.filter(|_| !away).map(|panel| self.side(panel))
+            }
         };
-        let room = window.width - if panel.is_some() { side_panel::WIDTH } else { 0.0 };
+        let taken = if panel.is_some() { side_panel::WIDTH } else { 0.0 };
+        // In a narrow window the chat lies over the page, which keeps its lines.
+        let chats = panel.is_some() && self.history.is_none() && self.panel == Some(Panel::Chat);
+        let lies = chats && window.width < chatting::NARROW;
+        let room = window.width - if lies { 0.0 } else { taken };
         // While conflicts wait, a bar over the page counts them and steps through them.
         let waiting = self.margin.conflicts();
         let open = self.margin.reviewing().and_then(|open| waiting.iter().position(|id| *id == open.id));
         let conflicts = (!waiting.is_empty() && !away).then(|| review::bar(waiting.len(), open));
+        // The bar of the assistant's change that is open takes its place.
+        let conflicts = self.chats.bar().filter(|_| !away).or(conflicts);
         let told = if conflicts.is_some() { banner::HEIGHT } else { 0.0 };
         // The bars of safe mode and of conflict copies lie under the top bar and take their height from
         // the page.
@@ -6684,7 +6894,8 @@ impl App for EditorApp {
         let drawer = self.cards.shut().map(|shut| cards::drawer(shut, room));
         // What is said at the foot of the page keeps clear of them.
         let clear = self.cards.starts(self.column.0 + self.column.1, room.width).clamp(0.0, room.width);
-        let foot = Size { width: if beside.is_some() { clear } else { room.width }, ..room };
+        let free = if beside.is_some() { clear } else { room.width };
+        let foot = Size { width: free.min(window.width - taken).max(0.0), ..room };
         let chapters = if away { None } else { self.chapters() };
         // The find bar hangs under the bars, at the end of the page area.
         let find = (self.find.open() && !away && !self.carded()).then(|| {
@@ -6694,7 +6905,14 @@ impl App for EditorApp {
         // The zoom floats over the bottom end of the page, and what is said at the foot stands over it.
         let zoom = (!away && !printing).then(|| {
             let key = |step| commands::shortcut(&Act::Zoom(step), self.editor.keymap(), self.mac);
-            zooming::control(&self.settings, foot, [key(Step::Out), key(Step::In), key(Step::Own)])
+            let folded = self.pilled() && !zooming::clears(foot.width, self.chats.wide());
+            zooming::control(&self.settings, foot, [key(Step::Out), key(Step::In), key(Step::Own)], folded)
+        });
+        // The assistant's pill floats over the middle of the foot, where there is room for both.
+        let fits = foot.width >= self.chats.wide() + 2.0 * tokens::SPACE_XL;
+        let pill = (self.pilled() && fits).then(|| {
+            let key = commands::shortcut(&Act::Chat, self.editor.keymap(), self.mac);
+            self.chats.pill(foot, chats, key.as_deref())
         });
         let foot = Size { height: foot.height - if zoom.is_some() { zooming::CLEAR } else { 0.0 }, ..foot };
         // What the shell had the window say lies over the foot of the page, and is the first stop after it.
@@ -6714,8 +6932,13 @@ impl App for EditorApp {
             Element::row().grow(1.0).child(page).children(toast).children(beside).children(drawer).children(chapters);
         // The writing stats stand at the edge of the page, for someone who writes it.
         let stats = if away || printing { None } else { self.stats(room) };
-        let page = page.children(zoom).children(stats);
-        let body = Element::row().grow(1.0).child(page).children(panel);
+        let page = page.children(pill).children(zoom).children(stats);
+        let (panel, over_page) = if lies { (None, panel) } else { (panel, None) };
+        let over_page = over_page.map(|panel| {
+            let place = Element::row().overlay().hollow().width(window.width).height(room.height);
+            place.justify(Justify::End).child(panel.height(room.height).shadow(tokens::SHADOW_OVERLAY))
+        });
+        let body = Element::row().grow(1.0).child(page.children(over_page)).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
         let secret = self.protecting.protected();
         let assistant = self.assisting.section(&self.settings, secret, settings::CONTROL);
@@ -6979,6 +7202,7 @@ impl App for EditorApp {
         self.cards.still = reduced;
         self.references.set_reduced_motion(reduced);
         self.asks.still = reduced;
+        self.chats.still = reduced;
     }
 
     fn point(&mut self, at: Option<Point>) -> bool {
@@ -6989,6 +7213,7 @@ impl App for EditorApp {
         if self.history.is_some() {
             return false;
         }
+        let back = self.chats.moved();
         // The page has nothing of its own under the version held back, nor under the buttons.
         let moved = self.review.point(at);
         let stirred = at.is_some() && at != self.references.rest();
@@ -6996,7 +7221,7 @@ impl App for EditorApp {
         if stirred {
             self.looks.stir();
         }
-        self.repoint() || moved
+        self.repoint() || moved || back
     }
 
     fn active(&mut self, active: bool) {
@@ -7038,9 +7263,10 @@ impl App for EditorApp {
         let named = self.presence.animate(now_ms);
         let carded = self.cards.animate(now_ms);
         let thinks = self.asks.animate(now_ms);
+        let chats = self.chats.animate(now_ms);
         let looked = self.looks.animate(now_ms);
-        let waits = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks, looked];
-        waits.into_iter().flatten().min()
+        let parts = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks, chats, looked];
+        parts.into_iter().flatten().min()
     }
 
     fn idle(&mut self) -> Idle {

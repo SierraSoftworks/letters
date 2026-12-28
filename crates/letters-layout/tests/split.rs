@@ -34,7 +34,7 @@ fn set(rewritten: &[&str]) -> DocLayout {
 }
 
 fn window(width: f32, active: Side) -> Window {
-    Window { width, margin: MARGIN, head: HEAD, active, slide: 1.0 }
+    Window { width, margin: MARGIN, head: HEAD, foot: [0.0; 2], least: 0.0, mirrored: false, active, slide: 1.0 }
 }
 
 fn ids(blocks: &[&str]) -> Vec<BlockId> {
@@ -111,6 +111,43 @@ fn a_pinned_pair_slides_to_the_version_that_becomes_active() {
     assert_eq!(left(Side::First, 0.0), left(Side::Second, 1.0), "and comes back from where the second was");
     let steps = [0.0, 0.25, 0.5, 0.75, 1.0].map(|slide| left(Side::Second, slide));
     assert!(steps.windows(2).all(|step| step[1] < step[0]), "step by step across the window: {steps:?}");
+}
+
+#[test]
+fn a_mirrored_pair_has_the_second_version_first() {
+    let (first, second) = (set(&["b"]), set(&[]));
+    for width in WINDOWS {
+        for active in [Side::First, Side::Second] {
+            let window = Window { mirrored: true, foot: [30.0, 10.0], ..window(width, active) };
+            let split = Split::new(&first, &second, &ids(&["b"]), &window);
+            let [other, page] = pair(&split, "b").map(|piece| piece.rect);
+            match split.arrangement {
+                Arrangement::Stacked => assert!(bottom(page) <= other.y, "{width}"),
+                _ => assert!(page.y == other.y && right(page) <= other.x, "{width}"),
+            }
+            let shown = if active == Side::First { other } else { page };
+            assert!(shown.x >= -0.5 && right(shown) <= width + 0.5, "{width}: the active version shows whole");
+            let ends = split.pieces.iter().map(|piece| bottom(piece.rect)).fold(0.0, f32::max);
+            assert_eq!(split.height, ends, "{width}");
+        }
+    }
+}
+
+#[test]
+fn a_stretch_that_one_version_lacks_still_has_room() {
+    let (first, second) = (set(&[]), set(&[]));
+    let end = |layout: &DocLayout, id: &str| layout.band(&id.into()).unwrap().1;
+    let lacks = (end(&second, "b"), end(&second, "b"));
+    let holds = (end(&first, "t00"), end(&first, "e"));
+    for width in WINDOWS {
+        let window = Window { least: 40.0, foot: [0.0, 8.0], ..window(width, Side::Second) };
+        let split = Split::of(&second, vec![("d".into(), holds, lacks)], &window);
+        let [_, page] = pair(&split, "d");
+        assert!(page.rect.height >= HEAD + 40.0 + 8.0, "{width}");
+        let shared = split.pieces.iter().filter(|piece| piece.block.is_none());
+        let tall: f32 = shared.map(|piece| piece.rect.height).sum();
+        assert!((tall - second.height()).abs() < 0.01, "{width}: all of the page shows around it");
+    }
 }
 
 /// What a case is called, the blocks asked for, and the pieces down the page: a block's name for each version

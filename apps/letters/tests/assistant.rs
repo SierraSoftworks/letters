@@ -2,13 +2,14 @@
 
 mod common;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use common::{Answer as Says, Asked as Heard, Scratch};
 use letters::assistant::{self, Allowed, Connected};
 use letters::keychain::Keychain;
 use letters::remote::Roots;
-use letters_assist::{Answer, Asked, Trouble};
+use letters_assist::{Answer, Asked, Passage, Talk, Trouble};
 use serde_json::{Value, json};
 
 /// Kept in memory, never in the keychain of whoever runs the tests.
@@ -81,6 +82,19 @@ fn a_key_that_works_is_connected_and_answers() {
     let shown = claude.shown(&models);
     assert_eq!(shown.key.as_deref(), Some("wxyz"), "the window learns no more of the key than its end");
     assert_eq!(shown.models, models);
+}
+
+#[test]
+fn a_chat_is_answered_until_it_is_stopped() {
+    let (claude, asked) = connected(KEY, anthropic);
+    let passage = Passage { text: "The boats came in late.".into(), heading: None, fixed: false };
+    let talk = Talk { passages: vec![passage], said: "Is this clear?".into(), ..Talk::default() };
+
+    let reply = claude.talk(None, &talk, &AtomicBool::new(false)).unwrap();
+    assert!(reply.text.contains("It is fine.") && reply.changes.is_empty(), "{reply:?}");
+    let heard = asked.lock().unwrap().len();
+    assert_eq!(claude.talk(None, &talk, &AtomicBool::new(true)), Err(Trouble::Stopped));
+    assert_eq!(asked.lock().unwrap().len(), heard, "once stopped nothing more is sent");
 }
 
 #[test]

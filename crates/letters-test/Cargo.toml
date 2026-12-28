@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+letters-assist.workspace = true
 letters-model.workspace = true
 letters-editor.workspace = true
 letters-ui.workspace = true
@@ -20,6 +21,3 @@ letters-convert.workspace = true
 letters-render.workspace = true
 accesskit.workspace = true
 accesskit_consumer.workspace = true
-
-[dev-dependencies]
-letters-assist.workspace = true
