@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use letters_model::{Point as Step, Revision};
 use letters_render::Size;
 
+use crate::asking;
 use crate::element::Element;
 use crate::icon;
 use crate::threads;
@@ -39,8 +40,12 @@ impl Seen {
     /// What was seen at `revision`, since when the document took `steps`. `me` is who writes here, whose
     /// own steps from elsewhere are no news.
     pub fn new(revision: Revision, steps: &[Step], me: &str) -> Self {
+        // What the assistant put there for them is no news either.
+        let asked = asking::signed(me);
         let mut others: Vec<(&str, usize)> = Vec::new();
-        for (name, edits) in steps.iter().flat_map(|step| &step.authors).filter(|(name, _)| name != me) {
+        for (name, edits) in
+            steps.iter().flat_map(|step| &step.authors).filter(|(name, _)| name != me && *name != asked)
+        {
             match others.iter_mut().find(|(known, _)| known == name) {
                 Some((_, count)) => *count += edits,
                 None => others.push((name, *edits)),

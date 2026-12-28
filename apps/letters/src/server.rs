@@ -338,7 +338,8 @@ fn failed(error: Error) -> Refused {
     }
 }
 
-fn config(roots: &Roots, within: Duration) -> Config {
+/// How a server that is sent a secret is spoken to.
+pub(crate) fn config(roots: &Roots, within: Duration) -> Config {
     let roots = match roots {
         Roots::System => RootCerts::PlatformVerifier,
         Roots::These(certificates) => {
@@ -348,7 +349,7 @@ fn config(roots: &Roots, within: Duration) -> Config {
     };
     Agent::config_builder()
         .https_only(true)
-        // The sign-in goes to the server it is for and to no other, whatever an answer points to.
+        // The secret goes to the server it is for and to no other, whatever an answer points to.
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)

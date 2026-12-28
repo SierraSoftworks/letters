@@ -105,6 +105,12 @@ impl<M> Popover<M> {
         self
     }
 
+    /// Colours the surface: its ground, and the line round it.
+    pub(crate) fn ground(mut self, ground: Ink, line: Ink) -> Self {
+        self.content = self.content.bg(ground).border(Edges::all(1.0), line);
+        self
+    }
+
     /// A surface for a list of choices: flush, with the tighter corner of a control.
     pub(crate) fn list(mut self, popup: HasPopup) -> Self {
         self.popup = popup;

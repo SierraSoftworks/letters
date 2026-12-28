@@ -259,7 +259,8 @@ impl Context {
             .child(mark(icon::CODE, Mark::Code))
             .child(divider())
             .child(about.tool(icon::LINK, Act::Link, editor.link().is_some(), true))
-            .child(about.tool(icon::MESSAGE_SQUARE_PLUS, Act::Comment, false, true));
+            .child(about.tool(icon::MESSAGE_SQUARE_PLUS, Act::Comment, false, true))
+            .children((about.asked)(&Act::Ask).map(|_| about.tool(icon::MESSAGE_SQUARE, Act::Ask, false, true)));
         let first = match about.writes {
             true => Some(first),
             false => {

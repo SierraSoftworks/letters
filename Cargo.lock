@@ -282,6 +282,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "anthropic"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54d8cbcce1b727cb8ae735542a34955073bc35cb2ae5f0dd758fd60de349f06f"
+dependencies = [
+ "anthropic-wire-derive",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hmac",
+ "http 1.5.0",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "js-sys",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2",
+ "sync_wrapper",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "web-time",
+]
+
+[[package]]
+name = "anthropic-wire-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b3bb975f2b98e56660868461888d5ca2a848a3513d9cb4099dc6864ed4a62a0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "append-only-bytes"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3837,6 +3876,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "letters-api",
+ "letters-assist",
  "letters-convert",
  "letters-editor",
  "letters-fonts",
@@ -3883,6 +3923,16 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "letters-assist"
+version = "0.1.0"
+dependencies = [
+ "anthropic",
+ "pollster 1.0.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4127,6 +4177,7 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "letters-api",
+ "letters-assist",
  "letters-convert",
  "letters-editor",
  "letters-model",
@@ -4148,6 +4199,7 @@ dependencies = [
  "accesskit",
  "image",
  "letters-api",
+ "letters-assist",
  "letters-convert",
  "letters-editor",
  "letters-fonts",

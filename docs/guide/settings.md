@@ -16,6 +16,9 @@ stats = false        # Keeps the writing stats off the page. Left out, they show
 name = "Ada Lovelace"
 language = "en-GB"
 
+[assistant]
+enabled = true       # Left out, the writing assistant is off.
+
 [updates]
 check = false
 
@@ -38,6 +41,17 @@ enabled = false
 - **`language`.** The language new documents are written in, as a tag such as `en-GB`.
 - **Trust and dictionary.** The Settings dialog also lists the folders and sources that are
   [trusted](../documents/safe-mode.md), and the words added to the dictionary.
+
+## Writing assistant
+
+Off until you turn it on, in the desktop app. Select a passage and press Ask to ask Claude about it. A
+wording it offers goes in only when you choose it, and the document's history says who wrote it.
+
+- **Key.** It uses your own Anthropic API key, which the system's keychain keeps.
+- **`model`.** Left out, the most recent Sonnet your key can use.
+- **What is sent.** Your question, the passage and the section around it, and only when you ask. In a
+  document with a password it stays off until you turn it on there. The owner of a server can turn it off for
+  every document kept on it.
 
 ## Usage reports
 

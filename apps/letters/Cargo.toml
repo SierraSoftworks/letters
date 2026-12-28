@@ -45,6 +45,7 @@ encoding_rs.workspace = true
 toml_edit.workspace = true
 image.workspace = true
 ureq.workspace = true
+letters-assist = { workspace = true, features = ["anthropic"] }
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 tungstenite.workspace = true

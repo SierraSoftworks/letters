@@ -20,3 +20,6 @@ letters-convert.workspace = true
 letters-render.workspace = true
 accesskit.workspace = true
 accesskit_consumer.workspace = true
+
+[dev-dependencies]
+letters-assist.workspace = true

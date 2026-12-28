@@ -1232,6 +1232,7 @@ impl App {
             trust: if self.trusts(who, found, &manifest.id)? { Trust::Trusted } else { Trust::Safe },
             allows: found.allows,
             by_link: found.by_link(),
+            assistant: self.config.assistant.enabled,
             last_seen: self.last_seen(who, &manifest.id)?,
             style,
             notes,

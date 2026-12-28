@@ -11,6 +11,10 @@
 //! [writer]
 //! name = "Ada Lovelace"
 //! language = "en-GB"
+//!
+//! [assistant]
+//! enabled = true       # Left out, the writing assistant is off.
+//! model = "claude-sonnet-5-6"  # Left out, the most recent Sonnet is asked.
 //! ```
 //!
 //! Only these keys are touched. Whatever else the file holds, comments and all, stays as its writer had it.
@@ -49,6 +53,8 @@ pub fn read(text: &str) -> Settings {
         hide_stats: file.get("appearance").and_then(|table| table.get("stats")?.as_bool()) == Some(false),
         name: said("writer", "name"),
         language: said("writer", "language"),
+        assistant: file.get("assistant").and_then(|table| table.get("enabled")?.as_bool()) == Some(true),
+        model: said("assistant", "model"),
     }
 }
 
@@ -75,6 +81,8 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("appearance", "stats", settings.hide_stats.then(|| value(false))),
         ("writer", "name", settings.name.clone().map(value)),
         ("writer", "language", settings.language.clone().map(value)),
+        ("assistant", "enabled", settings.assistant.then(|| value(true))),
+        ("assistant", "model", settings.model.clone().map(value)),
     ];
     for (table, key, set) in keys {
         match set {

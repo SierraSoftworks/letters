@@ -134,6 +134,11 @@ impl Server {
         Self::over(Scratch::new(name), &trusting, |app| app.with_roots(roots))
     }
 
+    /// A server whose settings end in `more`.
+    pub fn set(name: &str, more: &str) -> Self {
+        Self::over(Scratch::new(name), &|at| format!("{}\n{more}\n", sound(at)), |app| app)
+    }
+
     /// A server whose rooms hold `most` bytes of pictures that no edit names yet.
     pub fn holding(name: &str, most: usize) -> Self {
         Self::over(Scratch::new(name), &sound, |app| app.with_waiting(most))

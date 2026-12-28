@@ -8,6 +8,8 @@
 
 mod access;
 mod activity;
+mod asking;
+mod assisting;
 mod browsing;
 mod callouts;
 mod captions;
@@ -78,6 +80,8 @@ mod written;
 mod zooming;
 
 pub use accesskit::Role;
+pub use asking::Asking;
+pub use assisting::{Assistant, Here};
 pub use browsing::{Browsed, Place, Stored};
 pub use callouts::Calling;
 pub use chrome::{Chrome, Edge, Frame, WindowButton};

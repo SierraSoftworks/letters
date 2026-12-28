@@ -95,6 +95,7 @@ fn every_body_reads_back_as_written() {
         trust: Trust::Safe,
         allows: Allows::default(),
         by_link: true,
+        assistant: false,
         last_seen: Some("r1".into()),
         style: Some(json!({"format": 1})),
         notes: None,

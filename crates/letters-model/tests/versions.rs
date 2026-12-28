@@ -62,6 +62,35 @@ fn the_timeline_tells_each_step_with_its_writer_and_time() {
 }
 
 #[test]
+fn another_hand_signs_its_own_edits_and_the_writer_takes_them_back() {
+    let (mut ana, mut ben) = writers();
+    let hand = ReplicaId::from(70);
+    let reads = |model: &Model| model.doc().block(&id("p")).map(|block| block.plain_text()).unwrap_or_default();
+    ana.apply([typed("p", 11, "!")]).unwrap();
+    let written = reads(&ana);
+    ana.apply_as(hand, "Claude for Ana", [typed("p", 0, "Oh. ")]).unwrap();
+    // A refused edit leaves the pen with the writer all the same.
+    assert!(ana.apply_as(hand, "Claude for Ana", [typed("gone", 0, "x")]).is_err());
+    ana.apply([typed("p", 0, "So. ")]).unwrap();
+
+    ben.merge(&ana.save()).unwrap();
+    assert_eq!(reads(&ben), format!("So. Oh. {written}"));
+    for model in [&mut ana, &mut ben] {
+        let steps = model.timeline();
+        let writers: Vec<&str> = signed(&steps).into_iter().map(|(writer, _)| writer).collect();
+        assert_eq!(writers, ["Ana", "Claude for Ana", "Ana"]);
+    }
+
+    ana.undo();
+    ana.undo();
+    assert_eq!(reads(&ana), written);
+    assert_eq!(signed(&ana.timeline()).last().map(|(writer, _)| *writer), Some("Ana"), "taking it back is Ana's edit");
+    ana.redo();
+    ben.merge(&ana.save()).unwrap();
+    assert_eq!((reads(&ana), reads(&ben)), (format!("Oh. {written}"), format!("Oh. {written}")));
+}
+
+#[test]
 fn a_history_tells_when_it_was_last_written_in() {
     let (mut ana, mut ben) = writers();
     assert_eq!(ana.edited(), None, "what a document began with is not dated");

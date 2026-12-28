@@ -30,7 +30,7 @@ const AGAIN: &str = "Repeat password";
 const WRONG: &str = "That password did not open this document.";
 
 /// A password as it was typed. It is wiped when dropped, and is not shown by `{:?}`.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Password(String);
 
 impl Password {

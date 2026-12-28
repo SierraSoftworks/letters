@@ -4,13 +4,13 @@ mod common;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use common::Scratch;
+use common::{Answer, Asked, Scratch};
 use letters::connected::{self, Line, Reached, Said, Shared, Sharing, Told, Unreached};
 use letters::keychain::Keychain;
 use letters::remote::Roots;
@@ -37,25 +37,6 @@ const LATER: u64 = u64::MAX / 2;
 
 /// A document's file, as far as a server that reads nothing of it cares.
 const FILE: &[u8] = b"a whole document";
-
-/// One request, as the server heard it.
-#[derive(Clone, Debug, Default)]
-struct Asked {
-    /// Such as `GET /api/v1/server`.
-    line: String,
-    /// The headers, each name in lower case.
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-impl Asked {
-    fn header(&self, name: &str) -> &str {
-        self.headers.get(name).map_or("", String::as_str)
-    }
-}
-
-/// What the server says back: a status line's end, headers and a body.
-struct Answer(&'static str, &'static str, Vec<u8>);
 
 fn json(body: &impl Serialize) -> Answer {
     Answer("200 OK", "content-type: application/json\r\n", serde_json::to_vec(body).unwrap())
@@ -116,6 +97,7 @@ fn opened() -> Opened {
         trust: Trust::Trusted,
         allows: Allows::default(),
         by_link: false,
+        assistant: true,
         last_seen: None,
         style: None,
         notes: None,
@@ -306,28 +288,9 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
-        let (config, certificate) = common::tls();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (letters, asked) = (Arc::new(Mutex::new(Letters::default())), Arc::new(Mutex::new(Vec::new())));
-        let (knows, heard) = (letters.clone(), asked.clone());
-        thread::spawn(move || {
-            for socket in listener.incoming().flatten() {
-                let Ok(connection) = rustls::ServerConnection::new(config.clone()) else { continue };
-                let mut stream = rustls::StreamOwned::new(connection, socket);
-                // A client that does not believe the certificate asks nothing.
-                let Some(request) = hear(&mut stream) else { continue };
-                let Answer(status, headers, body) = knows.lock().unwrap().answer(&request);
-                heard.lock().unwrap().push(request);
-                let head = format!(
-                    "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
-                stream.conn.send_close_notify();
-                let _ = stream.flush();
-            }
-        });
+        let letters = Arc::new(Mutex::new(Letters::default()));
+        let knows = letters.clone();
+        let (port, certificate, asked) = common::serve(move |asked| knows.lock().unwrap().answer(asked));
         Self { port, certificate, letters, asked }
     }
 
@@ -345,27 +308,6 @@ impl Server {
         let asked = std::mem::take(&mut *self.asked.lock().unwrap());
         asked.iter().map(|asked| (asked.line.clone(), asked.header("authorization").to_owned())).collect()
     }
-}
-
-/// Reads one request: its line, its headers and as much body as it says it has.
-fn hear(stream: &mut impl Read) -> Option<Asked> {
-    let (mut head, mut byte) = (Vec::new(), [0]);
-    while !head.ends_with(b"\r\n\r\n") {
-        if !matches!(stream.read(&mut byte), Ok(1)) {
-            return None;
-        }
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head).ok()?;
-    let mut lines = head.lines();
-    let line = lines.next()?.rsplit_once(' ')?.0.to_owned();
-    let headers: HashMap<String, String> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
-        .collect();
-    let mut body = vec![0; headers.get("content-length").and_then(|length| length.parse().ok()).unwrap_or(0)];
-    stream.read_exact(&mut body).ok()?;
-    Some(Asked { line, headers, body })
 }
 
 /// `bytes` in base64 for addresses, without padding.

@@ -17,6 +17,7 @@ fn sound_settings_are_read_with_their_defaults() {
     assert_eq!(config.auth.oidc.groups_claim, "groups");
     assert!(config.auth.oidc.scopes.iter().any(|scope| scope == "openid"));
     assert!(!config.links.enabled, "links are off until the owner turns them on");
+    assert!(config.assistant.enabled, "the apps' assistant is ruled out only by the owner's word");
     assert!(config.telemetry.enabled, "usage is reported until the owner says no");
     let quiet = with(|sound| format!("{sound}\n[telemetry]\nenabled = false\n")).expect("the settings are sound");
     assert!(!quiet.telemetry.enabled);
