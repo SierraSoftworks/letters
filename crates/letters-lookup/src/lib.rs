@@ -14,7 +14,7 @@ mod forms;
 mod near;
 
 pub use data::{Lexicon, LexiconError, english};
-pub use entry::{Accent, Entry, Group, Meaning};
+pub use entry::{Accent, Entry, Group, Match, Meaning};
 
 /// The line that credits where the words come from, which their licence asks to be shown with them.
 pub const CREDIT: &str = "Open English WordNet";

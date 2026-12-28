@@ -5,9 +5,9 @@
 //! from the word's pronunciation where the dictionary has one, and from its letters, which is also all
 //! there is of what was typed. "nolej" and "knowledge" share a key, and so do "fenomenon" and "phenomenon".
 
-use crate::Lexicon;
 use crate::data::Lines;
 use crate::fold;
+use crate::{Lexicon, Match};
 
 /// What typing must reach before close words are looked for: shorter, and half the dictionary is close.
 const SHORTEST: usize = 3;
@@ -179,7 +179,7 @@ type Rank = (u8, bool, u8, usize, std::cmp::Reverse<u8>);
 impl Lexicon {
     /// Up to `limit` words `typed` may be meant to be: the words that start with it, those with the most
     /// meanings first, then the word it is a form of, then words close to it in spelling or in sound.
-    pub fn matches(&self, typed: &str, limit: usize) -> Vec<String> {
+    pub fn matches(&self, typed: &str, limit: usize) -> Vec<Match> {
         let key = fold(typed);
         if key.is_empty() || limit == 0 {
             return Vec::new();
@@ -213,7 +213,16 @@ impl Lexicon {
                 add(&mut found, i);
             }
         }
-        found.into_iter().map(|i| names.written.get(i as usize).to_owned()).collect()
+        let listed = found.into_iter().map(|i| names.written.get(i as usize));
+        listed
+            .map(|word| Match { word: word.to_owned(), meaning: self.first_meaning(word).unwrap_or_default() })
+            .collect()
+    }
+
+    /// The first thing the dictionary says `word` means.
+    fn first_meaning(&self, word: &str) -> Option<String> {
+        let entry = self.entry(word, crate::Accent::American)?;
+        Some(entry.groups.first()?.meanings.first()?.definition.clone())
     }
 
     /// The words close to `key` in spelling or in sound, the closest first.

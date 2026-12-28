@@ -2,6 +2,11 @@
 
 use letters_lookup::{Accent, Entry, Lexicon, LexiconError, english};
 
+/// The words listed for what was typed.
+fn matches(typed: &str) -> Vec<String> {
+    english().unwrap().matches(typed, 7).into_iter().map(|found| found.word).collect()
+}
+
 fn entry(word: &str) -> Entry {
     english().unwrap().entry(word, Accent::American).unwrap_or_else(|| panic!("no entry for {word}"))
 }
@@ -78,10 +83,13 @@ fn words_the_dictionary_lacks_have_no_entry() {
 
 #[test]
 fn typing_lists_the_words_that_start_with_it() {
-    let found = english().unwrap().matches("volat", 7);
+    let found = matches("volat");
     assert!(found.len() <= 7);
     assert!(found.iter().any(|word| word == "volatile"), "{found:?}");
-    assert_eq!(english().unwrap().matches("run", 7)[0], "run");
+    assert_eq!(matches("run")[0], "run");
+    assert_eq!(matches("ran")[0], "run", "a form lists its word first");
+    let listed = english().unwrap().matches("volatile", 7);
+    assert!(listed[0].meaning.len() > 10, "a listed word says what it means: {listed:?}");
 }
 
 #[test]
@@ -101,7 +109,7 @@ fn a_word_misspelt_or_written_as_it_sounds_is_still_found() {
         ("recieve", "receive"),
         ("definately", "definitely"),
     ] {
-        let found = english().unwrap().matches(typed, 7);
+        let found = matches(typed);
         assert!(found.iter().any(|word| word == meant), "{typed} gave {found:?}");
     }
 }
@@ -109,7 +117,7 @@ fn a_word_misspelt_or_written_as_it_sounds_is_still_found() {
 #[test]
 fn nothing_is_listed_for_nothing_like_a_word() {
     for typed in ["", "  ", "xq", "zzxqjv"] {
-        assert_eq!(english().unwrap().matches(typed, 7), Vec::<String>::new(), "{typed:?}");
+        assert_eq!(matches(typed), Vec::<String>::new(), "{typed:?}");
     }
 }
 

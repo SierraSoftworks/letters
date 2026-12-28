@@ -16,6 +16,7 @@ use crate::color::{fade, resolve};
 use crate::comment::{Writing, Written};
 use crate::element::Element;
 use crate::icon;
+use crate::lookup::{self, Looking};
 use crate::style::{Align, Edges};
 use crate::text::TextStyle;
 use crate::threads::{Kind, Marker};
@@ -501,17 +502,23 @@ impl Margin {
         any
     }
 
-    /// The tools over a selection: a link and a comment, and with `ask`, which is its tooltip, a question for
+    /// The tools over a selection: a link and a comment, with `look`, its tooltip and whether its card is
+    /// out, the book that looks the selected word up, and with `ask`, which is its tooltip, a question for
     /// the writing assistant. They hang over the first line of
     /// the selection, or under `under` when there is no room above it. `linked` is whether the selection
     /// is a link, for someone who can make it one: anyone else has the comment alone.
-    pub fn tools(linked: Option<bool>, ask: Option<String>, above: bool) -> Popover<Message> {
+    pub fn tools(linked: Option<bool>, ask: Option<String>, look: Option<(String, bool)>, above: bool) -> Popover<Message> {
         let tool = |icon, label: &str| Button::icon_only(icon, label).subtle().small();
         let link = linked.map(|linked| tool(icon::LINK, "Link").pressed(linked).on_press(Message::EditLink));
         let comment = tool(icon::MESSAGE_SQUARE_PLUS, "Comment").on_press(Message::Note(Noting::Write));
         let ask = ask.map(|tooltip| {
             let ask = tool(icon::MESSAGE_SQUARE, "Ask").on_press(Message::Assist(Asking::Start));
             Element::from(ask).fg(asking::INK).tooltip(tooltip, Side::Top)
+        });
+        // The book shows pressed while the selected word's card was asked for with it.
+        let look = look.map(|(tooltip, pressed)| {
+            let look = tool(icon::BOOK_A, lookup::NAME).pressed(pressed).on_press(Message::Look(Looking::Card));
+            Element::from(look).tooltip(tooltip, Side::Top)
         });
         let tools = Element::row()
             .align(Align::Center)
@@ -521,6 +528,7 @@ impl Margin {
             .label("Selection")
             .children(link)
             .child(comment)
+            .children(look)
             .children(ask);
         Popover::new(tools)
             .flush()

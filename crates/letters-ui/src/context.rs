@@ -80,6 +80,10 @@ pub(crate) struct About<'a> {
     pub copies: bool,
     /// The misspelled word there, with its corrections.
     pub fix: Option<&'a Fix>,
+    /// The word there that can be looked up, as the row that does so names it, with what the row asks.
+    pub look: Option<(String, Message)>,
+    /// What a correction means, to show beside its row.
+    pub tip: &'a dyn Fn(&str) -> Option<Element<Message>>,
     /// How high the page area is.
     pub room: f32,
 }
@@ -345,7 +349,11 @@ impl Context {
             // Each correction is taken with the key of its place in the list.
             let correct = |(at, word): (usize, &String)| {
                 let key = if about.mac { format!("\u{2318}{}", at + 1) } else { format!("Ctrl+{}", at + 1) };
-                MenuItem::new(word).aside(key).on_select(Message::Correct(word.clone()))
+                let item = MenuItem::new(word).aside(key).on_select(Message::Correct(word.clone()));
+                match (about.tip)(word) {
+                    Some(tip) => item.tip(tip),
+                    None => item,
+                }
             };
             let mut items: Vec<_> = fix.suggestions.iter().enumerate().map(correct).collect();
             if items.is_empty() {
@@ -356,6 +364,15 @@ impl Context {
             items.push(learn("Add to my dictionary", true));
             items.extend(about.items(&[Act::Misspelling { back: false }, Act::Misspelling { back: true }]));
             menu = section(menu, "Spelling", items);
+        }
+        if let Some((word, message)) = &about.look {
+            let look = MenuItem::new(format!("Look up \u{201c}{word}\u{201d}")).icon(icon::BOOK_A);
+            let look = look.on_select(message.clone());
+            menu = menu.separator().item(match commands::shortcut(&Act::LookUp, about.keymap(), about.mac) {
+                Some(key) => look.aside(key),
+                None => look,
+            });
+            menu = menu.separator();
         }
         if let Some(address) = editor.link().filter(|_| !picture) {
             let mut items = vec![

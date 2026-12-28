@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Whose pronunciation to give where a word is said differently in two places.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Accent {
     #[default]
     American,
@@ -70,4 +70,13 @@ impl Entry {
     pub fn said(&self) -> Option<&str> {
         self.groups.iter().find_map(|group| group.said.as_deref())
     }
+}
+
+/// A word that what was typed may be meant to be.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Match {
+    pub word: String,
+    /// The first thing the dictionary says it means, to tell it from the words listed with it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub meaning: String,
 }

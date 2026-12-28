@@ -4214,6 +4214,7 @@ dependencies = [
  "letters-editor",
  "letters-fonts",
  "letters-layout",
+ "letters-lookup",
  "letters-math",
  "letters-model",
  "letters-render",
