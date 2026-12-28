@@ -22,8 +22,11 @@ const DOCUMENT = (said) => `/api/v1/documents/${said.id}`;
 const styled = (over, fonts) => opened({ style: { format: 1, types: { body: { family: "Lobster" } }, ...(fonts && { fonts }) }, ...over });
 
 /** A server that has the library, and the document's font file if `held`. */
-const library = (said, held) => (method, path) => {
-  if (method === "GET" && path === "/api/v1/fonts") return { body: LIBRARY, type: "text/plain" };
+const library = (said, held, listed = () => {}) => (method, path) => {
+  if (method === "GET" && path === "/api/v1/fonts") {
+    listed();
+    return { body: LIBRARY, type: "text/plain" };
+  }
   if (method === "GET" && path.startsWith(`${DOCUMENT(said)}/fonts/`)) return { body: FACE, type: "font/ttf" };
   if (method === "GET" && held && path === `${DOCUMENT(said)}/${NAME}`) return { body: FACE, type: "application/octet-stream" };
   return method === "PUT" ? { status: 204 } : undefined;
@@ -48,16 +51,18 @@ test("a writer's family of the library is fetched once through the server and ke
 
 test("a reader is given the font file the document holds, and the library is asked for nothing", async ({ page }) => {
   const said = styled({ role: "reader" }, LISTED);
-  const asked = await serve(page, said, library(said, true));
+  let listed = 0;
+  const asked = await serve(page, said, library(said, true, () => listed++));
   await expect.poll(() => asked.map((request) => request.path)).toContain(`${DOCUMENT(said)}/${NAME}`);
   expect(faces(asked)).toEqual([]);
-  expect(asked.filter((request) => request.path === "/api/v1/fonts")).toEqual([]);
+  expect(listed).toBe(0);
 });
 
 test("a document that is not trusted has no family fetched for it", async ({ page }) => {
   const said = styled({ trust: "safe" });
-  const asked = await serve(page, said, library(said, false));
+  let listed = 0;
+  const asked = await serve(page, said, library(said, false, () => listed++));
   await page.keyboard.type("Written here.");
-  await expect.poll(() => asked.some((request) => request.path === "/api/v1/fonts")).toBe(true);
+  await expect.poll(() => listed).toBe(1);
   expect(faces(asked)).toEqual([]);
 });

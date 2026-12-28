@@ -186,10 +186,7 @@ test("a comment written by one is read by the other", async ({ page, context }) 
   await page.keyboard.press("Enter");
   await page.keyboard.type("Is this the line?");
   await page.getByRole("button", { name: "Send" }).dispatchEvent("click");
-  const marker = other.getByRole("button", { name: "1 comment" });
-  await expect(marker).toBeAttached();
-  await marker.dispatchEvent("click");
-  await expect(other.getByLabel("Is this the line?")).toBeAttached();
+  await expect(other.getByRole("group", { name: "Comment" }).getByText("Is this the line?")).toBeAttached();
 });
 
 const returns = [

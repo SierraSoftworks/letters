@@ -10,6 +10,9 @@ import { INK, blocks, carry, entry, file, inked, learn, png, rested, texts } fro
 import { album, opened, picture, room, serve } from "./server.js";
 
 const DOCUMENT = `/api/v1/documents/${opened().id}`;
+// Settings is long, and what is clicked must be in view.
+test.use({ viewport: { width: 1280, height: 1600 } });
+
 const TRUST = `${DOCUMENT}/trust`;
 const bar = (page) => page.getByText(/^Safe mode:/);
 
