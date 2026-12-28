@@ -34,11 +34,10 @@ const KEY_ABOUT: &str = "The monthly API credits of a Max, Ultra or Team plan ca
 const CONSOLE: &str = "https://platform.claude.com/settings/keys";
 const PRIVACY: &str = "What you ask about goes to Anthropic with the section it is in, and only when you ask. In a \
                        document with a password it all stays off until you turn it on there.";
-const LOCKED: &str = "The writing assistant is off, because this document has a password. Turned on here, it \
-                      sends text to Anthropic when you ask for something.";
+const LOCKED: &str = "Password protected document: keep AI off to prevent accidental sharing of sensitive content?";
 /// The same where the window is narrower than that takes, with the answers beside it.
-const LOCKED_SHORT: &str = "Use AI here? It sends text to Anthropic.";
-const LOCKED_ROOM: f32 = 1190.0;
+const LOCKED_SHORT: &str = "Password protected: keep AI off?";
+const LOCKED_ROOM: f32 = 880.0;
 
 /// The assistant as the shell has it, for `Window::set_assistant`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,9 +141,11 @@ impl Assisting {
             return None;
         }
         let answer = |says: &str, on| Button::new(says).small().on_press(Message::Settings(Setting::Here(on)));
+        // The answer that lets the text out is the one to stop at.
+        let (off, on) = (answer("Keep it off", false), answer("Turn AI on", true).danger());
         let says = if window < LOCKED_ROOM { LOCKED_SHORT } else { LOCKED };
         let banner = Banner::new(says).tone(Tone::Warn).icon(icon::LOCK);
-        Some(banner.action(answer("Turn it on here", true)).action(answer("Keep it off", false)).into())
+        Some(banner.action(off).action(on).into())
     }
 
     /// The assistant's part of the Settings dialog, on a shell that has one: the switch, and once that is on

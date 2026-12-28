@@ -47,7 +47,7 @@ fn nothing_of_it_shows_until_it_is_switched_on() {
     let mut window = window(false, connected());
     window.ui().set_assistant_here(Here { password: true, ..Here::default() });
     assert!(!offered(&mut window));
-    assert!(!shows(&mut window, Role::Button, "Turn it on here"));
+    assert!(!shows(&mut window, Role::Button, "Turn AI on"));
     window.key("Mod+Shift+P").type_text("ask");
     assert!(!shows(&mut window, Role::ListBoxOption, "Ask"), "the palette does not list it");
     window.key("Escape").key("Mod+,");
@@ -114,7 +114,7 @@ fn the_models_are_asked_for_when_they_are_about_to_be_offered() {
 
 #[test]
 fn a_document_with_a_password_keeps_it_out_until_the_person_lets_it_in() {
-    for (says, on) in [("Turn it on here", true), ("Keep it off", false)] {
+    for (says, on) in [("Turn AI on", true), ("Keep it off", false)] {
         let mut window = window(true, connected());
         window.ui().set_protected(Some(true));
         assert!(!offered(&mut window));
@@ -136,7 +136,7 @@ fn a_server_s_owner_can_rule_it_out() {
     let ruled_out = Here { ruled_out: Some("Moreau".into()), password: true, answer: None };
     window.ui().set_assistant_here(ruled_out);
     assert!(!offered(&mut window));
-    assert!(!shows(&mut window, Role::Button, "Turn it on here"), "there is nothing to ask");
+    assert!(!shows(&mut window, Role::Button, "Turn AI on"), "there is nothing to ask");
     window.key("Mod+,");
     assert!(!shows(&mut window, Role::Switch, "In this document"));
 }
