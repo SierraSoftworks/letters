@@ -3876,6 +3876,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "letters-api",
+ "letters-assist",
  "letters-convert",
  "letters-editor",
  "letters-fonts",

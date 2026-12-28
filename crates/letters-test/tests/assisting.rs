@@ -96,6 +96,23 @@ fn the_model_is_the_most_recent_sonnet_unless_another_is_picked() {
 }
 
 #[test]
+fn the_models_are_asked_for_when_they_are_about_to_be_offered() {
+    let unlisted = Assistant { models: Vec::new(), ..connected() };
+    let cases = [
+        ("a key whose models are not known", true, unlisted.clone(), vec![Request::AssistantModels]),
+        ("models that are known", true, connected(), vec![]),
+        ("no key", true, Assistant::default(), vec![]),
+        ("switched off", false, unlisted, vec![]),
+    ];
+    for (what, on, assistant, expected) in cases {
+        let mut window = window(on, assistant);
+        assert_eq!(asked(&mut window), [], "{what}: nothing is asked before Settings is open");
+        window.key("Mod+,");
+        assert_eq!(asked(&mut window), expected, "{what}");
+    }
+}
+
+#[test]
 fn a_document_with_a_password_keeps_it_out_until_the_person_lets_it_in() {
     for (says, on) in [("Turn it on here", true), ("Keep it off", false)] {
         let mut window = window(true, connected());

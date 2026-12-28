@@ -102,8 +102,13 @@ impl Assisting {
     }
 
     /// Follows what the Settings dialog sent. Returns what it asks of the shell.
-    pub fn asks(&mut self, message: &Setting) -> Option<Request> {
+    pub fn asks(&mut self, message: &Setting, settings: &Settings) -> Option<Request> {
         match message {
+            // The models to pick from are asked for once they are about to be offered, and not before.
+            Setting::Show => {
+                let listed = self.assistant.as_ref().is_some_and(|assistant| !assistant.models.is_empty());
+                (settings.assistant && self.key().is_some() && !listed).then_some(Request::AssistantModels)
+            }
             Setting::Key(typed) => {
                 (self.typed, self.refused) = (typed.clone(), None);
                 None

@@ -923,3 +923,17 @@ async fn a_folder_that_holds_files_that_are_no_documents_stays_out_of_the_trash(
         }
     }
 }
+
+#[tokio::test]
+async fn the_apps_are_told_whether_the_owner_rules_their_assistant_out() {
+    for (name, settings, expected) in [("assistant", "", true), ("no-assistant", "[assistant]\nenabled = false", false)]
+    {
+        let server = Server::set(name, settings);
+        let ben = server.person("ben", &[]);
+        let id = ben.start("home", "", "Plan").await.id.expect("a document has an id");
+
+        let opened: Opened = ben.get(&paths::document(&id)).await.unwrap();
+
+        assert_eq!(opened.assistant, expected, "{settings:?}");
+    }
+}

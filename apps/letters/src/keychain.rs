@@ -1,4 +1,4 @@
-//! A person's sign-in to a Letters server, kept by the system's keychain.
+//! A person's sign-in to a Letters server, kept by the system's keychain, as the writing assistant's key is.
 //!
 //! A sign-in opens every document its person may open on that server. So it is kept where the system
 //! keeps passwords and nowhere else: not in the settings, not in a file of Letters' own, and never in
@@ -27,7 +27,7 @@ pub enum Unkept {
 impl fmt::Display for Unkept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoKeychain => write!(f, "this system has no keychain to keep a sign-in in"),
+            Self::NoKeychain => write!(f, "this system has no keychain"),
             Self::Locked => write!(f, "the system's keychain is locked"),
             Self::Failed(_) => write!(f, "the system's keychain could not be used"),
         }

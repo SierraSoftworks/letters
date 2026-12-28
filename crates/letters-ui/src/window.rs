@@ -3364,7 +3364,7 @@ impl EditorApp {
     /// while another is out, and the one asked for takes its place.
     fn undialog(&mut self) {
         self.dialog.update(Setting::Close, &mut self.settings);
-        self.assisting.asks(&Setting::Close);
+        self.assisting.asks(&Setting::Close, &self.settings);
         self.written = false;
         self.shortcuts = false;
         self.share.close();
@@ -6341,7 +6341,7 @@ impl EditorApp {
                     self.spelling.reworded(None, self.editor.doc(), &mut self.layout);
                 }
                 self.requests.extend(self.dialog.kept.asks(&message));
-                self.requests.extend(self.assisting.asks(&message));
+                self.requests.extend(self.assisting.asks(&message, &self.settings));
                 if self.dialog.update(message, &mut self.settings) {
                     self.tint();
                     self.requests.push(Request::Settings(self.settings.clone()));

@@ -55,6 +55,7 @@ Each `[[space]]` is a folder of documents. There must be at least one.
 | Key | Default | Says |
 | --- | --- | --- |
 | `links.enabled` | `false` | Whether documents can be shared by link. See "Share links" in the Tailscale guide. |
+| `assistant.enabled` | `true` | Whether the apps may offer their writing assistant in documents kept here. Off, they show nothing of it in them. |
 | `trust.sources` | `[]` | Where the server may fetch pictures and link previews from, for everyone. |
 | `telemetry.enabled` | `true` | Whether a release build reports that it runs and which features are used. Nothing of a document, a person or an address is sent. `DO_NOT_TRACK=1` in the environment turns it off too. |
 

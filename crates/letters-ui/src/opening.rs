@@ -111,6 +111,9 @@ pub enum Request {
     /// Try this key with the assistant's service and keep it, in the system's keychain and nowhere else.
     /// Answer with `Window::set_assistant`, or with `Window::refuse_key` when it is not taken.
     ConnectAssistant(Password),
+    /// List the models the assistant's key may use, which are about to be offered. Answer with
+    /// `Window::set_assistant`, and with nothing when they cannot be had.
+    AssistantModels,
     /// Forget the assistant's key. Answer with `Window::set_assistant`, and tell every other window.
     DisconnectAssistant,
     /// The person said whether the assistant may be asked about this document, which has a password. Keep

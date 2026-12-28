@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(default)]
     pub links: Links,
     #[serde(default)]
+    pub assistant: Assistant,
+    #[serde(default)]
     pub telemetry: Telemetry,
 }
 
@@ -158,20 +160,35 @@ pub struct Links {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Assistant {
+    /// Whether the apps may offer their writing assistant in the documents kept here. The server itself
+    /// asks no such service: the apps are told with each document they open, and keep to it.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+impl Default for Assistant {
+    fn default() -> Self {
+        Self { enabled: yes() }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Telemetry {
     /// Whether the server reports how it is used, with nothing of its documents or its people. On unless
     /// the server's owner says no. See `telemetry.rs` for all that is said.
-    #[serde(default = "default_reports")]
+    #[serde(default = "yes")]
     pub enabled: bool,
 }
 
 impl Default for Telemetry {
     fn default() -> Self {
-        Self { enabled: default_reports() }
+        Self { enabled: yes() }
     }
 }
 
-const fn default_reports() -> bool {
+const fn yes() -> bool {
     true
 }
 

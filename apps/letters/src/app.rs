@@ -16,6 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use letters_assist::{Answer, Asked, Model as Assists, Trouble};
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
 use letters_format::{Cost, Key, Lock, Protection, Replica as _, WorkingCopy};
 use letters_frame::Lights;
@@ -28,9 +29,10 @@ use letters_sync::{Local, Progress, Refusal};
 use letters_trust::{FetchError, Gate, HttpsUrl, ImageDecision, Limits, MergeDecision, Origin, Trust, TrustError};
 // The editor's window is the view here, where `Window` is the system's.
 use letters_ui::{
-    Access, Allows, Appearance, Browsed, Chrome, Connection, CopyFormat, Cursor, Edge, FontOffer, Frame, ImportFolder,
-    ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk, MergeFile, Notice, Password, PictureState,
-    Request, SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Unlock, Window as View, tokens,
+    Access, Allows, Appearance, Assistant, Browsed, Chrome, Connection, CopyFormat, Cursor, Edge, FontOffer, Frame,
+    Here, ImportFolder, ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk, MergeFile, Notice,
+    Password, PictureState, Request, SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Unlock, Window as View,
+    tokens,
 };
 use rfd::{FileDialog, MessageDialog, MessageLevel};
 use winit::application::ApplicationHandler;
@@ -43,6 +45,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Theme, Window, WindowAttributes, WindowId};
 
+use crate::assistant::{self, Allowed, Connected};
 use crate::chosen::{self, Chooser, Chosen};
 use crate::chrome::{self, Buttons, Host};
 use crate::cli::{Format, Mode, Options};
@@ -57,7 +60,7 @@ use crate::gpu::Gpu;
 use crate::import::{self, Choices, Plan, Unplanned};
 use crate::input::{self, Composer, Press};
 use crate::journal::{self, Aside, Claim, Journal, Journals};
-use crate::keychain::Keychain;
+use crate::keychain::{Keychain, Unkept};
 use crate::library::{Library, Place, Recent, Refused, UNTITLED, has_content};
 use crate::links::{self, Step};
 use crate::measure::{FIRST_FRAME, Launch, Typing};
@@ -210,6 +213,16 @@ pub enum Event {
     /// The lock a window's document has from now on was made, or none for a password taken off. Else
     /// why not, as the person is to read it.
     Relocked(WindowId, Result<Option<Lock>, String>),
+    /// The keychain had a key for the writing assistant. The flag says that Settings is open, which offers
+    /// the models the key may use.
+    Assistant(Arc<Connected>, bool),
+    /// The models the assistant's key may use.
+    Models(Arc<Connected>, Vec<Assists>),
+    /// The key a window was given was tried with the assistant's service: what it may use, and why it was
+    /// not kept if it was not. Else a sentence on why it is not connected.
+    Connected(WindowId, Result<(Arc<Connected>, Vec<Assists>, Option<Unkept>), String>),
+    /// The assistant answered the question a window gave this number.
+    Answered(WindowId, u64, Result<Answer, Trouble>),
 }
 
 /// A protected document that waits for its password.
@@ -298,6 +311,11 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         seen: Seen::of(&home),
         named: false,
         words: Words::of(&home),
+        allowed: Allowed::of(&home),
+        assistant: None,
+        models: Vec::new(),
+        key_sought: false,
+        asking: Workers::new(4),
         trust: trust::store(&home),
         journals: Journals::of(&home),
         decoder: Decoder::default(),
@@ -549,6 +567,16 @@ struct App {
     /// Whether the account was asked for its name, so that who writes here is as known as it will be.
     named: bool,
     words: Words,
+    /// In which documents with a password the person lets the writing assistant be asked.
+    allowed: Allowed,
+    /// The writing assistant, once it is switched on and there is a key.
+    assistant: Option<Arc<Connected>>,
+    /// The models its key may use, once they were asked for.
+    models: Vec<Assists>,
+    /// Whether the keychain was asked for that key, which happens only with the assistant switched on.
+    key_sought: bool,
+    /// Asks the assistant, for each question on a thread that waits for the answer.
+    asking: Workers,
     trust: Trusted,
     journals: Journals,
     /// Decodes the pictures the windows' pages ask for.
@@ -844,6 +872,8 @@ struct DocWindow {
     saving: Option<(u64, Revision, JoinHandle<Saving>)>,
     save_failed: bool,
 
+    /// Where the person's word on the writing assistant is kept, by document.
+    allowed: Allowed,
     /// Where what the person saw of each document is kept, and what was last kept there of this one.
     seen: Seen,
     marked: Option<Revision>,
@@ -1942,7 +1972,7 @@ impl DocWindow {
             let opened = &mut remote.opened;
             (opened.name, opened.named, opened.space, opened.path) = (now.name, now.named, now.space, now.path);
             // What the person may do holds while there is no line, and says whether they share it.
-            (opened.role, opened.allows) = (now.role, now.allows);
+            (opened.role, opened.allows, opened.assistant) = (now.role, now.allows, now.assistant);
             opens = Some(now.protection.as_ref().and_then(|protection| Protection::from_json(protection).ok()));
             opened.protection = now.protection;
             self.place.call(&remote.opened.name);
@@ -1956,6 +1986,7 @@ impl DocWindow {
                 }
             }
         }
+        self.assist();
         let remote = self.remote.as_mut()?;
         if let Some(shelves) = placed.shelves.filter(|shelves| *shelves != remote.shelves) {
             remote.shelves = shelves;
@@ -2564,6 +2595,28 @@ impl DocWindow {
         let theirs = |remote: &Remote| remote.opened.space.is_some() && remote.opened.role.edits();
         let may = self.keeps && self.id.is_some() && self.remote.as_ref().is_none_or(theirs);
         self.view.set_protected(may.then_some(self.lock.is_some()));
+        self.assist();
+    }
+
+    /// Says how the document stands to the writing assistant: whether its server's owner rules that out,
+    /// whether it has a password, and what the person said of it then.
+    fn assist(&mut self) {
+        let ruled = self.remote.as_ref().filter(|remote| !remote.opened.assistant);
+        let here = match &self.id {
+            Some(id) => Here {
+                ruled_out: ruled.map(|remote| remote.host.clone()),
+                password: self.lock.is_some(),
+                answer: self.allowed.said(id),
+            },
+            // Until the history is read it is not known which document this is, so nothing is asked of the
+            // person that they may have answered before.
+            None => Here {
+                ruled_out: ruled.map(|remote| remote.host.clone()),
+                password: self.file_key.is_some(),
+                answer: Some(false),
+            },
+        };
+        self.view.set_assistant_here(here);
     }
 
     /// Starts making the lock the document has from now on, off this thread: one for `password`, or
@@ -2753,6 +2806,7 @@ impl App {
             changed: None,
             outdated: false,
             seen: self.seen.clone(),
+            allowed: self.allowed.clone(),
             marked: None,
             telling: Telling::default(),
             last_seen: None,
@@ -2806,6 +2860,8 @@ impl App {
         }
         window.view.set_account_name(self.account.as_deref());
         window.view.set_languages(&self.languages);
+        window.view.set_assistant(Some(self.assistant()));
+        window.assist();
         if !window.place.naming() {
             window.view.set_document_name(&window.place.name());
         }
@@ -3109,6 +3165,16 @@ impl App {
                         _ => Sharing::Look,
                     });
                 }
+                Request::ConnectAssistant(key) => self.connect_assistant(id, key),
+                Request::AssistantModels => self.list_models(),
+                Request::DisconnectAssistant => self.disconnect_assistant(id),
+                Request::AssistantHere(allowed) => {
+                    let window = self.windows.get(&id);
+                    if let Some(document) = window.and_then(|window| window.id.as_deref()) {
+                        self.allowed.say(document, allowed);
+                    }
+                }
+                Request::Ask { number, asked } => self.ask_assistant(id, number, asked),
                 Request::SetPassword { current, password } => {
                     if let Some(window) = self.windows.get_mut(&id) {
                         window.protect(current, password, &self.proxy);
@@ -3180,12 +3246,99 @@ impl App {
         self.settings = settings;
         let writer = self.settings.name.as_deref().or(self.account.as_deref());
         self.windows.values_mut().for_each(|window| window.follow(&self.settings, writer));
+        // Switched on, the assistant's key is wanted, and with Settings open its models are too.
+        self.seek_assistant(true);
         if let (Err(error), Some(window)) = (kept, self.windows.get(&id)) {
             window.alert(&format!(
                 "Your settings could not be kept in ~/.letters{}. They will last only until Letters closes.",
                 files::because(&error)
             ));
         }
+    }
+
+    /// What a window is told of the writing assistant.
+    fn assistant(&self) -> Assistant {
+        self.assistant.as_ref().map(|connected| connected.shown(&self.models)).unwrap_or_default()
+    }
+
+    fn tell_assistant(&mut self) {
+        let assistant = self.assistant();
+        for window in self.windows.values_mut() {
+            window.view.set_assistant(Some(assistant.clone()));
+            window.window.request_redraw();
+        }
+    }
+
+    /// Looks for the assistant's key in the keychain, once and only if the person switched the assistant on.
+    /// `listing` asks which models it may use as well.
+    fn seek_assistant(&mut self, listing: bool) {
+        if !self.settings.assistant || self.typing.is_some() || std::mem::replace(&mut self.key_sought, true) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        self.asking.run(move || {
+            let kept = Keychain::system().and_then(|keychain| assistant::kept(&keychain));
+            let kept = kept.unwrap_or_else(|unkept| {
+                eprintln!("letters: the writing assistant's key could not be read: {unkept}");
+                None
+            });
+            if let Some(connected) = kept.and_then(|key| Connected::new(&key).ok()) {
+                let _ = proxy.send_event(Event::Assistant(Arc::new(connected), listing));
+            }
+        });
+    }
+
+    /// Tries `key` with the assistant's service, and keeps it if it works.
+    fn connect_assistant(&mut self, id: WindowId, key: Password) {
+        let proxy = self.proxy.clone();
+        self.asking.run(move || {
+            let tried = Connected::new(key.expose()).and_then(|connected| {
+                let models = connected.models()?;
+                let kept = Keychain::system().and_then(|keychain| assistant::keep(&keychain, key.expose()));
+                Ok((Arc::new(connected), models, kept.err()))
+            });
+            let _ = proxy.send_event(Event::Connected(id, tried.map_err(assistant::refusal)));
+        });
+    }
+
+    /// Asks which models the key may use. Without an answer the window goes on offering the usual one.
+    fn list_models(&mut self) {
+        let Some(connected) = self.assistant.clone() else { return };
+        let proxy = self.proxy.clone();
+        self.asking.run(move || {
+            if let Ok(models) = connected.models() {
+                let _ = proxy.send_event(Event::Models(connected, models));
+            }
+        });
+    }
+
+    /// Forgets the assistant's key, in every window.
+    fn disconnect_assistant(&mut self, id: WindowId) {
+        (self.assistant, self.models) = (None, Vec::new());
+        self.tell_assistant();
+        let forgotten = match Keychain::system() {
+            // With no keychain, none was kept.
+            Err(Unkept::NoKeychain) => Ok(()),
+            keychain => keychain.and_then(|keychain| assistant::forget(&keychain)),
+        };
+        if let (Err(error), Some(window)) = (forgotten, self.windows.get(&id)) {
+            window.alert(&format!("Your API key is no longer used, but it could not be removed: {error}."));
+        }
+    }
+
+    /// Asks the assistant what a window's author asked. The answer arrives as an event.
+    fn ask_assistant(&mut self, id: WindowId, number: u64, asked: Asked) {
+        let Some(connected) = self.assistant.clone() else {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.view.answer(number, Err(Trouble::Key));
+            }
+            return;
+        };
+        let (proxy, model) = (self.proxy.clone(), self.settings.model.clone());
+        self.asking.run(move || {
+            let answer = connected.ask(model.as_deref(), &asked);
+            let _ = proxy.send_event(Event::Answered(id, number, answer));
+        });
     }
 
     /// Follows the person's word on usage reports in every window, and keeps it for the next launch. A
@@ -5064,6 +5217,8 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.servers_told = true;
                 self.tell_servers(now);
+                // The writing assistant's key is in the keychain too, and is wanted only if that is on.
+                self.seek_assistant(false);
                 // An Open that waited for this is done now, unless the person went on to something else.
                 if let Some((id, landing)) = self.open_asked.take()
                     && let Some(window) = self.windows.get_mut(&id).filter(|window| window.view.landing() == landing)
@@ -5215,6 +5370,44 @@ impl ApplicationHandler<Event> for App {
                     None => window.view.set_image(&name, None),
                 }
                 window.sync(now);
+            }
+            Event::Assistant(connected, listing) => {
+                // One that was connected by hand in the meantime stands.
+                if self.assistant.is_none() {
+                    self.assistant = Some(connected);
+                    self.tell_assistant();
+                    if listing {
+                        self.list_models();
+                    }
+                }
+            }
+            Event::Models(connected, models) => {
+                // Those of a key that was let go in the meantime are nobody's.
+                if self.assistant.as_ref().is_some_and(|ours| Arc::ptr_eq(ours, &connected)) {
+                    self.models = models;
+                    self.tell_assistant();
+                }
+            }
+            Event::Connected(id, Ok((connected, models, unkept))) => {
+                (self.assistant, self.models) = (Some(connected), models);
+                self.tell_assistant();
+                if let (Some(unkept), Some(window)) = (unkept, self.windows.get(&id)) {
+                    window.alert(&format!(
+                        "Your API key could not be kept, because {unkept}. It will last only until Letters closes."
+                    ));
+                }
+            }
+            Event::Connected(id, Err(why)) => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.refuse_key(&why);
+                    window.sync(now);
+                }
+            }
+            Event::Answered(id, number, answer) => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.answer(number, answer);
+                    window.sync(now);
+                }
             }
             Event::Previewed(id, url, found) => {
                 if let Some(window) = self.windows.get_mut(&id) {

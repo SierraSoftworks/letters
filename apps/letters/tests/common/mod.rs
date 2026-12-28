@@ -3,6 +3,12 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
 use letters::files::{self, Home, Opened, Working};
 use letters::platform;
 use letters_format::{Saved, WorkingCopy};
@@ -109,7 +115,7 @@ impl Drop for Scratch {
 
 /// What a server on this machine needs to answer over TLS as `localhost`, and the certificate it shows,
 /// which nobody but a test trusts.
-pub fn tls() -> (std::sync::Arc<rustls::ServerConfig>, Vec<u8>) {
+pub fn tls() -> (Arc<rustls::ServerConfig>, Vec<u8>) {
     let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let certificate = made.cert.der().to_vec();
     let key = rustls::pki_types::PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
@@ -121,4 +127,70 @@ pub fn tls() -> (std::sync::Arc<rustls::ServerConfig>, Vec<u8>) {
         .with_single_cert(vec![rustls::pki_types::CertificateDer::from(certificate.clone())], key)
         .unwrap();
     (std::sync::Arc::new(config), certificate)
+}
+
+/// One request, as the server heard it.
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    /// Such as `GET /api/v1/server`.
+    pub line: String,
+    /// The headers, each name in lower case.
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl Asked {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", String::as_str)
+    }
+}
+
+/// What the server says back: a status line's end, headers and a body.
+pub struct Answer(pub &'static str, pub &'static str, pub Vec<u8>);
+
+/// Answers over HTTPS as `localhost` on this machine, until the test ends. Returns the port, the certificate
+/// it shows, which nobody but a test trusts, and all it is asked.
+pub fn serve(mut answer: impl FnMut(&Asked) -> Answer + Send + 'static) -> (u16, Vec<u8>, Arc<Mutex<Vec<Asked>>>) {
+    let (config, certificate) = tls();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = asked.clone();
+    thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let Ok(connection) = rustls::ServerConnection::new(config.clone()) else { continue };
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            // A client that does not believe the certificate asks nothing.
+            let Some(request) = hear(&mut stream) else { continue };
+            let Answer(status, headers, body) = answer(&request);
+            heard.lock().unwrap().push(request);
+            let head =
+                format!("HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+        }
+    });
+    (port, certificate, asked)
+}
+
+/// Reads one request: its line, its headers and as much body as it says it has.
+fn hear(stream: &mut impl Read) -> Option<Asked> {
+    let (mut head, mut byte) = (Vec::new(), [0]);
+    while !head.ends_with(b"\r\n\r\n") {
+        if !matches!(stream.read(&mut byte), Ok(1)) {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut lines = head.lines();
+    let line = lines.next()?.rsplit_once(' ')?.0.to_owned();
+    let headers: HashMap<String, String> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let mut body = vec![0; headers.get("content-length").and_then(|length| length.parse().ok()).unwrap_or(0)];
+    stream.read_exact(&mut body).ok()?;
+    Some(Asked { line, headers, body })
 }

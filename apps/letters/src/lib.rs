@@ -19,6 +19,7 @@
 //! - [`strangers`] tries a history from elsewhere in a process of its own, where a panic ends nothing.
 
 pub mod app;
+pub mod assistant;
 pub mod baseline;
 pub mod chosen;
 pub mod chrome;
@@ -45,6 +46,7 @@ pub mod pictures;
 pub mod platform;
 pub mod present;
 pub mod printing;
+pub mod remembered;
 pub mod remote;
 pub mod seen;
 pub mod server;

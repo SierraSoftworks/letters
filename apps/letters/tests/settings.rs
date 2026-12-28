@@ -14,6 +14,8 @@ fn chosen() -> Settings {
         zoom: Some(150),
         page_width: PageWidth::Wide,
         hide_stats: true,
+        assistant: true,
+        model: Some("claude-opus-9".into()),
     }
 }
 
@@ -27,7 +29,7 @@ fn a_settings_file_says_what_was_set() {
         ("[appearance]\ntheme = \"light\"\n", Settings { appearance: Appearance::Light, ..nothing.clone() }),
         ("[appearance]\naccent = \"#1F8A5B\"\n", Settings { accent: Some([0x1f, 0x8a, 0x5b]), ..nothing.clone() }),
         (
-            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\nzoom = 150\npage_width = \"wide\"\nstats = false\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n",
+            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\nzoom = 150\npage_width = \"wide\"\nstats = false\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n\n[assistant]\nenabled = true\nmodel = \"claude-opus-9\"\n",
             chosen(),
         ),
         (
@@ -37,6 +39,8 @@ fn a_settings_file_says_what_was_set() {
         ("[appearance]\npage_width = \"full\"\n", Settings { page_width: PageWidth::Full, ..nothing.clone() }),
         ("[appearance]\nstats = false\n", Settings { hide_stats: true, ..nothing.clone() }),
         ("[appearance]\nstats = true\n", nothing.clone()),
+        ("[assistant]\nenabled = false\n", nothing.clone()),
+        ("[assistant]\nenabled = \"yes\"\n", nothing.clone()),
         // What makes no sense is as if it had never been set.
         ("[appearance]\nstats = \"off\"\n", nothing.clone()),
         ("[appearance]\nzoom = \"large\"\npage_width = 3\n", nothing.clone()),

@@ -212,6 +212,10 @@ pub struct Opened {
     /// shows its visitor the page to read, and refuses them the socket.
     #[serde(default, skip_serializing_if = "no")]
     pub by_link: bool,
+    /// Whether the server's owner lets a shell use its writing assistant in the documents kept here. Where
+    /// they do not, a shell shows nothing of the assistant in this one and sends nothing of it to a service.
+    #[serde(default = "yes")]
+    pub assistant: bool,
     /// The revision the person last read the document up to, on whatever device, as a shell said it at
     /// [`paths::seen`](crate::paths::seen). None on a first visit, and for a link's own visitor, who has
     /// no account to keep it by.
