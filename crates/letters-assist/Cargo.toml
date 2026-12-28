@@ -12,11 +12,12 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Claude through Anthropic's API. For the shell that makes the calls: the window needs only the words.
-anthropic = ["dep:anthropic", "dep:serde", "dep:serde_json", "dep:image", "dep:letters-fonts", "dep:letters-render", "dep:pulldown-cmark", "dep:resvg", "dep:skrifa"]
+# The services themselves. For the shell that makes the calls: the window needs only the words.
+services = ["dep:anthropic", "dep:base64", "dep:serde", "dep:serde_json", "dep:image", "dep:letters-fonts", "dep:letters-render", "dep:pulldown-cmark", "dep:resvg", "dep:skrifa"]
 
 [dependencies]
 anthropic = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 letters-fonts = { workspace = true, optional = true }
 letters-render = { workspace = true, optional = true }
@@ -32,4 +33,8 @@ pollster.workspace = true
 
 [[test]]
 name = "anthropic"
-required-features = ["anthropic"]
+required-features = ["services"]
+
+[[test]]
+name = "elsewhere"
+required-features = ["services"]

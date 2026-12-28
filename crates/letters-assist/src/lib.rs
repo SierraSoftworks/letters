@@ -5,24 +5,38 @@
 //! - [`Talk`] is what a chat about the whole document is asked, and [`Reply`] what came back: words, and
 //!   [`Change`]s to it, which are for the window to show and for the author to take.
 //! - [`Prompt`] asks for a passage of the document, and [`Piece`] is what was written, with its pictures.
-//! - [`Service`] is anything that answers. `anthropic::Claude` is the first, behind the `anthropic` feature.
+//! - [`Service`] is anything that answers, and [`Provider`] which one the author chose. `anthropic::Claude` is
+//!   Claude, and `elsewhere::Elsewhere` every other one, both behind the `services` feature.
+//! - [`Able`] is what a model can be asked for, since not every one can do all of it.
 //! - [`Trouble`] is why there is no answer, in a sentence for the author.
 //!
 //! Nothing here opens a socket or holds a key for longer than a call: the shell lends both.
 
 use std::fmt;
 
-#[cfg(feature = "anthropic")]
+mod able;
+#[cfg(feature = "services")]
 pub mod anthropic;
-#[cfg(feature = "anthropic")]
+#[cfg(feature = "services")]
+mod brief;
+#[cfg(feature = "services")]
 mod desk;
-#[cfg(feature = "anthropic")]
+#[cfg(feature = "services")]
 mod drawing;
+#[cfg(feature = "services")]
+pub mod elsewhere;
+mod names;
 mod piece;
-#[cfg(feature = "anthropic")]
+#[cfg(feature = "services")]
 mod studio;
 mod talk;
+#[cfg(feature = "services")]
+mod work;
 
+#[cfg(feature = "services")]
+pub use ::anthropic::transport;
+pub use able::Able;
+pub use names::{NAMES, Provider, called};
 pub use piece::{Picture, Piece, Prompt};
 pub use talk::{Change, Passage, Read, Reply, Talk, Turn};
 
@@ -80,6 +94,9 @@ pub trait Service {
     /// The models the author may pick from, the newest first. Asking for them also proves the key.
     fn models(&self) -> impl Future<Output = Result<Vec<Model>, Trouble>>;
 
+    /// What the model of this id can be asked for, which may take a short trial.
+    fn able(&self, model: &str) -> impl Future<Output = Result<Able, Trouble>>;
+
     /// Answers `asked` with the model `chosen` names, or with the most recent of the usual class.
     fn ask(&self, chosen: Option<&str>, asked: &Asked) -> impl Future<Output = Result<Answer, Trouble>>;
 
@@ -113,6 +130,8 @@ pub enum Trouble {
     /// Too much is being asked of the service right now.
     Busy,
     Unreachable,
+    /// The service is to run on this computer or near it, and nothing answers there.
+    Asleep,
     Slow,
     /// The service will not answer this.
     Declined,
@@ -127,11 +146,12 @@ pub enum Trouble {
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Key => "The API key was not accepted. Connect another one in Settings.",
-            Self::Credit => "The API key's account has no credit left, or has reached its spending limit.",
-            Self::Model => "The API key cannot use this model. Choose another one in Settings.",
+            Self::Key => "Your AI service did not accept the key. Connect it again in Settings.",
+            Self::Credit => "Your account with the AI service has no credit left, or has reached its spending limit.",
+            Self::Model => "Your AI service cannot use this model. Choose another one in Settings.",
             Self::Busy => "The assistant is busy. Try again in a minute.",
             Self::Unreachable => "The assistant could not be reached. Check the internet connection.",
+            Self::Asleep => "Nothing answers at the address of your AI service. Check that it is running.",
             Self::Slow => "The assistant took too long to answer. Try again.",
             Self::Declined => "The assistant declined to answer this question.",
             Self::TooLong => "This passage is too long to ask about at once. Select a shorter one.",

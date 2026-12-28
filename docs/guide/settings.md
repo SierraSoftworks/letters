@@ -18,6 +18,9 @@ language = "en-GB"
 
 [assistant]
 enabled = true       # Left out, the writing assistant is off.
+service = "other"    # Or "openrouter", "openai" or "lmstudio". Left out, Anthropic's Claude.
+address = "http://localhost:11434"  # Where the "other" service answers.
+model = "qwen4:30b"  # Left out, the most recent Claude Sonnet, or Sol at OpenAI.
 
 [updates]
 check = false
@@ -44,20 +47,27 @@ enabled = false
 
 ## Writing assistant
 
-Off until you turn it on, in the desktop app. The document's history says what Claude wrote, and what it wrote
-can be taken out again.
+Off until you turn it on, in the desktop app. The document's history signs what it wrote with the name of the
+model, such as Claude, and what it wrote can be taken out again.
 
 - **Ask.** Select a passage and press Ask. A wording it offers goes in only when you choose it.
 - **Chat.** The button under the page opens a chat about the whole document. Its changes wait until you approve
   them, one by one. With Auto-Approve on they go straight onto the page. Chats are kept until you close the
   document.
 - **AI block.** Type `/ai` on an empty line and say what should go there: text, a table, a drawing or a
-  chart. A sparkle beside it marks what Claude wrote for everyone who edits the document, and keeps the prompt.
+  chart. A sparkle beside it marks what AI wrote for everyone who edits the document, and keeps the prompt.
   Rest on it to edit the prompt and generate the block again, or to turn it into plain content.
-- **Key.** It uses your own Anthropic API key, which the system's keychain keeps.
-- **`model`.** Left out, the most recent Sonnet your key can use.
+- **`service`.** Who answers. Claude and OpenAI take an API key of your own, and OpenRouter gives Letters one
+  when you sign in there. The system's keychain keeps it. LM Studio needs no key.
+- **`address`.** For any other service that works as Anthropic's or OpenAI's API does, such as Ollama,
+  llama.cpp or vLLM. Plain `http` is only for this computer and your own network.
+- **`model`.** Left out, the most recent Claude Sonnet, or Sol at OpenAI. Of your own models, the one that is
+  loaded.
+- **What a model can do.** Outside Anthropic a model is first tried with one small edit of a sample text. One
+  that cannot use tools only answers about a passage, and one that gets the edit wrong has every change
+  approved by you. The drawings, charts and pictures it can make are listed in Settings.
 - **What is sent.** Your question, with the passage and the section around it, or for a chat or a block what
-  Claude looks up in the document. Nothing is sent before you ask, and your comments and the history never
+  the model looks up in the document. Nothing is sent before you ask, and your comments and the history never
   are. In a document with a password it stays off until you turn it on there. The owner of a server can turn
   it off for every document kept on it.
 

@@ -9,10 +9,11 @@ use std::rc::Rc;
 
 use accesskit::{ActionRequest, Toggled};
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use letters_assist::{Able, Model};
 use letters_editor::{Clip, Editor, InputEvent, Key, KeyEvent, Modifiers, Picture, Platform};
 use letters_model::{Document, Pos, ReplicaId, Selection};
 use letters_render::{DisplayList, Point, Rect, Size};
-use letters_ui::{App, EditorApp, FixedShaper, Keys, LinkPreviewFound, Ui, Window};
+use letters_ui::{App, Assistant, EditorApp, FixedShaper, Keys, LinkPreviewFound, Ui, Window};
 
 pub use letters_ui::Role;
 
@@ -56,6 +57,14 @@ impl Platform for TestPlatform {
     fn learn_word(&mut self, word: &str) {
         self.learned.push(word.to_owned());
     }
+}
+
+/// The writing assistant as a shell has it that is connected to Claude.
+pub fn assistant() -> Assistant {
+    let model = |id: &str, name: &str, usual| Model { id: id.into(), name: name.into(), usual };
+    let models =
+        vec![model("claude-opus-5-6", "Claude Opus 5.6", false), model("claude-sonnet-5-6", "Claude Sonnet 5.6", true)];
+    Assistant { connected: true, key: Some("4Zwk".into()), models, able: Some(Ok(Able::ALL)) }
 }
 
 /// A control as assistive technology sees it.

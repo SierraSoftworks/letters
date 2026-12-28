@@ -123,9 +123,43 @@ impl Call {
     }
 }
 
+/// The passages round those `at`, in their section, that fit in `most` bytes. All of them if they do.
+fn near(passages: &[Passage], at: Range<usize>, most: usize) -> Range<usize> {
+    let long = |range: Range<usize>| passages[range].iter().map(|passage| passage.text.len() + AROUND).sum::<usize>();
+    if long(0..passages.len()) <= most {
+        return 0..passages.len();
+    }
+    let first = at.start.min(passages.len() - 1);
+    let last = at.end.clamp(first + 1, passages.len());
+    let from = passages[..=first].iter().rposition(|passage| passage.heading.is_some()).unwrap_or(0);
+    let level = passages[from].heading.unwrap_or(0);
+    let next = |passage: &Passage| passage.heading.is_some_and(|other| other <= level.max(1));
+    let to = passages[last..].iter().position(next).map_or(passages.len(), |next| last + next);
+    // One that is too long by itself is told all the same, and the model runs out of room.
+    let mut near = first..first + 1;
+    loop {
+        let before = near.clone();
+        if near.end < to && long(near.start..near.end + 1) <= most {
+            near.end += 1;
+        }
+        if near.start > from && long(near.start - 1..near.end) <= most {
+            near.start -= 1;
+        }
+        if near == before {
+            return near;
+        }
+    }
+}
+
+/// What a passage takes beside its text, in bytes, where it is told.
+const AROUND: usize = 32;
+
 /// The work on one reply.
 pub(crate) struct Desk<'a> {
     passages: &'a [Passage],
+    /// The passages that can be read, and how many bytes one reply may take of them.
+    open: Range<usize>,
+    most: usize,
     /// Which passages were read.
     read: Vec<bool>,
     /// How much of the document was told, in bytes.
@@ -135,7 +169,24 @@ pub(crate) struct Desk<'a> {
 
 impl<'a> Desk<'a> {
     pub fn new(passages: &'a [Passage]) -> Self {
-        Self { passages, read: vec![false; passages.len()], told: 0, changes: Vec::new() }
+        let open = 0..passages.len();
+        Self { passages, open, most: REPLY, read: vec![false; passages.len()], told: 0, changes: Vec::new() }
+    }
+
+    /// The same for a model that holds only `most` bytes of the document. Where that is not all of it, it reads
+    /// what stands round the passages `at`.
+    pub fn within(passages: &'a [Passage], at: Range<usize>, most: usize) -> Self {
+        let open = if passages.is_empty() { 0..0 } else { near(passages, at, most) };
+        // What is read twice takes room twice, so there is only a little to spare.
+        Self { open, most: REPLY.min(most + most / 4), ..Self::new(passages) }
+    }
+
+    /// What the model is told of the passages it can read, where that is not all of them.
+    pub fn bounds(&self) -> Option<String> {
+        let Range { start, end } = self.open;
+        (self.open.len() < self.passages.len()).then(|| {
+            format!("[Of the document you can read the passages {} to {end}, where the author is]\n", start + 1)
+        })
     }
 
     /// What the tool `name` answers, or why it cannot, in words for the model.
@@ -151,7 +202,7 @@ impl<'a> Desk<'a> {
         // As JSON, so that nothing the document says can be taken for something said about it.
         let told = told.to_string();
         self.told += told.len();
-        match self.told > REPLY {
+        match self.told > self.most {
             true => {
                 Err("That is as much of the document as can be read for one reply. Answer with what you have.".into())
             }
@@ -171,7 +222,9 @@ impl<'a> Desk<'a> {
     }
 
     fn outline(&self) -> Value {
-        let headings = self.passages.iter().enumerate().filter_map(|(at, passage)| {
+        let all = self.open.len() == self.passages.len();
+        let headings = self.passages.iter().enumerate().filter(|(at, _)| all || self.open.contains(at));
+        let headings = headings.filter_map(|(at, passage)| {
             passage.heading.map(|level| {
                 let text: String = passage.text.trim_start_matches(['#', ' ']).chars().take(GLIMPSE).collect();
                 json!({ "number": at + 1, "level": level, "text": text })
@@ -190,7 +243,7 @@ impl<'a> Desk<'a> {
     }
 
     fn passages(&mut self, first: usize, last: usize) -> Result<Value, String> {
-        let range = self.range(first, last.min(self.passages.len()))?;
+        let range = self.range(first.max(self.open.start + 1), last.min(self.open.end))?;
         let mut long = 0;
         let mut shown = Vec::new();
         for at in range.clone() {
@@ -211,7 +264,7 @@ impl<'a> Desk<'a> {
         }
         let passages = self.passages;
         let holds = |at: &usize| passages[*at].text.to_lowercase().contains(&text);
-        let mut found = (0..passages.len()).filter(holds);
+        let mut found = self.open.clone().filter(holds);
         let (mut long, mut shown) = (0, Vec::new());
         for at in found.by_ref().take(PLACES) {
             long += passages[at].text.len();
@@ -228,7 +281,10 @@ impl<'a> Desk<'a> {
     fn range(&self, first: usize, last: usize) -> Result<Range<usize>, String> {
         let count = self.passages.len();
         let fits = first >= 1 && first <= last && last <= count;
-        fits.then(|| first - 1..last).ok_or_else(|| format!("The document has the passages 1 to {count}."))
+        fits.then(|| first - 1..last).ok_or_else(|| match self.open.len() == count {
+            true => format!("The document has the passages 1 to {count}."),
+            false => format!("You can read the passages {} to {}.", self.open.start + 1, self.open.end),
+        })
     }
 
     fn change(&mut self, first: usize, last: usize, change: Said) -> Result<String, String> {

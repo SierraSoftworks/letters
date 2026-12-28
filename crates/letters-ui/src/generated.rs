@@ -5,7 +5,7 @@ use accesskit::Role;
 use letters_model::{BlockId, Generated};
 use letters_render::{Rect, Size};
 
-use crate::asking::{self, CLAY};
+use crate::asking::{self, CLAY, Who};
 use crate::color::{blend, fade};
 use crate::element::Element;
 use crate::icon;
@@ -82,10 +82,10 @@ fn asked(made: &Generated, now: &str) -> String {
 /// the block again.
 fn card(id: &BlockId, made: &Generated, now: &str, shows: Option<OnCard>) -> Popover<Message> {
     let strong = TEXT.weight(600);
-    let (face, assistant) = match made.assistant.trim() {
-        asking::NAME => (asking::face(), asking::NAME),
-        "" => (Element::icon(icon::SPARKLE, 18.0).fg(CLAY), "AI"),
-        other => (Element::icon(icon::SPARKLE, 18.0).fg(CLAY), other),
+    let assistant = Some(made.assistant.trim()).filter(|name| !name.is_empty()).unwrap_or(Who::default().name());
+    let face = match Who::named(assistant).filter(|who| *who != Who::default()) {
+        Some(who) => asking::face(who),
+        None => Element::icon(icon::SPARKLE, 18.0).fg(CLAY),
     };
     let head = Element::row()
         .align(Align::Center)

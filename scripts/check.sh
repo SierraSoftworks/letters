@@ -24,7 +24,7 @@ wasm() {
     -p letters-editor -p letters-ui -p letters-convert -p letters-spell -p letters-math -p letters-trust \
     -p letters-api -p letters-sync -p letters-assist -p letters-lookup -p letters-web
   # Its services come with the shell that calls them, and the browser will be one.
-  cargo build --target wasm32-unknown-unknown -p letters-assist --features anthropic
+  cargo build --target wasm32-unknown-unknown -p letters-assist --features services
 }
 
 # The tests `cargo test` leaves out (#[ignore]) because a debug build takes minutes over them, or because

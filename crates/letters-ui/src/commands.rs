@@ -260,7 +260,7 @@ pub(crate) static ENTRIES: [Entry; 118] = [
     entry("Format", "Link", "url address", Act::Link),
     entry("Format", "Comment", "note", Act::Comment),
     entry("Format", "Ask", "assistant claude passage question reword ai", Act::Ask),
-    entry("View", "Chat with Claude", "assistant ai talk review proofread", Act::Chat),
+    entry("View", "Chat with AI", "assistant claude gpt talk review proofread", Act::Chat),
     run("Insert", "Table", "grid", Command::InsertTable { rows: 3, columns: 3 }),
     entry("Insert", "Image", "picture photo figure", Act::Pictures),
     run("Insert", "Callout", "box note", Command::SetBlock(BlockKind::callout(Tone::Info))),

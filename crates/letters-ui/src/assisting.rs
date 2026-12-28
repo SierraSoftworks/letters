@@ -1,13 +1,15 @@
 //! The writing assistant's settings, and whether it may be asked about the document that is open.
 //!
-//! It is off until the person turns it on, and nothing of it shows before that. Then it takes a key, which
-//! the shell keeps and tries: the window hands it on and forgets it. A document with a password keeps the
-//! assistant out until the person lets it in there, and the owner of a server can rule it out for every
-//! document kept there.
+//! It is off until the person turns it on, and nothing of it shows before that. Then they choose the AI
+//! service that answers, and the shell connects it: a key or an address that is typed here is handed on and
+//! forgotten. What the model there can do is tried, and what it cannot is not offered. A document with a
+//! password keeps the assistant out until the person lets it in there, and the owner of a server can rule it
+//! out for every document kept there.
 
 use accesskit::Role;
-use letters_assist::Model;
+use letters_assist::{Able, Model, Provider, Trouble};
 
+use crate::asking::Who;
 use crate::element::{Cursor, Element};
 use crate::icon;
 use crate::opening::Request;
@@ -20,21 +22,38 @@ use crate::widgets::{Banner, Button, Menu, MenuItem, TextField, Tone};
 use crate::window::Message;
 
 const SWITCH: &str = "Writing assistant";
-const SWITCH_DOES: &str = "Ask Claude about a passage, talk with it about the document, or have it write one from \
-                           a prompt. While this is off, Letters shows and sends nothing to do with it.";
+const SWITCH_DOES: &str = "Ask an AI service about a passage, talk with it about the document, or have it write \
+                           a part from a prompt. While this is off, Letters shows and sends nothing to do with it.";
 const HERE: &str = "In this document";
 const HERE_DOES: &str = "It has a password, so the assistant is off in it unless you turn it on here. The \
                          choice is kept on this device.";
 const RULED_OUT: &str = "The owner of this server has switched AI off for every document kept on it. Your \
                          documents elsewhere are not affected.";
-const KEY: &str = "Anthropic API key";
-const KEY_ABOUT: &str = "The monthly API credits of a Max, Ultra or Team plan can pay for it. Your key stays in \
-                         this computer's keychain.";
-/// Where a person makes a key.
-const CONSOLE: &str = "https://platform.claude.com/settings/keys";
-const PRIVACY: &str = "What you ask goes to Anthropic with the passage and the section it is in, or with what Claude \
-                       looks up in the document, and only when you ask. In a document with a password it all stays \
-                       off until you turn it on there.";
+/// Where a person makes a key, what the link there says, and what is worth knowing about the key.
+const CLAUDE_KEY: [&str; 3] = [
+    "https://platform.claude.com/settings/keys",
+    "Make a key in the Claude Console",
+    "The monthly API credits of a Max, Ultra or Team plan can pay for it. Your key stays in this computer's keychain.",
+];
+const OPENAI_KEY: [&str; 3] = [
+    "https://platform.openai.com/api-keys",
+    "Make a key at OpenAI",
+    "It is paid for by itself, and not by a ChatGPT plan. Your key stays in this computer's keychain.",
+];
+const ROUTER_DOES: &str = "Opens your browser. No key to copy, and one account reaches Claude and most other models.";
+const STUDIO_DOES: &str = "Runs on this computer. No account, and nothing leaves it. Start its local server first.";
+const OTHER_DOES: &str = "Ollama, llama.cpp, vLLM, or anything that answers as Anthropic's or OpenAI's API does.";
+/// Where Ollama answers, which is the most common of them.
+const OTHER_EXAMPLE: &str = "http://localhost:11434";
+/// Why a model is offered for less than another.
+const NO_TOOLS: &str = "This model could not use the tools that reading and changing a document takes, so it only \
+                        answers questions about a passage.";
+const NO_ROOM: &str = "This model has too little room for a document, so it only answers questions about a passage. \
+                       Give it a longer context where it runs.";
+const NO_EDITS: &str = "It failed a test edit, so Auto-Approve is off.";
+/// What a page takes of a model's room, in bytes, and as many pages as are not worth a word.
+const PAGE: usize = 3_000;
+const PLENTY: usize = 100;
 const LOCKED: &str = "Password protected document: keep AI off to prevent accidental sharing of sensitive content?";
 /// The same where the window is narrower than that takes, with the answers beside it.
 const LOCKED_SHORT: &str = "Password protected: keep AI off?";
@@ -43,10 +62,14 @@ const LOCKED_ROOM: f32 = 880.0;
 /// The assistant as the shell has it, for `Window::set_assistant`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Assistant {
-    /// The last characters of the key that is connected, which are all the window is told of it.
+    /// Whether the service that the settings name is connected.
+    pub connected: bool,
+    /// The last characters of the key it was given, which are all the window is told of it.
     pub key: Option<String>,
-    /// The models the key may use, the newest first. Empty until the service has said.
+    /// The models the person may use there, the newest first. Empty until the service has said.
     pub models: Vec<Model>,
+    /// What the model in use can do, or why that could not be found out. `None` until it was tried.
+    pub able: Option<Result<Able, Trouble>>,
 }
 
 /// How the document that is open stands to the assistant, for `Window::set_assistant_here`.
@@ -65,40 +88,62 @@ pub(crate) struct Assisting {
     /// `None` on a shell that has no assistant, whose settings then say nothing of one.
     pub assistant: Option<Assistant>,
     pub here: Here,
-    /// The key as it is typed, whether the shell is trying it, and what was wrong with the last one.
+    /// The key and the address as they are typed, whether the shell is trying them, and what was wrong with
+    /// the last ones.
     typed: Password,
+    address: Option<String>,
     busy: bool,
     refused: Option<String>,
 }
 
 impl Assisting {
-    /// Takes what the shell has now. It answers a key that was being tried.
+    /// Takes what the shell has now. It answers a service that was being connected.
     pub fn told(&mut self, assistant: Option<Assistant>) {
         (self.assistant, self.busy) = (assistant, false);
-        if self.key().is_some() {
-            (self.typed, self.refused) = (Password::default(), None);
+        if self.connected() {
+            self.forget();
         }
     }
 
-    /// The key was not taken. It stays in the field, to be mended.
+    /// The service was not connected. What was typed stays in the field, to be mended.
     pub fn refuse(&mut self, why: &str) {
         (self.refused, self.busy) = (Some(why.to_owned()), false);
     }
 
-    fn key(&self) -> Option<&str> {
-        self.assistant.as_ref()?.key.as_deref()
+    fn forget(&mut self) {
+        (self.typed, self.address, self.refused) = (Password::default(), None, None);
+    }
+
+    fn connected(&self) -> bool {
+        self.assistant.as_ref().is_some_and(|assistant| assistant.connected)
+    }
+
+    /// What the model in use can do, once that is known.
+    pub fn able(&self) -> Option<Able> {
+        self.assistant.as_ref()?.able?.ok()
+    }
+
+    /// Who answers there.
+    pub fn who(&self, settings: &Settings) -> Who {
+        let usual = || settings.service.usual().and_then(|(_, name)| Who::named(name));
+        settings.model.as_deref().map(Who::of).or_else(usual).unwrap_or_default()
+    }
+
+    /// Whether what the model can do is still being found out.
+    pub fn tries(&self) -> bool {
+        self.assistant.as_ref().is_some_and(|assistant| assistant.connected && assistant.able.is_none())
     }
 
     /// Whether it may be asked about this document, which has a password when `secret`.
     pub fn may(&self, settings: &Settings, secret: bool) -> bool {
         let locked = (secret || self.here.password) && self.here.answer != Some(true);
-        settings.assistant && self.key().is_some() && self.here.ruled_out.is_none() && !locked
+        settings.assistant && self.connected() && self.here.ruled_out.is_none() && !locked
     }
 
     /// Whether the person is still to say if it may be asked about this document.
     fn waits(&self, settings: &Settings, secret: bool) -> bool {
         let locked = (secret || self.here.password) && self.here.answer.is_none();
-        settings.assistant && self.key().is_some() && self.here.ruled_out.is_none() && locked
+        settings.assistant && self.connected() && self.here.ruled_out.is_none() && locked
     }
 
     /// Follows what the Settings dialog sent. Returns what it asks of the shell.
@@ -106,22 +151,37 @@ impl Assisting {
         match message {
             // The models to pick from are asked for once they are about to be offered, and not before.
             Setting::Show(Section::Assistant) => {
-                let listed = self.assistant.as_ref().is_some_and(|assistant| !assistant.models.is_empty());
-                (settings.assistant && self.key().is_some() && !listed).then_some(Request::AssistantModels)
+                let lacks = |assistant: &Assistant| {
+                    assistant.connected && (assistant.models.is_empty() || matches!(assistant.able, Some(Err(_))))
+                };
+                let lacks = settings.assistant && self.assistant.as_ref().is_some_and(lacks);
+                lacks.then_some(Request::AssistantModels)
+            }
+            // The shell says how the other one stands. Until then it is not connected.
+            Setting::Service(service) if *service != settings.service => {
+                self.forget();
+                self.assistant = self.assistant.take().map(|_| Assistant::default());
+                std::mem::take(&mut self.busy).then_some(Request::CancelAssistant)
+            }
+            // Nor is it known what another model can do.
+            Setting::Model(model) if *model != settings.model && settings.service != Provider::Anthropic => {
+                self.assistant.iter_mut().for_each(|assistant| assistant.able = None);
+                None
             }
             Setting::Key(typed) => {
                 (self.typed, self.refused) = (typed.clone(), None);
                 None
             }
-            Setting::Connect => {
-                let key = self.typed.expose().trim();
-                let ask = !key.is_empty() && !self.busy;
-                ask.then(|| {
-                    let key = Password::new(key);
-                    (self.busy, self.refused) = (true, None);
-                    Request::ConnectAssistant(key)
-                })
+            Setting::Address(typed) => {
+                (self.address, self.refused) = (Some(typed.clone()), None);
+                None
             }
+            Setting::Connect => self.ready(settings).then(|| {
+                (self.busy, self.refused) = (true, None);
+                let address = self.address(settings).trim().to_owned();
+                Request::ConnectAssistant { key: Password::new(self.typed.expose().trim()), address }
+            }),
+            Setting::GiveUp => std::mem::take(&mut self.busy).then_some(Request::CancelAssistant),
             Setting::Disconnect => Some(Request::DisconnectAssistant),
             Setting::Here(on) => {
                 self.here.answer = Some(*on);
@@ -129,11 +189,26 @@ impl Assisting {
             }
             // What was typed and not connected goes with the dialog.
             Setting::Close => {
-                (self.typed, self.refused) = (Password::default(), None);
+                self.forget();
                 None
             }
             _ => None,
         }
+    }
+
+    /// The address in its field: the one that was connected last, until another is typed.
+    fn address<'a>(&'a self, settings: &'a Settings) -> &'a str {
+        self.address.as_deref().or(settings.address.as_deref()).unwrap_or_default()
+    }
+
+    /// Whether there is all it takes to connect the service.
+    fn ready(&self, settings: &Settings) -> bool {
+        let filled = match settings.service {
+            Provider::Anthropic | Provider::OpenAi => !self.typed.expose().trim().is_empty(),
+            Provider::Other => !self.address(settings).trim().is_empty(),
+            Provider::OpenRouter | Provider::LmStudio => true,
+        };
+        filled && !self.busy
     }
 
     /// The bar over a document with a password, which asks whether the assistant may be used in it.
@@ -157,9 +232,14 @@ impl Assisting {
         let mut rows = vec![switch(SWITCH, SWITCH, SWITCH_DOES, on, Setting::Assistant(!on))];
         if on {
             rows.extend(self.here(secret));
-            rows.push(self.keyed());
-            rows.extend(self.key().and_then(|_| model(settings, &assistant.models, width)));
-            let said = Element::paragraph(PRIVACY, quiet()).fg(tokens::FG_MUTED).shrink();
+            rows.push(services(settings.service));
+            if assistant.connected {
+                rows.push(account(settings.service, assistant.key.as_deref()));
+                rows.extend(model(settings, assistant, width));
+            } else {
+                rows.push(self.unconnected(settings));
+            }
+            let said = Element::paragraph(privacy(settings), quiet()).fg(tokens::FG_MUTED).shrink();
             let said = Element::column().padding(Edges::top(tokens::SPACE_XS)).shrink().child(said);
             rows.push(row("Privacy", said, None));
         }
@@ -179,71 +259,205 @@ impl Assisting {
         (secret || self.here.password).then(|| switch(NAME, HERE, HERE_DOES, on, Setting::Here(!on)))
     }
 
-    /// The key: the field that takes one, or the one that is connected and the way to take it out.
-    fn keyed(&self) -> Element<Message> {
-        const NAME: &str = "Anthropic key";
-        let send = |setting: Setting| Message::Settings(setting);
-        if let Some(key) = self.key() {
-            let said = format!("Connected. Key ending in {key}");
-            let said = Element::text(said, TextStyle::control()).shrink().grow(1.0);
-            let remove = Button::new("Remove").on_press(send(Setting::Disconnect));
-            let control = Element::row()
-                .align(Align::Center)
-                .gap(tokens::SPACE_SM)
-                .child(Element::icon(icon::CHECK, 16.0).fg(tokens::OK).decorative())
-                .child(said)
-                .child(Element::from(remove).label("Remove the key"));
-            return row(NAME, control, None);
-        }
-        let field = TextField::new(KEY, self.typed.expose())
-            .masked()
-            .placeholder("sk-ant-...")
-            .invalid(self.refused.is_some())
-            .disabled(self.busy)
-            .on_input(|typed| Message::Settings(Setting::Key(Password::new(typed))))
-            .on_submit(send(Setting::Connect));
-        let idle = self.busy || self.typed.expose().trim().is_empty();
-        let says = if self.busy { "Connecting" } else { "Connect" };
-        let connect = Button::new(says).disabled(idle).on_press(send(Setting::Connect));
-        let control = Element::row().gap(tokens::SPACE_SM).child(Element::from(field).grow(1.0)).child(connect);
+    /// What it takes to connect the service that is chosen, and what was wrong with the last try.
+    fn unconnected(&self, settings: &Settings) -> Element<Message> {
+        let connect = || {
+            let says = if self.busy { "Connecting" } else { "Connect" };
+            Button::new(says).disabled(!self.ready(settings)).on_press(Message::Settings(Setting::Connect))
+        };
+        let beside = |field: TextField<Message>| {
+            Element::row().gap(tokens::SPACE_SM).child(Element::from(field).grow(1.0)).child(connect())
+        };
+        let (name, control, does) = match settings.service {
+            Provider::Anthropic => ("Anthropic key", beside(self.key("Anthropic API key", "sk-ant-...")), None),
+            Provider::OpenAi => ("OpenAI key", beside(self.key("OpenAI API key", "sk-...")), None),
+            Provider::OpenRouter => ("Account", self.sign_in(), Some(ROUTER_DOES)),
+            Provider::LmStudio => (
+                "Address",
+                {
+                    let at = Provider::LmStudio.address().unwrap_or_default();
+                    let at = Element::text(at, TextStyle::control()).shrink().grow(1.0);
+                    Element::row().align(Align::Center).gap(tokens::SPACE_SM).child(at).child(connect())
+                },
+                Some(STUDIO_DOES),
+            ),
+            Provider::Other => (
+                "Address",
+                {
+                    let address = self
+                        .field("Address of the AI service", self.address(settings), |typed| {
+                            Setting::Address(typed.into())
+                        })
+                        .placeholder(OTHER_EXAMPLE);
+                    let key = self.key("Key, if it needs one", "Key, if it needs one");
+                    Element::column().gap(tokens::SPACE_XS).child(Element::from(address)).child(beside(key))
+                },
+                Some(OTHER_DOES),
+            ),
+        };
         let refused = self
             .refused
             .as_deref()
             .map(|why| Element::paragraph(why, quiet()).fg(tokens::DANGER).role(Role::Alert).label(why).shrink());
-        // The address is Letters' own, so the shell opens it without asking whether to trust it.
-        let make = Request::OpenLink { href: CONSOLE.to_owned(), confirmed: true };
-        let says = "Make a key in the Claude Console";
-        let make = Element::row()
-            .radius(tokens::RADIUS_SM)
-            .ring(Ring::Outline(2.0))
-            .cursor(Cursor::Pointer)
-            .fg(tokens::ACCENT_TEXT)
-            .role(Role::Link)
-            .label(says)
-            .on_press(Message::Ask(make))
-            .child(Element::text(says, quiet()));
-        let make = Element::row().justify(Justify::Start).child(make);
-        let about = Element::paragraph(KEY_ABOUT, quiet()).fg(tokens::FG_MUTED).shrink();
-        let about = Element::column().shrink().child(make).child(about);
-        let control = Element::column().gap(tokens::SPACE_XS).shrink().child(control).children(refused).child(about);
-        row(NAME, control, None)
+        let about = match settings.service {
+            Provider::Anthropic => Some(make(CLAUDE_KEY)),
+            Provider::OpenAi => Some(make(OPENAI_KEY)),
+            _ => does.map(|does| Element::paragraph(does, quiet()).fg(tokens::FG_MUTED).shrink()),
+        };
+        let column = Element::column().gap(tokens::SPACE_XS).shrink().child(control);
+        row(name, column.children(refused).children(about), None)
+    }
+
+    fn field(&self, label: &str, typed: &str, sends: fn(&str) -> Setting) -> TextField<Message> {
+        TextField::new(label, typed)
+            .invalid(self.refused.is_some())
+            .disabled(self.busy)
+            .on_input(move |typed| Message::Settings(sends(&typed)))
+            .on_submit(Message::Settings(Setting::Connect))
+    }
+
+    fn key(&self, label: &str, example: &str) -> TextField<Message> {
+        self.field(label, self.typed.expose(), |typed| Setting::Key(Password::new(typed))).masked().placeholder(example)
+    }
+
+    fn sign_in(&self) -> Element<Message> {
+        let button = |says: &str, sends| Button::new(says).on_press(Message::Settings(sends));
+        if !self.busy {
+            return Element::row().child(button("Sign in with OpenRouter", Setting::Connect));
+        }
+        let waits = Element::text("Waiting for your browser", TextStyle::control()).shrink().grow(1.0);
+        let cancel = button("Cancel", Setting::GiveUp);
+        Element::row().align(Align::Center).gap(tokens::SPACE_SM).child(waits).child(cancel)
     }
 }
 
-/// The model that answers: the most recent Sonnet, or one the person picks.
-fn model(settings: &Settings, models: &[Model], width: f32) -> Option<Element<Message>> {
-    let newest = letters_assist::usual(models)?;
-    let usual = format!("Most recent Sonnet (now {})", newest.name);
+/// The services to choose from: a button for each, of which one is down.
+fn services(chosen: Provider) -> Element<Message> {
+    let button = |service: Provider| {
+        let button = Button::new(service.name()).small().pressed(service == chosen);
+        let button = button.on_press(Message::Settings(Setting::Service(service)));
+        // A little closer than a button usually is, for all five to fit on a line.
+        Element::from(button).padding(Edges::xy(tokens::SPACE_SM, 0.0))
+    };
+    let buttons = Element::row().align(Align::Center).height(tokens::CONTROL_HEIGHT).gap(tokens::SPACE_XS);
+    row("Service", buttons.children(Provider::ALL.map(button)), None)
+}
+
+/// The way to a key, and what to know of it.
+fn make([href, says, about]: [&str; 3]) -> Element<Message> {
+    // The address is Letters' own, so the shell opens it without asking whether to trust it.
+    let make = Request::OpenLink { href: href.to_owned(), confirmed: true };
+    let make = Element::row()
+        .radius(tokens::RADIUS_SM)
+        .ring(Ring::Outline(2.0))
+        .cursor(Cursor::Pointer)
+        .fg(tokens::ACCENT_TEXT)
+        .role(Role::Link)
+        .label(says)
+        .on_press(Message::Ask(make))
+        .child(Element::text(says, quiet()));
+    let make = Element::row().justify(Justify::Start).child(make);
+    let about = Element::paragraph(about, quiet()).fg(tokens::FG_MUTED).shrink();
+    Element::column().shrink().child(make).child(about)
+}
+
+/// The service that is connected, with the last characters of its `key`, and the way to take it out.
+fn account(service: Provider, key: Option<&str>) -> Element<Message> {
+    let said = match (service, key) {
+        (Provider::Other, _) => "Connected".to_owned(),
+        (_, Some(key)) if service != Provider::OpenRouter => format!("Connected. Key ending in {key}"),
+        _ => format!("Connected to {}", service.name()),
+    };
+    let control = Element::row()
+        .align(Align::Center)
+        .gap(tokens::SPACE_SM)
+        .child(Element::icon(icon::CHECK, 16.0).fg(tokens::OK).decorative())
+        .child(Element::text(said, TextStyle::control()).shrink().grow(1.0))
+        .child(Button::new("Disconnect").on_press(Message::Settings(Setting::Disconnect)));
+    row("Account", control, None)
+}
+
+/// Where what the author asks goes to.
+fn privacy(settings: &Settings) -> String {
+    let to = match settings.service {
+        Provider::Anthropic => "Anthropic",
+        Provider::OpenAi => "OpenAI",
+        Provider::OpenRouter => {
+            "OpenRouter and on to a company that runs the model and does not collect what it is sent,"
+        }
+        Provider::LmStudio => "LM Studio on this computer and nowhere else,",
+        Provider::Other => "that address and nowhere else,",
+    };
+    format!(
+        "What you ask goes to {to} with the passage and the section it is in, or with what the model looks up in the \
+         document, and only when you ask. In a document with a password it all stays off until you turn it on there."
+    )
+}
+
+/// The model that answers: the most recent of the usual class, or one the person picks. Under it stands what
+/// it can do.
+fn model(settings: &Settings, assistant: &Assistant, width: f32) -> Option<Element<Message>> {
+    let models = &assistant.models;
     let picked = settings.model.as_deref();
+    let newest = letters_assist::usual(models);
+    let usual = settings.service.usual().zip(newest);
+    let usual = usual.map(|((class, _), newest)| format!("Most recent {class} (now {})", newest.name));
     let pick = |id: Option<&str>| Message::Settings(Setting::Model(id.map(str::to_owned)));
-    let first = MenuItem::new(usual.as_str()).checked(picked.is_none()).on_select(pick(None));
-    let menu = models.iter().fold(Menu::new().item(first), |menu, model| {
+    let first = usual.as_deref().map(|usual| MenuItem::new(usual).checked(picked.is_none()).on_select(pick(None)));
+    let menu = first.into_iter().fold(Menu::new(), Menu::item);
+    let menu = models.iter().fold(menu, |menu, model| {
         let id = Some(model.id.as_str());
         menu.item(MenuItem::new(model.name.as_str()).checked(picked == id).on_select(pick(id)))
     });
-    // One that the key may use no longer is said as it was kept, so that it is seen and changed.
+    // One that cannot be used any longer is said as it was kept, so that it is seen and changed.
     let chosen =
         picked.map(|picked| models.iter().find(|model| model.id == picked).map_or(picked, |model| &model.name));
-    let chosen = chosen.map_or(usual, str::to_owned);
-    Some(row("Model", select("Model", chosen, menu, width), None))
+    let chosen = chosen.map(str::to_owned).or(usual)?;
+    let select = select("Model", chosen, menu, width);
+    let does = (settings.service != Provider::Anthropic).then(|| does(assistant.able));
+    Some(row("Model", Element::column().gap(tokens::SPACE_XS).shrink().child(select).children(does), None))
+}
+
+/// What the model can be asked for, and why it is not more.
+fn does(able: Option<Result<Able, Trouble>>) -> Element<Message> {
+    let said = |says: &str| Element::paragraph(says, quiet()).fg(tokens::FG_MUTED).shrink();
+    let able = match able {
+        None => return said("Checking what this model can do. Until then it answers questions about a passage."),
+        Some(Err(trouble)) => return said(&format!("What this model can do could not be checked. {trouble}")),
+        Some(Ok(able)) => able,
+    };
+    let changes = if able.edits { "Changes" } else { "Changes you approve" };
+    let blocks = match able {
+        Able { paints: true, .. } => "Blocks with drawings and pictures",
+        Able { draws: true, .. } => "Blocks with drawings",
+        _ => "Blocks with text",
+    };
+    let tick = |says: &str| {
+        Element::row()
+            .align(Align::Center)
+            .gap(tokens::SPACE_XS)
+            .child(Element::icon(icon::CHECK, 14.0).fg(tokens::OK).decorative())
+            .child(Element::text(says, quiet()))
+    };
+    let ticks = |says: &[&str]| Element::row().gap(tokens::SPACE_MD).children(says.iter().map(|says| tick(says)));
+    let ticks = match able.tools {
+        true => vec![ticks(&["Ask", "Chat", changes]), ticks(&[blocks])],
+        false => vec![ticks(&["Ask"])],
+    };
+    let pages = able.holds().map(|holds| holds / PAGE);
+    let less = match (able.tools, pages) {
+        (false, Some(0)) => Some(NO_ROOM.to_owned()),
+        (false, _) => Some(NO_TOOLS.to_owned()),
+        (true, Some(pages)) if pages < PLENTY => {
+            let pages = if pages < 2 { "a page".to_owned() } else { format!("{pages} pages") };
+            Some(format!(
+                "This model has room for about {pages}. Of a longer document, Chat reads the part you are in."
+            ))
+        }
+        _ => None,
+    };
+    let edits = (able.tools && !able.edits).then(|| NO_EDITS.to_owned());
+    let less: Vec<String> = less.into_iter().chain(edits).collect();
+    let less = (!less.is_empty()).then(|| said(&less.join(" ")));
+    Element::column().gap(tokens::SPACE_XS).shrink().children(ticks).children(less)
 }

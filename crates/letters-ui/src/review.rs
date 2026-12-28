@@ -25,7 +25,7 @@ use letters_layout::{Arrangement, DocLayout, Fonts, Named, Palette, Piece, Side,
 use letters_model::{Block, BlockId, BlockKind, Body, Document, Note, NoteKind, Pos, Selection, Style, Version};
 use letters_render::{Color, DisplayList, Item, Point, Rect, Size};
 
-use crate::asking;
+use crate::asking::{self, Who};
 use crate::color::resolve;
 use crate::describe;
 use crate::element::Element;
@@ -104,6 +104,8 @@ pub(crate) struct Suggested {
     /// Whether the page reads as the assistant has it, rather than as the author wrote it.
     pub used: bool,
     pub why: String,
+    /// Who made it.
+    pub who: Who,
     /// Whose the original is.
     pub author: String,
     /// Whether the original is what the author made of an earlier passage of the assistant's.
@@ -706,7 +708,7 @@ impl Review {
                     (format!("Version held back, by {}", head(false).name), "Not in this version")
                 }
                 About::Change(change) if change.used => ("The original".into(), "Nothing here"),
-                About::Change(_) => (format!("{} suggests", asking::NAME), "Nothing here"),
+                About::Change(change) => (format!("{} suggests", change.who), "Nothing here"),
             };
             let text = if open.gone() { gone.into() } else { text };
             describe::held_back(&open.name, &label, &text, held, page, nodes);
@@ -820,11 +822,19 @@ pub(crate) fn pair(split: &Split) -> Option<(f32, f32)> {
     parts.map(|piece| (piece.rect.y, piece.rect.y + piece.rect.height)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
+/// Whose face stands beside a version.
+#[derive(Clone, Copy)]
+enum Face<'a> {
+    /// Someone's of this name.
+    Person(&'a str),
+    Assistant(Who),
+}
+
 /// The line at the head of a version.
 struct Head<'a> {
-    /// Whose it is, and whose letters its face shows. `None` for the assistant's own face.
+    /// Whose it is, and what their face shows.
     name: &'a str,
-    face: Option<&'a str>,
+    face: Face<'a>,
     /// What is said right after the name, and before the button.
     beside: String,
     stands: &'a str,
@@ -849,7 +859,7 @@ impl Open {
                     (false, _) => ("On the page now", "Keep this version", icon::CHECK),
                 };
                 let beside = version.map(|version| opening::ago(now, &version.edited)).unwrap_or_default();
-                Head { name, face: Some(name), beside, stands, label, sign, press, can }
+                Head { name, face: Face::Person(name), beside, stands, label, sign, press, can }
             }
             About::Change(change) => {
                 let assistants = change.used != held;
@@ -861,8 +871,10 @@ impl Open {
                     (false, false) => ("Keep original", icon::CHECK),
                 };
                 let original = if change.again { "Yours" } else { "Original" };
-                let (name, face) =
-                    if assistants { (asking::NAME, None) } else { (original, Some(threads::named(&change.author))) };
+                let (name, face) = match assistants {
+                    true => (change.who.name(), Face::Assistant(change.who)),
+                    false => (original, Face::Person(threads::named(&change.author))),
+                };
                 let beside = if held { String::new() } else { "On the page".to_owned() };
                 Head { name, face, beside, stands: "", label, sign, press, can }
             }
@@ -906,8 +918,10 @@ impl Head<'_> {
 
         out.push(Item::PushClip { rect: Rect::new(left, frame.y, (right - left).max(0.0), HEAD), radius: 0.0 });
         match self.face {
-            Some(name) => face(name, Point { x: left, y: middle }, shaper, scheme, out),
-            None => asking::paint_face(Point { x: left, y: middle }, FACE, shaper, scheme, out),
+            Face::Person(name) => face(name, Point { x: left, y: middle }, shaper, scheme, out),
+            Face::Assistant(who) => {
+                asking::paint_face(who, Point { x: left, y: middle }, FACE, shaper, scheme, out);
+            }
         }
         let mut x = left + FACE + gap;
         text(&by, x, tokens::FG, out);
@@ -930,8 +944,8 @@ impl Head<'_> {
         }
         // The assistant's button is in its colour, as its rule and its marks are.
         let (line, words) = match self.face {
-            Some(_) => (tokens::LINE_STRONG, tokens::FG),
-            None => (asking::LINE, asking::INK),
+            Face::Person(_) => (tokens::LINE_STRONG, tokens::FG),
+            Face::Assistant(_) => (asking::LINE, asking::INK),
         };
         out.push(Item::Stroke { rect: button, color: ink(line), width: 1.0, radius });
         sign(sign_of, Point { x: button.x + PAD, y: middle }, ink(words), out);

@@ -1,6 +1,6 @@
-//! Signing in to a Letters server through the system's browser.
+//! Signing in to a Letters server, or to OpenRouter, through the system's browser.
 //!
-//! The app never sees a password. It sends the browser to the server with the hash of a secret, listens on
+//! The app never sees a password. It sends the browser there with the hash of a secret, listens on
 //! this machine for the browser to come back with a code, and trades the code and the secret for a
 //! session. Only what began the sign-in knows the secret, so a code read on its way is of no use to
 //! anything else. The waiting is for a thread of its own: a person may take minutes at the browser.
@@ -84,16 +84,37 @@ impl SignIn {
 
     /// The page of `server` to send the system's browser to.
     pub fn page(&self, server: &Client) -> Result<String, Unsigned> {
-        let port = self.listener.local_addr().map_err(|error| Unsigned::Deaf(error.to_string()))?.port();
-        let challenge = base64(&Sha256::digest(self.verifier.as_bytes()));
-        Ok(format!("{}{}", server.origin(), paths::desktop_sign_in(&challenge, port, &self.state)))
+        Ok(format!("{}{}", server.origin(), paths::desktop_sign_in(&self.challenge(), self.port()?, &self.state)))
+    }
+
+    /// The same for OpenRouter, whose page for this is at `address`. It gives a key and no session.
+    pub fn key_page(&self, address: &str) -> Result<String, Unsigned> {
+        let (port, challenge, state) = (self.port()?, self.challenge(), &self.state);
+        Ok(format!(
+            "{address}?callback_url=http%3A%2F%2Flocalhost%3A{port}%2F&code_challenge={challenge}\
+             &code_challenge_method=S256&state={state}&key_label=Letters"
+        ))
+    }
+
+    fn port(&self) -> Result<u16, Unsigned> {
+        Ok(self.listener.local_addr().map_err(|error| Unsigned::Deaf(error.to_string()))?.port())
+    }
+
+    fn challenge(&self) -> String {
+        base64(&Sha256::digest(self.verifier.as_bytes()))
     }
 
     /// Waits for the browser to come back, for `within` at most and until `given_up` is set, and trades
     /// what it brings for a session at `server`.
     pub fn finish(self, server: &Client, within: Duration, given_up: &AtomicBool) -> Result<Token, Unsigned> {
+        let (code, verifier) = self.brought(within, given_up)?;
+        server.exchange(&code, &verifier).map_err(Unsigned::Refused)
+    }
+
+    /// Waits in the same way. Gives the code that the browser brings, and the secret it is traded with.
+    pub fn brought(self, within: Duration, given_up: &AtomicBool) -> Result<(String, String), Unsigned> {
         let until = Instant::now() + within;
-        let code = loop {
+        loop {
             if given_up.load(Ordering::Relaxed) {
                 return Err(Unsigned::GivenUp);
             }
@@ -104,14 +125,13 @@ impl SignIn {
                 Ok((browser, _)) => {
                     // Anything on this machine can knock. Only the browser that was sent has the state.
                     if let Some(code) = self.hear(browser) {
-                        break code;
+                        return Ok((code, self.verifier));
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(LOOK),
                 Err(error) => return Err(Unsigned::Deaf(error.to_string())),
             }
-        };
-        server.exchange(&code, &self.verifier).map_err(Unsigned::Refused)
+        }
     }
 
     /// Reads what one caller asks, answers it, and gives the code if it is the browser coming back.
