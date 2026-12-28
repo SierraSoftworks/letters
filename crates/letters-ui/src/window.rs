@@ -2901,6 +2901,13 @@ impl EditorApp {
         }
     }
 
+    /// Has the assistant's pill draw back from what the author types.
+    fn typed(&mut self) {
+        if self.pilled() {
+            self.chats.typing();
+        }
+    }
+
     /// Whether the pill of the assistant shows over the page.
     fn pilled(&self) -> bool {
         self.assists() && !self.carded() && !self.away() && self.printing.is_none()
@@ -6361,7 +6368,7 @@ impl EditorApp {
                 let before = before.map(|selection| selection.head.clone());
                 let before = before.map(|head| (self.layout.caret(&Pos::new(head.block.clone(), 0)), head));
                 self.unpoint();
-                self.chats.typing();
+                self.typed();
                 self.edit(platform, |editor, platform| editor.input(event, platform));
                 self.maths.typed(true);
                 self.insert.typed(&self.editor);
@@ -6609,7 +6616,7 @@ impl EditorApp {
         if used {
             self.maths.typed(edited);
             if edited {
-                self.chats.typing();
+                self.typed();
             }
             // The page may have moved under a pointer that rests where it was.
             self.unpoint();

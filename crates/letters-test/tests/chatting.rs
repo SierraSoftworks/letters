@@ -183,7 +183,8 @@ fn changes_wait_where_they_may_not_go_in_at_once() {
 
 #[test]
 fn a_reply_nobody_waits_for_is_let_go() {
-    let stops: [(&str, fn(&mut Harness)); 4] = [
+    type Stop = fn(&mut Harness);
+    let stops: [(&str, Stop); 4] = [
         ("stopped", |window| _ = window.click(Role::Button, "Stop")),
         ("another chat", |window| _ = window.click(Role::Button, "New chat")),
         ("only reads now", |window| window.ui().set_access(Access::Reads)),
@@ -251,4 +252,16 @@ fn what_it_did_on_auto_is_one_version_signed_and_named_by_the_request() {
     assert_eq!((all, listed), (3, 1));
     window.click(Role::Button, "Restore this version");
     assert!(reads(&window, AFTER) && window.markdown().contains("The roof") && window.markdown().contains("Ask the"));
+}
+
+#[test]
+fn the_window_comes_to_rest_while_the_pill_draws_back_from_typing() {
+    let mut window = window();
+    window.select("Ask").type_text("Tell");
+    let steps = (0..1000).take_while(|_| {
+        let again = window.ui().animate(0);
+        window.paint();
+        again == Some(0)
+    });
+    assert!(steps.count() < 1000, "what is kept for idle time is done, and nothing is drawn until the pill is back");
 }

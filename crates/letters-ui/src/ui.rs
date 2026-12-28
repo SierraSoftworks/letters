@@ -23,6 +23,8 @@ use crate::tokens::Scheme;
 use crate::tree::{Id, Kept, Tree};
 use crate::widgets::Placement;
 
+/// What asks to be called again sooner than this is moving, and not waiting for something to be over.
+const SOON_MS: u64 = 100;
 /// Half a caret blink.
 const BLINK_MS: u64 = 500;
 /// The longest gap between the presses of a double click.
@@ -103,7 +105,9 @@ pub trait App {
     fn reduced_motion(&mut self, _reduced: bool) {}
 
     /// Moves on what the app animates by itself. Returns when to call again, or `None` once nothing moves.
-    /// A frame is painted after every call that returns a time, and after the one that ends the motion.
+    /// A frame is painted after a call that was due, one that returns a time less than a tenth of a second
+    /// away, as a motion does, and the one that ends it all. A later time is a wait, which holds nothing else
+    /// up.
     fn animate(&mut self, _now_ms: u64) -> Option<u64> {
         None
     }
@@ -205,8 +209,8 @@ pub struct Ui<A: App> {
     /// Whether the app may have work for idle time, and whether it did any since the window was described.
     idle: (bool, bool),
     blink_from: Option<u64>,
-    /// Whether the app was animating when it was last asked.
-    moving: bool,
+    /// When the app wanted to be asked again, where it was animating.
+    moving: Option<u64>,
     caret_on: bool,
     /// The tooltip that is showing.
     tip: Option<Tip>,
@@ -247,7 +251,7 @@ impl<A: App> Ui<A> {
             near: HashSet::new(),
             idle: (true, false),
             blink_from: None,
-            moving: false,
+            moving: None,
             caret_on: true,
             tip: None,
             pointed: false,
@@ -346,8 +350,9 @@ impl<A: App> Ui<A> {
     pub fn animate(&mut self, now_ms: u64) -> Option<u64> {
         self.refresh();
         let moving = self.app.animate(now_ms);
-        // The call that ends a motion changed what shows as well.
-        if std::mem::replace(&mut self.moving, moving.is_some()) || moving.is_some() {
+        let due = std::mem::replace(&mut self.moving, moving);
+        let moves = moving.map_or(due.is_some(), |next| next < now_ms + SOON_MS);
+        if moves || due.is_some_and(|due| due <= now_ms) {
             self.stale.view = true;
             self.refresh();
         }

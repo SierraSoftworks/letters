@@ -755,7 +755,7 @@ impl Chats {
             .radius(HEIGHT / 2.0)
             .shadow(tokens::SHADOW_OVERLAY)
             .role(Role::Group)
-            .label(NAME);
+            .label("Writing assistant");
         let pill = if self.waits().is_some() {
             let dots = Element::row()
                 .key("chat")
