@@ -11,7 +11,7 @@ use std::rc::Rc;
 use accesskit::{ActionRequest, Node as AccessNode, NodeId, Role};
 use letters_editor::{
     Clip, Command, Editor, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture, Platform,
-    PreviewEdit, Seek, Spot, TableEdit,
+    PreviewEdit, Revised, Seek, Spot, TableEdit,
 };
 use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
@@ -64,6 +64,7 @@ use crate::pictures::{self, Linked, Linking, PictureState};
 use crate::presence::{Peer, Presence};
 use crate::previews::{self, LinkPreviewFound, Previewing, Previews};
 use crate::print::{Breaking, Paged, Print, Printing};
+use crate::prompting::{self, Prompting, Prompts};
 use crate::protecting::{self, Protect, Protecting, Unlock};
 use crate::refer::{Picking, Refer};
 use crate::references::{self, Preview, Reference, References};
@@ -334,6 +335,8 @@ pub enum Message {
     Chat(Chatting),
     /// What is asked of Look up: the card on a selected word, and the search.
     Look(Looking),
+    /// What is asked about the prompt of a passage that the writing assistant writes.
+    Prompt(Prompting),
     /// What is asked of the sparkle beside what an assistant wrote.
     Made(Making),
     /// What the safe mode bar, a link and the card about a link ask for.
@@ -383,6 +386,7 @@ impl Message {
             Message::Written(_) | Message::Seen(_) => true,
             Message::Alt(_) | Message::Styles(_) | Message::Restyle(_) | Message::Draft(..) => true,
             Message::Font(_) | Message::Assist(_) | Message::Chat(_) | Message::Made(_) => true,
+            Message::Prompt(_) => true,
             Message::Apply(_) | Message::Merge(_) | Message::History(_) | Message::Sharing(_) => true,
             Message::Panel(panel) => *panel == Panel::Styles,
             Message::Linked(asked) => matches!(asked, Linking::Embed | Linking::EmbedAll),
@@ -720,6 +724,19 @@ impl Ui<EditorApp> {
     /// Hands over the words asked for with [`Request::LookUpMatches`].
     pub fn look_up_matches(&mut self, typed: &str, found: Vec<letters_lookup::Match>) {
         self.app_mut().looks.matches_found(typed, found);
+    }
+
+    /// Hands over the passage that the assistant wrote for the [`Request::Write`] with this number, or why it
+    /// did not. It goes into the document, signed by the assistant and as one version. One that is written
+    /// again waits for the author's choice where they have edited the first since. A passage nobody waits for
+    /// is let go.
+    pub fn write(
+        &mut self,
+        number: u64,
+        piece: Result<letters_assist::Piece, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        self.app_mut().wrote(number, piece, platform);
     }
 
     pub fn settings(&self) -> &Settings {
@@ -1574,6 +1591,11 @@ pub struct EditorApp {
     chats: Chats,
     /// What is looked up: the card on the selected word, the search, and the answers.
     looks: Lookups,
+    /// The passage that the assistant is asked to write into the document.
+    prompts: Prompts,
+    /// The box of its prompt as it was last built, and how tall it stands, from the layout of the page until
+    /// what lies over the page is put there.
+    boxed: Option<(Element<Message>, f32)>,
     /// The block an assistant wrote whose card is out.
     made: Option<BlockId>,
     /// The conflict whose two versions show in the page.
@@ -1739,6 +1761,8 @@ impl EditorApp {
             asks: Asks::default(),
             chats: Chats::default(),
             looks: Lookups::default(),
+            prompts: Prompts::default(),
+            boxed: None,
             made: None,
             review: Review::default(),
             said: Said::default(),
@@ -2850,7 +2874,7 @@ impl EditorApp {
             Act::LookUp => true,
             Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
-            Act::Ask | Act::Chat | Act::Panel(Panel::Chat) => false,
+            Act::Ask | Act::Chat | Act::Prompt | Act::Panel(Panel::Chat) => false,
             Act::MoveRow { .. } | Act::MoveColumn { .. } | Act::Link | Act::Pictures | Act::Preview => false,
             Act::CardAsLink => false,
             Act::AltText | Act::Callout | Act::CodeLanguage | Act::Embed | Act::EmbedAll => false,
@@ -2909,6 +2933,10 @@ impl EditorApp {
             }
             Act::Chat => {
                 (self.assists() && !self.carded() && !self.away()).then_some(Message::Chat(Chatting::Toggle))?
+            }
+            Act::Prompt => {
+                let shows = self.offers_prompt() && !self.carded() && !self.away();
+                shows.then_some(Message::Prompt(Prompting::Start))?
             }
             // A note opens under its passage on the page, so only while the page shows.
             Act::Note { back } => {
@@ -3042,6 +3070,8 @@ impl EditorApp {
         self.asks.close();
         let does = self.chats.end();
         self.tell(does);
+        let does = self.prompts.end();
+        self.request(does);
         if self.panel == Some(Panel::Chat) {
             self.show(None);
         }
@@ -3098,8 +3128,15 @@ impl EditorApp {
         if matches!(asked, Reviewing::Keep | Reviewing::Use) && !self.writes() {
             return;
         }
+        let again = self.chats.rewritten().filter(|_| *asked == Reviewing::Use).cloned();
         let does = self.chats.review(asked, self.editor.doc());
         self.written_by(does, platform);
+        if let Some(block) = again
+            && let Some(Block { kind: BlockKind::Generated(made), .. }) = self.editor.doc().block(&block)
+        {
+            self.entitle(&chatting::title(&made.prompt));
+            self.prompts.glow(block);
+        }
         self.held(Self::sync);
         if self.chats.reviewing() {
             self.show_review();
@@ -3133,11 +3170,217 @@ impl EditorApp {
             return;
         }
         self.written_by(chatting::Does::Write(stretches, true), platform);
-        // The history lists it by what was asked for.
-        let (revision, title) = (self.editor.model().revision(), self.chats.title());
-        if self.editor.name_version(&revision, Some(&title)).is_ok() {
+        self.entitle(&self.chats.title());
+    }
+
+    /// Has the history list what the assistant just wrote by what was asked for.
+    fn entitle(&mut self, title: &str) {
+        let revision = self.editor.model().revision();
+        if self.editor.name_version(&revision, Some(title)).is_ok() {
             self.relist();
         }
+    }
+
+    /// Whether the assistant may be asked for a passage now: it writes one at a time.
+    fn offers_prompt(&self) -> bool {
+        self.assists() && !self.prompts.waits()
+    }
+
+    /// Does what was asked about the prompt of a passage.
+    fn prompting(&mut self, asked: Prompting, platform: &mut dyn Platform) {
+        if !self.assists() {
+            return;
+        }
+        let does = match asked {
+            Prompting::Start => {
+                let line = self.empty_line(platform);
+                self.prompts.start(line)
+            }
+            Prompting::Wrote(asked) => {
+                let width = self.typed_across();
+                let Some(typed) = self.prompts.typed() else { return };
+                let layout = self.said.layout(self.palette);
+                return typed.does(asked, comment::Desk { keys: self.editor.keymap(), layout, width }, platform);
+            }
+            Prompting::Edit(block) => {
+                let Some(Block { kind: BlockKind::Generated(made), .. }) = self.editor.doc().block(&block) else {
+                    return;
+                };
+                let does = self.prompts.edit(block.clone(), &made.prompt, self.editor.keymap());
+                self.made = Some(block);
+                does
+            }
+            Prompting::Compare => return self.arrive(true, platform),
+            asked => self.prompts.update(&asked, self.editor.doc()),
+        };
+        self.request(does);
+    }
+
+    /// The empty line at the top of the document that the caret is on. Adds one under the caret's block, or at
+    /// the end, where it is on none.
+    fn empty_line(&mut self, platform: &mut dyn Platform) -> BlockId {
+        let (doc, head) = (self.editor.doc(), self.editor.selection().map(|selection| &selection.head.block));
+        let held = head.and_then(|head| doc.blocks.iter().find(|block| chatting::within(block, head)));
+        if let Some(line) = held.filter(|block| prompting::is_empty(block)) {
+            return line.id.clone();
+        }
+        let after = held.or(doc.blocks.last()).map(|block| block.id.clone());
+        let line = BlockId::new(platform.new_id());
+        let with = vec![Block::new(line.clone(), BlockKind::Paragraph)];
+        let command = Command::Revise(vec![Revised { blocks: Vec::new(), after, with }]);
+        self.edit(platform, |editor, platform| {
+            let change = editor.run(command, platform);
+            editor.select(Selection::caret(Pos::new(line.clone(), 0)));
+            change
+        });
+        line
+    }
+
+    /// Passes on what a prompt asks of the shell.
+    fn request(&mut self, does: prompting::Does) {
+        match does {
+            prompting::Does::Ask(number, prompt) => self.requests.push(Request::Write { number, prompt }),
+            prompting::Does::Stop(number) => self.requests.push(Request::StopWrite(number)),
+            prompting::Does::Nothing => {}
+        }
+    }
+
+    /// Takes the passage that the assistant wrote, or why it did not.
+    fn wrote(
+        &mut self,
+        number: u64,
+        answer: Result<letters_assist::Piece, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        if self.prompts.answer(number, answer) {
+            // What went wrong with a block that is there is said on its card.
+            if let Some(block) = self.prompts.pinned() {
+                self.made = Some(block.clone());
+            }
+            self.arrive(false, platform);
+        }
+    }
+
+    /// Puts the passage that came into the document, in the assistant's hand. One that is written again goes
+    /// beside a block that someone has edited since, for the author to choose, once they `ask` to see it or
+    /// while the block's card is out.
+    fn arrive(&mut self, ask: bool, platform: &mut dyn Platform) {
+        // Nothing is written under what an input method is still composing.
+        let Some(at) = self.prompts.arrived().filter(|_| self.editor.composition().is_none()).cloned() else { return };
+        let Some(held) = self.editor.doc().block(&at).cloned() else { return };
+        let again = matches!(held.kind, BlockKind::Generated(_));
+        let shared = self.presence.heads().any(|head| chatting::within(&held, head));
+        let asks = again && (held.reworked() || shared);
+        if asks && !ask && self.made.as_ref() != Some(&at) {
+            return;
+        }
+        let Some(came) = self.prompts.take() else { return };
+        let now = platform.wall_time().map(notes::stamp).unwrap_or_default();
+        let author = self.margin.author.clone();
+        let made = came.made(self.editor.doc(), (&author, &now), &mut || platform.new_id());
+        let Some((block, pictures)) = made else {
+            self.prompts.refuse(at.clone(), again, &came.said, self.editor.keymap());
+            self.made = again.then_some(at).or(self.made.take());
+            return;
+        };
+        for (name, bytes) in &pictures {
+            platform.store_asset(name, bytes);
+        }
+        self.margin.now = now;
+        self.made = None;
+        if asks {
+            self.chats.offer(held, block, self.editor.doc());
+            // The two versions take the width, and what else was open on the page gives way.
+            self.margin.shut();
+            self.asks.close();
+            self.held(Self::sync);
+            return self.show_review();
+        }
+        let id = block.id.clone();
+        // The caret that was on the empty line goes on behind what took its place.
+        let follows = self.editor.selection().is_some_and(|selection| selection.head.block == at);
+        let end = follows.then(|| ends(&block)).flatten();
+        let command = Command::Revise(vec![Revised { blocks: vec![at], after: None, with: vec![block] }]);
+        let hand = self.asks.hand(&author, || platform.new_id());
+        self.held(|app| {
+            let change = app.run(platform, |editor, platform| editor.run_as(&hand, command, platform));
+            if let Some(end) = end {
+                app.editor.select(Selection::caret(end));
+            }
+            app.follow(&change);
+        });
+        self.entitle(&chatting::title(&came.said));
+        self.prompts.glow(id);
+    }
+
+    /// How wide a prompt is set where it is typed: on the card of its block, or on its line of the page.
+    fn typed_across(&self) -> f32 {
+        match self.prompts.line() {
+            Some(_) => prompting::typed(self.boxed_at().1),
+            None => prompting::on_card(generated::INSIDE),
+        }
+    }
+
+    /// Where the box of a prompt stands across the page area, and how wide it is.
+    fn boxed_at(&self) -> (f32, f32) {
+        prompting::place(self.column.0, self.column.1, self.across)
+    }
+
+    /// The field that a prompt is typed in, and its size.
+    fn prompt_field(&mut self) -> Option<(Element<Message>, Size)> {
+        let width = self.typed_across();
+        let look = (self.palette.selection, self.shaper.as_ref() as &dyn TextShaper);
+        let desk = comment::Desk { keys: self.editor.keymap(), layout: self.said.layout(self.palette), width };
+        let sends = comment::Sends {
+            wrote: |asked| Message::Prompt(Prompting::Wrote(asked)),
+            submit: Message::Prompt(Prompting::Send),
+        };
+        let hint = prompting::ASKS;
+        Some(self.prompts.typed()?.bare(desk, look, ("Prompt", hint), sends))
+    }
+
+    /// Builds the box of a prompt that is to go on an empty line, and keeps room for it there.
+    fn stand_box(&mut self) {
+        let shows = self.prompts.line().is_some() && !self.carded() && self.cut().is_none();
+        let field = if shows { self.prompt_field() } else { None };
+        let wide = self.boxed_at().1;
+        let built = shows.then(|| self.prompts.view(wide, field, self.shaper.as_ref())).flatten();
+        let room = built.as_ref().zip(self.prompts.line()).map(|((_, tall), line)| (line.clone(), *tall));
+        self.held(|page| page.layout.set_room(room.as_ref().map(|(line, tall)| (line, *tall))));
+        self.boxed = built;
+    }
+
+    /// Where the top of that box is on the page area.
+    fn box_top(&self) -> Option<f32> {
+        let line = self.prompts.line()?;
+        Some(self.onto(self.layout.caret(&Pos::new(line.clone(), 0))?).y.round())
+    }
+
+    /// Brings a box that has just come to show something else into view.
+    fn show_box(&mut self) {
+        let Some(tall) = self.boxed.as_ref().map(|(_, tall)| *tall).filter(|_| self.prompts.fresh) else { return };
+        self.prompts.fresh = false;
+        let Some(top) = self.box_top() else { return };
+        let margin = GUTTER.min(self.height / 4.0);
+        let end = self.height - chatting::CLEAR.min(self.height / 4.0);
+        if top < margin || top + tall > end {
+            self.scroll_by((top + tall - end).min(top - margin));
+        }
+    }
+
+    /// The box over a page area of `room`.
+    fn over_line(&mut self, room: Size) -> Option<Element<Message>> {
+        let (built, tall) = self.boxed.take()?;
+        let top = self.box_top().filter(|top| *top > -tall && *top < room.height)?;
+        let over = Element::column()
+            .overlay()
+            .hollow()
+            .width(room.width)
+            .height(room.height)
+            .align(Align::Start)
+            .padding(Edges { left: self.boxed_at().0, top: top.max(0.0), ..Edges::ZERO })
+            .lifted((-top).max(0.0));
+        Some(over.child(built))
     }
 
     /// Does what the chat needs of the window. What the assistant wrote goes in by its own hand, and what the
@@ -3952,6 +4195,8 @@ impl EditorApp {
             self.margin.edited(self.editor.model());
             self.asks.edited(self.editor.model());
             self.chats.edited((!change.structure).then_some(&change.blocks), self.editor.doc());
+            let does = self.prompts.edited(self.editor.doc());
+            self.request(does);
             self.find.refresh(&self.editor);
         }
         if change.document {
@@ -4062,7 +4307,8 @@ impl EditorApp {
     fn hung(&self) -> bool {
         let read = self.margin.reading().is_some_and(|(note, _)| !self.on_card(note)) && !self.margin.follows();
         let asked = self.covered() || self.margin.writing().is_some() || read;
-        let listed = self.insert.offers(&self.editor).is_some() || self.fence.offers(&self.editor).is_some();
+        let listed = self.insert.offers(&self.editor, self.offers_prompt()).is_some()
+            || self.fence.offers(&self.editor).is_some();
         asked || listed || Refer::offers(&self.editor).is_some()
     }
 
@@ -5137,6 +5383,7 @@ impl EditorApp {
                 }
             });
         }
+        self.stand_box();
         // A heading's markers hang in the margin, beside the outline when it shows.
         let taken = if self.outlined() { chapters_width() } else { tokens::SPACE_SM };
         self.layout.set_margin(left - taken);
@@ -5147,6 +5394,7 @@ impl EditorApp {
             self.review.settle(&cut, Rect::new(0.0, self.scrolled() - TOP, room.width, room.height));
         }
         self.scroll = self.scroll.min(self.max_scroll());
+        self.show_box();
 
         let viewport = self.viewport();
         self.insert.follow(&self.editor);
@@ -5387,7 +5635,8 @@ impl EditorApp {
         // A note the caret opened waits behind what the caret itself brings out: a menu of what to insert, a
         // list of figures, the sheet of a formula.
         let brought = || {
-            let listed = self.insert.offers(&self.editor).is_some() || self.fence.offers(&self.editor).is_some();
+            let listed = self.insert.offers(&self.editor, self.offers_prompt()).is_some()
+                || self.fence.offers(&self.editor).is_some();
             listed || Refer::offers(&self.editor).is_some()
         };
         let waits = self.margin.follows() && (sheet.is_some() || brought());
@@ -5541,7 +5790,7 @@ impl EditorApp {
             let lines = notes::stretch(passage).map(|passage| self.layout.selection(&passage)).unwrap_or_default();
             let under = lines.last().copied().unwrap_or_default();
             element = element.popover(field.at(self.onto(under)));
-        } else if let Some((line, _, offers)) = self.insert.offers(&self.editor) {
+        } else if let Some((line, _, offers)) = self.insert.offers(&self.editor, self.offers_prompt()) {
             // The menu hangs from the slash that opened it.
             let slash = self.layout.caret(&Pos::new(line, 0)).unwrap_or_default();
             let spot = self.onto(slash);
@@ -5773,15 +6022,19 @@ impl EditorApp {
     }
 
     /// The sparkles in the margin beside what an assistant wrote, over a page area of `room`.
-    fn sparkles(&self, room: Size) -> Vec<Element<Message>> {
+    fn sparkles(&mut self, room: Size) -> Vec<Element<Message>> {
         if self.carded() {
             return Vec::new();
         }
-        let shown = self.prompted().into_iter().filter_map(|(id, made, rect)| {
+        let mut shown = Vec::new();
+        for (id, made, rect) in self.prompted() {
             let open = self.made.as_ref() == Some(&id);
-            generated::sparkle((&id, &made), (self.onto(rect), self.column.0), open, &self.margin.now, room)
-        });
-        shown.collect()
+            let field = if open && self.prompts.pinned() == Some(&id) { self.prompt_field() } else { None };
+            let prompt = if open && self.assists() { self.prompts.on_card(&id, field) } else { None };
+            let shows = generated::Shows { open, lit: self.prompts.lit(&id), prompt, now: &self.margin.now };
+            shown.extend(generated::sparkle((&id, &made), (self.onto(rect), self.column.0), room, shows));
+        }
+        shown
     }
 
     fn bar(&self) -> Element<Message> {
@@ -6364,7 +6617,7 @@ impl EditorApp {
     /// Puts what an offer of the insert menu stands for on its line, in place of the slash and what was
     /// typed after it.
     fn put(&mut self, index: usize, platform: &mut dyn Platform) {
-        let Some((line, typed, offers)) = self.insert.offers(&self.editor) else { return };
+        let Some((line, typed, offers)) = self.insert.offers(&self.editor, self.offers_prompt()) else { return };
         let Some(put) = offers.get(index).map(|offer| offer.put.clone()) else { return };
         self.insert.close();
         self.clear_line(line, typed, platform);
@@ -6377,6 +6630,8 @@ impl EditorApp {
             Put::Contents => Command::InsertContents,
             // The card asks for the address, and the preview takes the place of the line that is now empty.
             Put::Preview => return self.previewing(Previewing::New, platform),
+            // The prompt line stands over the line that is now empty, and the passage takes its place.
+            Put::Prompt => return self.prompting(Prompting::Start, platform),
         };
         self.edit(platform, |editor, platform| editor.run(command, platform));
     }
@@ -6414,7 +6669,9 @@ impl EditorApp {
     /// Lets the insert menu have the keys that walk it and take from it, while it shows.
     fn insert_key(&mut self, event: &KeyEvent, platform: &mut dyn Platform) -> bool {
         let plain = event.mods == Modifiers::default();
-        let Some((_, _, offers)) = self.insert.offers(&self.editor).filter(|_| plain) else { return false };
+        let Some((_, _, offers)) = self.insert.offers(&self.editor, self.offers_prompt()).filter(|_| plain) else {
+            return false;
+        };
         match event.key {
             Key::Down | Key::Up => self.insert.pick(event.key == Key::Down, offers.len()),
             Key::Enter | Key::Tab => self.put(self.insert.picked(offers.len()), platform),
@@ -6596,6 +6853,7 @@ impl EditorApp {
                 self.maths.typed(true);
                 self.insert.typed(&self.editor);
                 self.fence.typed(&self.editor);
+                self.arrive(false, platform);
                 if let Some((start, head)) = before {
                     self.close(&head, start);
                 }
@@ -6738,11 +6996,17 @@ impl EditorApp {
             Message::Assist(asked) => self.assist(asked, platform),
             Message::Chat(asked) => self.chatting(asked, platform),
             Message::Look(asked) => self.looking(asked, platform),
+            Message::Prompt(asked) => self.prompting(asked, platform),
+            // A card that stays out for its prompt is not left for another.
+            Message::Made(Making::Open(block)) if self.prompts.pinned().is_some_and(|pinned| *pinned != block) => {}
             Message::Made(Making::Open(block)) => {
                 self.margin.now = platform.wall_time().map(notes::stamp).unwrap_or_default();
                 self.made = Some(block);
             }
-            Message::Made(Making::Close) => self.made = None,
+            Message::Made(Making::Close) => {
+                self.made = None;
+                self.prompts.shut();
+            }
             Message::Made(Making::Plain(block)) => {
                 self.made = None;
                 self.edit(platform, |editor, platform| editor.run(Command::Unmark(block), platform));
@@ -6958,17 +7222,18 @@ impl App for EditorApp {
             let end = room.width - if chapters.is_some() { chapters_width() } else { 0.0 };
             self.find.view(self.find.current(self.editor.selection()), bar, end, room.width)
         });
+        let writes = self.prompts.waits();
         // The zoom floats over the bottom end of the page, and what is said at the foot stands over it.
         let zoom = (!away && !printing).then(|| {
             let key = |step| commands::shortcut(&Act::Zoom(step), self.editor.keymap(), self.mac);
-            let folded = self.pilled() && !zooming::clears(foot.width, self.chats.wide());
+            let folded = self.pilled() && !zooming::clears(foot.width, self.chats.wide(writes));
             zooming::control(&self.settings, foot, [key(Step::Out), key(Step::In), key(Step::Own)], folded)
         });
         // The assistant's pill floats over the middle of the foot, where there is room for both.
-        let fits = foot.width >= self.chats.wide() + 2.0 * tokens::SPACE_XL;
+        let fits = foot.width >= self.chats.wide(writes) + 2.0 * tokens::SPACE_XL;
         let pill = (self.pilled() && fits).then(|| {
             let key = commands::shortcut(&Act::Chat, self.editor.keymap(), self.mac);
-            self.chats.pill(foot, chats, key.as_deref())
+            self.chats.pill(foot, chats, writes, key.as_deref())
         });
         let foot = Size { height: foot.height - if zoom.is_some() { zooming::CLEAR } else { 0.0 }, ..foot };
         // What the shell had the window say lies over the foot of the page, and is the first stop after it.
@@ -6989,7 +7254,8 @@ impl App for EditorApp {
         // The writing stats stand at the edge of the page, for someone who writes it.
         let stats = if away || printing { None } else { self.stats(room) };
         let sparkles = self.sparkles(room);
-        let page = page.children(sparkles).children(pill).children(zoom).children(stats);
+        let boxed = self.over_line(room);
+        let page = page.children(sparkles).children(boxed).children(pill).children(zoom).children(stats);
         let (panel, over_page) = if lies { (None, panel) } else { (panel, None) };
         let over_page = over_page.map(|panel| {
             let place = Element::row().overlay().hollow().width(window.width).height(room.height);
@@ -7260,6 +7526,7 @@ impl App for EditorApp {
         self.references.set_reduced_motion(reduced);
         self.asks.still = reduced;
         self.chats.still = reduced;
+        self.prompts.still = reduced;
     }
 
     fn point(&mut self, at: Option<Point>) -> bool {
@@ -7320,10 +7587,11 @@ impl App for EditorApp {
         let named = self.presence.animate(now_ms);
         let carded = self.cards.animate(now_ms);
         let thinks = self.asks.animate(now_ms);
-        let chats = self.chats.animate(now_ms);
+        let chats = self.chats.animate(now_ms, self.prompts.waits());
         let looked = self.looks.animate(now_ms);
-        let parts = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks, chats, looked];
-        parts.into_iter().flatten().min()
+        let prompts = self.prompts.animate(now_ms);
+        let stirs = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks];
+        stirs.into_iter().chain([chats, looked, prompts]).flatten().min()
     }
 
     fn idle(&mut self) -> Idle {
@@ -7411,6 +7679,15 @@ impl Paint for PagePaint {
 
 fn fill(rect: Rect, color: Color) -> Item {
     Item::Fill { rect, color, radius: 0.0 }
+}
+
+/// The end of the last text in a block.
+fn ends(block: &Block) -> Option<Pos> {
+    match &block.body {
+        Body::Text(_) => Some(Pos::new(block.id.clone(), block.plain_text().len())),
+        Body::Blocks(parts) => parts.iter().rev().find_map(ends),
+        Body::None => None,
+    }
 }
 
 fn is_figure(block: &Block) -> bool {

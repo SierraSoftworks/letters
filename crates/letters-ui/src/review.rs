@@ -106,6 +106,8 @@ pub(crate) struct Suggested {
     pub why: String,
     /// Whose the original is.
     pub author: String,
+    /// Whether the original is what the author made of an earlier passage of the assistant's.
+    pub again: bool,
 }
 
 /// What two versions are shown of.
@@ -855,10 +857,12 @@ impl Open {
                     (true, true) => ("Use this", icon::ARROW_LEFT_RIGHT),
                     (true, false) => ("Keep this", icon::CHECK),
                     (false, true) => ("Put back", icon::UNDO_2),
+                    (false, false) if change.again => ("Keep yours", icon::CHECK),
                     (false, false) => ("Keep original", icon::CHECK),
                 };
+                let original = if change.again { "Yours" } else { "Original" };
                 let (name, face) =
-                    if assistants { (asking::NAME, None) } else { ("Original", Some(threads::named(&change.author))) };
+                    if assistants { (asking::NAME, None) } else { (original, Some(threads::named(&change.author))) };
                 let beside = if held { String::new() } else { "On the page".to_owned() };
                 Head { name, face, beside, stands: "", label, sign, press, can }
             }

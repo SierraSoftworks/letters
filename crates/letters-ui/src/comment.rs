@@ -91,6 +91,15 @@ pub(crate) struct Written {
 }
 
 impl Written {
+    /// A field that already holds this text, with the caret at its end.
+    pub fn holding(text: &str, keys: &Keymap) -> Self {
+        let block = Block::text(ID, BlockKind::Paragraph, text);
+        let mut editor = made(Document { blocks: vec![block], ..Document::default() }, keys);
+        let end = Pos::new(ID, text.len());
+        editor.select(Selection { anchor: end.clone(), head: end });
+        Self { editor: Some(editor) }
+    }
+
     /// What is written, without its marks.
     pub fn plain(&self) -> String {
         self.block().map(Block::plain_text).unwrap_or_default()
@@ -121,12 +130,7 @@ impl Written {
 
     /// Does what the keyboard or the pointer asked in the field.
     pub fn does(&mut self, asked: Writing, desk: Desk, platform: &mut dyn Platform) {
-        let editor = self.editor.get_or_insert_with(|| {
-            let mut editor = Editor::new(blank(), ReplicaId::from(1));
-            editor.set_inline_only(true);
-            editor.set_keymap(keys(desk.keys));
-            Box::new(editor)
-        });
+        let editor = self.editor.get_or_insert_with(|| made(blank(), desk.keys));
         // The layout holds whatever it set last, so it is set with this text before it is asked about it.
         set(desk.layout, Some(editor), desk.width);
         let place = |at: Point| {
@@ -225,6 +229,14 @@ impl Written {
         let size = shown.size;
         (field(shown, named, Rc::new(keys(desk.keys)), sends), size)
     }
+}
+
+/// The editor of a field that holds `doc`.
+fn made(doc: Document, page: &Keymap) -> Box<Editor> {
+    let mut editor = Editor::new(doc, ReplicaId::from(1));
+    editor.set_inline_only(true);
+    editor.set_keymap(keys(page));
+    Box::new(editor)
 }
 
 /// The document of a field nothing is written in yet.

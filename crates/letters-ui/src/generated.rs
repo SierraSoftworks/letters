@@ -6,10 +6,11 @@ use letters_model::{BlockId, Generated};
 use letters_render::{Rect, Size};
 
 use crate::asking::{self, CLAY};
-use crate::color::fade;
+use crate::color::{blend, fade};
 use crate::element::Element;
 use crate::icon;
 use crate::opening::ago;
+use crate::prompting::OnCard;
 use crate::style::{Align, Edges, Look, Ring};
 use crate::text::TextStyle;
 use crate::tokens;
@@ -24,6 +25,10 @@ const LEAST: f32 = 2.0;
 /// How far the ground of the block whose card is out reaches beyond its text.
 const AROUND: Size = Size { width: 10.0, height: 4.0 };
 const CARD: f32 = 344.0;
+/// How tall its head is with a button in it.
+const HEAD: f32 = 28.0;
+/// The room inside the card.
+pub(crate) const INSIDE: f32 = CARD - 2.0 * tokens::SPACE_MD - 2.0;
 /// The tallest a prompt is on the card before it scrolls.
 const PROMPT: f32 = 160.0;
 const TEXT: TextStyle = TextStyle::control().size(tokens::TEXT_SM).leading(1.45);
@@ -73,8 +78,9 @@ fn asked(made: &Generated, now: &str) -> String {
     }
 }
 
-/// The card that says where a block came from.
-fn card(id: &BlockId, made: &Generated, now: &str) -> Popover<Message> {
+/// The card that says where a block came from. `shows` is what an author has of its prompt who may ask for
+/// the block again.
+fn card(id: &BlockId, made: &Generated, now: &str, shows: Option<OnCard>) -> Popover<Message> {
     let strong = TEXT.weight(600);
     let (face, assistant) = match made.assistant.trim() {
         asking::NAME => (asking::face(), asking::NAME),
@@ -87,6 +93,25 @@ fn card(id: &BlockId, made: &Generated, now: &str) -> Popover<Message> {
         .child(face)
         .child(Element::text(assistant, strong))
         .child(Element::text(asked(made, now), TEXT).fg(tokens::FG_MUTED).shrink());
+    let card = |inside: Element<Message>| {
+        let inside = Element::column().width(INSIDE).gap(tokens::SPACE_SM).child(inside);
+        Popover::new(inside)
+            .label("Where this came from")
+            .side(Side::Top)
+            .max_width(CARD)
+            .on_close(Message::Made(Making::Close))
+    };
+    let (head, held) = match shows {
+        None => (head, None),
+        Some(OnCard { button, inside, stays }) => {
+            let head = head.height(HEAD).child(Element::row().grow(1.0)).child(button);
+            (head, inside.map(|inside| (inside, stays)))
+        }
+    };
+    if let Some((held, stays)) = held {
+        let card = card(Element::column().gap(tokens::SPACE_SM).child(head).child(held));
+        return if stays { card.beside().stays() } else { card.hovering() };
+    }
     let prompt = Element::column().max_height(PROMPT).scroll().child(Element::paragraph(made.prompt.trim(), TEXT));
     let says = "Convert to plain content";
     let does = "Removes the sparkle and the prompt";
@@ -107,22 +132,26 @@ fn card(id: &BlockId, made: &Generated, now: &str) -> Popover<Message> {
         );
     let foot =
         Element::column().padding(Edges::top(tokens::SPACE_XS)).border(Edges::top(1.0), tokens::CARD_LINE).child(plain);
-    let inside = Element::column().width(CARD - 2.0 * tokens::SPACE_MD - 2.0).gap(tokens::SPACE_SM);
-    Popover::new(inside.child(head).child(prompt).child(foot))
-        .label("Where this came from")
-        .side(Side::Top)
-        .max_width(CARD)
-        .hovering()
-        .on_close(Message::Made(Making::Close))
+    card(Element::column().gap(tokens::SPACE_SM).child(head).child(prompt).child(foot)).hovering()
+}
+
+/// How the sparkle of a block shows, and its card.
+pub(crate) struct Shows<'a> {
+    /// Whether the card is out.
+    pub open: bool,
+    /// How much of its colour the sparkle has, from none to all.
+    pub lit: f32,
+    /// What the card shows of the prompt for an author who may ask for the block again.
+    pub prompt: Option<OnCard>,
+    pub now: &'a str,
 }
 
 /// The sparkle beside a block that takes up `block` of a page area of `room`, with its card when that is out.
 pub(crate) fn sparkle(
     (id, made): (&BlockId, &Generated),
     (block, left): (Rect, f32),
-    open: bool,
-    now: &str,
     room: Size,
+    Shows { open, lit: glow, prompt, now }: Shows,
 ) -> Option<Element<Message>> {
     let at = place(block, left);
     if at.y <= -at.height || at.y >= room.height {
@@ -134,13 +163,13 @@ pub(crate) fn sparkle(
         .width(at.width)
         .height(at.height)
         .radius(tokens::RADIUS_CONTROL)
-        .fg(if open { lit } else { pale })
+        .fg(blend(if open { lit } else { pale }, CLAY, glow))
         .hover(Look::NONE.with_fg(lit))
         .ring(Ring::Outline(2.0))
         .role(Role::Button)
         .label("Generated with AI. Show the prompt.")
         .on_press(Message::Made(Making::Open(id.clone())))
-        .popover(card(id, made, now).open(open))
+        .popover(card(id, made, now, prompt).open(open))
         .child(Element::icon(icon::SPARKLE, at.width));
     // One that has scrolled part of the way out starts above the page area.
     let over = Element::column()

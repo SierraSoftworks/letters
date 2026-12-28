@@ -4292,6 +4292,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
+ "image",
  "letters-api",
  "letters-assist",
  "letters-convert",

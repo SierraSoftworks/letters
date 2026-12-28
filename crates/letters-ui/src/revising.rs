@@ -4,12 +4,17 @@
 //! the blocks it changes: a block keeps its id, its fields and the formatting of every word that stays, and
 //! only what the Markdown says otherwise is taken from it.
 
+use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::mem::discriminant;
 
-use letters_assist::Passage;
-use letters_convert::{from_markdown, to_markdown};
+use image::ImageReader;
+use letters_assist::{Passage, Piece};
+use letters_convert::{MarkdownImport, from_markdown, import_markdown, to_markdown};
 use letters_editor::compare;
-use letters_model::{Block, BlockKind, Body, BodyShape, Document, Mark, Run};
+use letters_model::{Block, BlockId, BlockKind, Body, BodyShape, Document, Mark, Run};
+
+use crate::window::PT;
 
 /// How far an item of a list is indented for each level it is nested. It is enough under any marker.
 const INDENT: usize = 4;
@@ -17,6 +22,9 @@ const INDENT: usize = 4;
 const RELATED: f32 = 0.4;
 /// The most pairs of blocks that are compared one by one. Longer changes are matched by their places.
 const MOST: usize = 1 << 14;
+
+/// The widest a picture is shown, in points, as one that is imported is.
+const WIDEST: f32 = 480.0;
 
 /// The blocks at the top of a document as the assistant reads them.
 pub(crate) fn passages(doc: &Document) -> Vec<Passage> {
@@ -53,6 +61,82 @@ pub(crate) fn revised(
         out.insert(at, Block { body, ..block.clone() });
     }
     out
+}
+
+/// The blocks of a passage that the assistant wrote, and the pictures they show by the names they go by.
+/// `was` is what the passage takes the place of: a block that is a new version of one there keeps its id. A
+/// link stays one only if it leads where `may` allows.
+pub(crate) fn composed(
+    piece: &Piece,
+    was: &[Block],
+    may: &dyn Fn(&str) -> bool,
+    new_id: &mut dyn FnMut() -> String,
+) -> (Vec<Block>, BTreeMap<String, Vec<u8>>) {
+    let picture = |path: &str| piece.pictures.iter().find(|picture| picture.name == path);
+    let mut files = |path: &str| picture(path).map(|picture| picture.bytes.clone());
+    let MarkdownImport { document, assets, .. } = import_markdown(&nested(&piece.text, Vec::new()), new_id, &mut files);
+    let mut blocks = document.blocks;
+    keep(&mut blocks, &|kind| match kind {
+        // A picture comes with the passage or not at all: nothing is fetched for it.
+        BlockKind::Figure { asset, .. } => asset.is_some(),
+        BlockKind::TableOfContents { .. } | BlockKind::LinkPreview { .. } => false,
+        _ => true,
+    });
+    unlink(&mut blocks, may);
+    let shown = |asset: &str| {
+        let bytes = assets.get(asset)?;
+        let scale = piece.pictures.iter().find(|picture| picture.bytes == *bytes)?.scale;
+        let (wide, _) = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+        Some((wide as f32 / PT / scale).min(WIDEST))
+    };
+    resize(&mut blocks, &shown);
+    let mut names = BTreeMap::new();
+    name_as(was, &mut blocks, &mut names);
+    refer(&mut blocks, &names);
+    (blocks, assets)
+}
+
+/// Shows each picture as wide as `shown` says, in its own shape.
+fn resize(blocks: &mut [Block], shown: &dyn Fn(&str) -> Option<f32>) {
+    for block in blocks {
+        if let BlockKind::Figure { asset: Some(asset), width, height, .. } = &mut block.kind
+            && let Some(wide) = shown(asset)
+        {
+            (*width, *height) = (wide, *height * wide / *width);
+        }
+        if let Body::Blocks(parts) = &mut block.body {
+            resize(parts, shown);
+        }
+    }
+}
+
+/// Gives each block the id of the one it is a new version of. `names` is told what each was called.
+fn name_as(was: &[Block], now: &mut [Block], names: &mut BTreeMap<BlockId, BlockId>) {
+    let pairs = paired(was, now);
+    for (block, held) in now.iter_mut().zip(pairs).filter_map(|(block, at)| Some((block, &was[at?]))) {
+        names.insert(std::mem::replace(&mut block.id, held.id.clone()), held.id.clone());
+        if let Body::Blocks(parts) = &mut block.body {
+            name_as(held.body.blocks(), parts, names);
+        }
+    }
+}
+
+/// Has the references among some blocks follow what those are called now.
+fn refer(blocks: &mut [Block], names: &BTreeMap<BlockId, BlockId>) {
+    for block in blocks {
+        match &mut block.body {
+            Body::Text(runs) => {
+                let now = |mark: Mark| match mark {
+                    Mark::Ref(block) => Mark::Ref(names.get(&block).cloned().unwrap_or(block)),
+                    mark => mark,
+                };
+                runs.iter_mut()
+                    .for_each(|run| run.marks = std::mem::take(&mut run.marks).into_iter().map(now).collect());
+            }
+            Body::Blocks(parts) => refer(parts, names),
+            Body::None => {}
+        }
+    }
 }
 
 /// The blocks that a block at the top of a document stands for: itself, or those an assistant wrote in it.
@@ -126,26 +210,35 @@ fn reread(block: &Block) -> Option<Block> {
     (read.len() == 1).then(|| read.remove(0)).filter(|read| same(block, read))
 }
 
+/// Takes out the blocks of a kind that `may` not stay, and those that held nothing else.
+fn keep(blocks: &mut Vec<Block>, may: &dyn Fn(&BlockKind) -> bool) {
+    blocks.retain_mut(|block| {
+        let parts = !block.body.blocks().is_empty();
+        if let Body::Blocks(parts) = &mut block.body {
+            keep(parts, may);
+        }
+        let left = block.body.blocks();
+        let bare = match block.kind {
+            BlockKind::Gallery { .. } => left.iter().all(|part| part.kind == BlockKind::Caption),
+            _ => left.is_empty(),
+        };
+        may(&block.kind) && !(parts && bare)
+    });
+}
+
 /// The blocks that Markdown stands for, with the items of a list nested from `depth` on. Pictures are left
 /// out: the assistant has none to give.
 fn read(markdown: &str, depth: u8, new_id: &mut dyn FnMut() -> String) -> Vec<Block> {
-    fn keep(blocks: &mut Vec<Block>) {
-        blocks.retain_mut(|block| {
-            let parts = !block.body.blocks().is_empty();
-            if let Body::Blocks(parts) = &mut block.body {
-                keep(parts);
-            }
-            let special = matches!(
-                block.kind,
-                BlockKind::Figure { .. }
-                    | BlockKind::Gallery { .. }
-                    | BlockKind::Caption
-                    | BlockKind::TableOfContents { .. }
-                    | BlockKind::LinkPreview { .. }
-            );
-            !special && !(parts && block.body.blocks().is_empty())
-        });
-    }
+    let special = |kind: &BlockKind| {
+        matches!(
+            kind,
+            BlockKind::Figure { .. }
+                | BlockKind::Gallery { .. }
+                | BlockKind::Caption
+                | BlockKind::TableOfContents { .. }
+                | BlockKind::LinkPreview { .. }
+        )
+    };
     // Items that come indented hang under others that are not among them, which stand in for the while. So
     // an item that is less nested than the first finds its level.
     let indent = first_indent(markdown);
@@ -154,7 +247,7 @@ fn read(markdown: &str, depth: u8, new_id: &mut dyn FnMut() -> String) -> Vec<Bl
     let above: String = (0..over).map(|level| format!("{}- above\n", " ".repeat(level * INDENT))).collect();
     let (mut doc, _) = from_markdown(&(above + &nested(markdown, levels)), new_id);
     let mut blocks = doc.blocks.split_off(over.min(doc.blocks.len()));
-    keep(&mut blocks);
+    keep(&mut blocks, &|kind| !special(kind));
     for block in blocks.iter_mut().filter(|_| over == 0) {
         if let BlockKind::ListItem { depth: deep, .. } = &mut block.kind {
             *deep = deep.saturating_add(depth);

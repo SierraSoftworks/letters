@@ -146,6 +146,15 @@ pub enum Request {
     LookUpMatches {
         typed: String,
     },
+    /// The author asks the assistant to write a passage of the document. Send it with the model of
+    /// `Window::settings`, let the service read what it needs of the document, and answer with
+    /// `Window::write` and this `number`. Keep none of it.
+    Write {
+        number: u64,
+        prompt: Box<letters_assist::Prompt>,
+    },
+    /// The author no longer waits for the passage that the [`Request::Write`] of this number asked for.
+    StopWrite(u64),
     /// Move the window with the pointer, which is held down on the bar: a bar that is the title bar asks
     /// (see `Window::set_chrome`).
     DragWindow,

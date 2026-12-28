@@ -19,7 +19,7 @@ use letters_render::{DisplayList, Item, Point, Rect};
 use crate::cards;
 use crate::color::{resolve, same};
 use crate::element::{Cursor, Element, Paint};
-use crate::icon;
+use crate::icon::{self, Icon};
 use crate::settings::{Section, Setting};
 use crate::style::{Align, Edges, Justify, Look, Ring};
 use crate::text::{TextShaper, TextStyle};
@@ -703,20 +703,7 @@ impl Set<'_> {
             .on_cancel(Message::Assist(Asking::Close));
         let field = Element::from(field).key((says, thread.written)).width(self.width - FIELD - CLOSE);
         let field = if takes { field.takes_focus() } else { field };
-        let send = Element::row()
-            .width(FIELD)
-            .height(FIELD)
-            .radius(tokens::RADIUS_CONTROL)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .bg(CLAY)
-            .hover(Look::bg(PRESSED))
-            .ring(Ring::Outline(2.0))
-            .role(Role::Button)
-            .label("Ask")
-            .on_press(Message::Assist(Asking::Send))
-            .disabled(typed.trim().is_empty())
-            .child(Element::icon(icon::SEND, 16.0).fg(ON_CLAY));
+        let send = go(icon::SEND, "Ask", Message::Assist(Asking::Send)).disabled(typed.trim().is_empty());
         (Element::row().gap(CLOSE).height(FIELD).child(field).child(send), FIELD)
     }
 
@@ -811,6 +798,42 @@ impl Set<'_> {
     }
 }
 
+/// The button that sends what was typed to the assistant.
+pub(crate) fn go(sign: Icon, says: &str, asked: Message) -> Element<Message> {
+    Element::row()
+        .width(tokens::CONTROL_HEIGHT)
+        .height(tokens::CONTROL_HEIGHT)
+        .radius(tokens::RADIUS_CONTROL)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .bg(CLAY)
+        .hover(Look::bg(PRESSED))
+        .ring(Ring::Outline(2.0))
+        .role(Role::Button)
+        .label(says)
+        .on_press(asked)
+        .child(Element::icon(sign, 16.0).fg(ON_CLAY))
+}
+
+/// A button in the assistant's colour that says what it does.
+pub(crate) fn clay(sign: Option<Icon>, says: &str, asked: Message) -> Element<Message> {
+    Element::row()
+        .height(tokens::CONTROL_HEIGHT)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .gap(tokens::SPACE_SM)
+        .radius(tokens::RADIUS_CONTROL)
+        .border(Edges::all(1.0), LINE)
+        .fg(INK)
+        .hover(Look::bg(SOFT))
+        .ring(Ring::Outline(2.0))
+        .role(Role::Button)
+        .label(says)
+        .on_press(asked)
+        .children(sign.map(|sign| Element::icon(sign, 16.0)))
+        .child(Element::text(says, TextStyle::control().size(tokens::TEXT_SM).weight(600)))
+}
+
 /// The assistant's face: its letter on clay.
 pub(crate) fn face() -> Element<Message> {
     let letter = Element::text("C", TextStyle::control().size(tokens::TEXT_XS).weight(600)).fg(ON_FACE);
@@ -854,6 +877,12 @@ impl Thinking {
         }
         self.round = now_ms.saturating_sub(*self.since.get_or_insert(now_ms)) % ROUND_MS;
         Some(now_ms + STEP_MS)
+    }
+
+    /// How strong what stands for a passage is drawn, which comes and goes once a round.
+    pub fn pale(&self, still: bool) -> f32 {
+        let part = if still { 0.0 } else { self.round as f32 / ROUND_MS as f32 };
+        1.0 - 0.55 * (part * std::f32::consts::PI).sin()
     }
 
     /// The dots, at the left of the room they are given.

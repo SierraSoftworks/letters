@@ -20,8 +20,8 @@ use crate::widgets::{Banner, Button, Menu, MenuItem, TextField, Tone};
 use crate::window::Message;
 
 const SWITCH: &str = "Writing assistant";
-const SWITCH_DOES: &str = "Ask Claude about a passage you select. While this is off, Letters shows and sends \
-                           nothing to do with it.";
+const SWITCH_DOES: &str = "Ask Claude about a passage, talk with it about the document, or have it write one from \
+                           a prompt. While this is off, Letters shows and sends nothing to do with it.";
 const HERE: &str = "In this document";
 const HERE_DOES: &str = "It has a password, so the assistant is off in it unless you turn it on here. The \
                          choice is kept on this device.";
@@ -32,8 +32,9 @@ const KEY_ABOUT: &str = "The monthly API credits of a Max, Ultra or Team plan ca
                          this computer's keychain.";
 /// Where a person makes a key.
 const CONSOLE: &str = "https://platform.claude.com/settings/keys";
-const PRIVACY: &str = "What you ask about goes to Anthropic with the section it is in, and only when you ask. In a \
-                       document with a password it all stays off until you turn it on there.";
+const PRIVACY: &str = "What you ask goes to Anthropic with the passage and the section it is in, or with what Claude \
+                       looks up in the document, and only when you ask. In a document with a password it all stays \
+                       off until you turn it on there.";
 const LOCKED: &str = "Password protected document: keep AI off to prevent accidental sharing of sensitive content?";
 /// The same where the window is narrower than that takes, with the answers beside it.
 const LOCKED_SHORT: &str = "Password protected: keep AI off?";

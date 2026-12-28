@@ -412,6 +412,12 @@ impl Harness<EditorApp> {
         self
     }
 
+    /// Hands over the passage that the writing assistant wrote, as the shell does.
+    pub fn write(&mut self, number: u64, piece: Result<letters_assist::Piece, letters_assist::Trouble>) -> &mut Self {
+        self.ui.write(number, piece, &mut self.platform);
+        self
+    }
+
     /// Hands over what was found of the page at an address, as a shell that was asked to fetch it does.
     pub fn fill_preview(&mut self, found: LinkPreviewFound) -> &mut Self {
         self.ui.fill_preview(found, &mut self.platform);

@@ -51,12 +51,15 @@ can be taken out again.
 - **Chat.** The button under the page opens a chat about the whole document. Its changes wait until you approve
   them, one by one. With Auto-Approve on they go straight onto the page. Chats are kept until you close the
   document.
+- **AI block.** Type `/ai` on an empty line and say what should go there: text, a table, a drawing or a
+  chart. A sparkle beside it marks what Claude wrote for everyone who edits the document, and keeps the prompt.
+  Rest on it to edit the prompt and generate the block again, or to turn it into plain content.
 - **Key.** It uses your own Anthropic API key, which the system's keychain keeps.
 - **`model`.** Left out, the most recent Sonnet your key can use.
-- **What is sent.** Your question, with the passage and the section around it, or in a chat what Claude looks
-  up in the document. Nothing is sent before you ask, and your comments and the history never are. In a
-  document with a password it stays off until you turn it on there. The owner of a server can turn it off for
-  every document kept on it.
+- **What is sent.** Your question, with the passage and the section around it, or for a chat or a block what
+  Claude looks up in the document. Nothing is sent before you ask, and your comments and the history never
+  are. In a document with a password it stays off until you turn it on there. The owner of a server can turn
+  it off for every document kept on it.
 
 ## Usage reports
 
