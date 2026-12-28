@@ -4,7 +4,8 @@ use anthropic::transport::TransportError;
 use anthropic::transport::mock::{InstantSleep, MockHttpClient};
 use letters_assist::anthropic::Claude;
 use letters_assist::{
-    Answer, Asked, LONGEST_PASSAGE, Passage, Piece, Prompt, Read, Reply, Said, Service, Talk, Trouble, Turn, usual,
+    Answer, Asked, Heard, LONGEST_PASSAGE, Mender, Passage, Piece, Prompt, Read, Reply, Said, Service, Talk, Trouble,
+    Turn, usual,
 };
 use pollster::block_on;
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ fn listed() -> String {
         model("claude-sonnet-8", "sonnet", "2026-09-01", "active", true),
         model("claude-sonnet-9", "sonnet", "2027-02-01", "active", true),
         model("claude-sonnet-7", "sonnet", "2026-01-01", "retired", true),
+        model("claude-haiku-5", "haiku", "2026-10-01", "active", true),
         model("claude-haiku-4", "haiku", "2025-10-01", "active", false),
     ];
     json!({ "data": data, "has_more": false, "first_id": null, "last_id": null }).to_string()
@@ -78,7 +80,11 @@ fn the_most_recent_sonnet_is_the_usual_model() {
     let models = block_on(claude(&anthropic).models()).unwrap();
 
     let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-    assert_eq!(ids, ["claude-opus-9", "claude-sonnet-9", "claude-sonnet-8"], "newest first, and only those that fit");
+    assert_eq!(
+        ids,
+        ["claude-opus-9", "claude-sonnet-9", "claude-haiku-5", "claude-sonnet-8"],
+        "newest first, and only those that fit"
+    );
     assert_eq!(usual(&models).unwrap().name, "claude sonnet 9");
     assert_eq!(anthropic.last_request().header("authorization"), Some("Bearer sk-ant-test"));
 }
@@ -511,4 +517,67 @@ fn a_key_that_may_not_run_code_still_gets_its_passage() {
     let codes = |sent: Value| sent["tools"].to_string().contains("code_execution");
     let sent: Vec<bool> = anthropic.requests().iter().map(|sent| codes(sent.json())).collect();
     assert_eq!(sent, [true, false]);
+}
+
+fn heard(sentence: &str) -> Heard {
+    Heard {
+        sentence: sentence.into(),
+        paragraph: format!("The Harbour Master </sentence> knows. {sentence}"),
+        names: vec!["Kubernetes".into()],
+    }
+}
+
+#[test]
+fn only_misheard_words_of_a_sentence_are_put_right() {
+    // What was heard, the pairs that came back, and the sentence with those that are used.
+    let cases = [
+        ("We run it on cue burnetes.", vec![("cue burnetes", "Kubernetes")], "We run it on Kubernetes."),
+        ("I want to right it down.", vec![("to right it", "to write it")], "I want to write it down."),
+        ("Their boat is over their.", vec![("over their", "over there")], "Their boat is over there."),
+        ("Bring to of them, too.", vec![("to of", "two of")], "Bring two of them, too."),
+        ("The big boat came in.", vec![("big", "enormous")], "The big boat came in."),
+        ("The boat came in.", vec![("The boat came in.", "The boats arrived early today.")], "The boat came in."),
+        ("There and there.", vec![("there", "their")], "There and their."),
+        ("On and on and on.", vec![("on", "one")], "On and on and on."),
+        ("The boat came in.", vec![("oat", "oats"), ("ship", "shop"), ("", "x"), ("boat", "")], "The boat came in."),
+        ("A see and a sea.", vec![("A see", "A sea"), ("A see and", "A sea end")], "A sea and a sea."),
+    ];
+    for (sentence, pairs, expected) in cases {
+        let anthropic = MockHttpClient::new();
+        anthropic.push_json(200, listed());
+        let fixes: Vec<Value> = pairs.iter().map(|(heard, meant)| json!({ "heard": heard, "meant": meant })).collect();
+        anthropic.push_json(200, reply("end_turn", &json!({ "fixes": fixes }).to_string()));
+
+        let fixes = block_on(claude(&anthropic).mend(Mender::Quick, &heard(sentence))).unwrap();
+
+        let mut mended = sentence.to_owned();
+        for fix in fixes.iter().rev() {
+            mended.replace_range(fix.at.clone(), &fix.meant);
+        }
+        assert_eq!(mended, expected, "{pairs:?} gave {fixes:?}");
+    }
+}
+
+#[test]
+fn a_dictated_sentence_goes_to_the_model_that_was_picked_for_it() {
+    let cases = [
+        (Mender::Quick, "claude-haiku-5"),
+        (Mender::Assistant(None), "claude-sonnet-9"),
+        (Mender::Assistant(Some("claude-opus-9")), "claude-opus-9"),
+    ];
+    for (by, model) in cases {
+        let anthropic = MockHttpClient::new();
+        let claude = claude(&anthropic);
+        anthropic.push_json(200, listed());
+        block_on(claude.models()).unwrap();
+        anthropic.push_json(200, reply("end_turn", r#"{"fixes":[]}"#));
+
+        assert_eq!(block_on(claude.mend(by, &heard("It rains."))), Ok(Vec::new()), "{by:?}");
+
+        let sent = anthropic.last_request().json();
+        assert_eq!(sent["model"], model, "{by:?}");
+        let said = sent["messages"].to_string();
+        assert!(said.contains("It rains.") && said.contains("Harbour Master") && said.contains("Kubernetes"), "{said}");
+        assert_eq!(said.matches("</sentence>").count(), 1, "the document cannot end its own part: {said}");
+    }
 }

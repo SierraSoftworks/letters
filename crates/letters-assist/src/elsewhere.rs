@@ -14,13 +14,14 @@ use letters_render::Font;
 use serde_json::Value;
 
 use crate::able::{BYTES, share};
-use crate::brief::{self, By, Thread, Tools, WORDINGS, Written};
+use crate::brief::{self, By, Mended, Thread, Tools, WORDINGS, Written};
 use crate::desk::{self, Desk, Tool};
 use crate::drawing::Lend;
 use crate::studio::Studio;
 use crate::work::{self, Came, Exchange, Known, Refused, Step};
 use crate::{
-    Able, Answer, Asked, LONGEST_PASSAGE, Model, Passage, Piece, Prompt, Provider, Reply, Said, Service, Talk, Trouble,
+    Able, Answer, Asked, Fix, Heard, LONGEST_PASSAGE, Mender, Model, Passage, Piece, Prompt, Provider, Reply, Said,
+    Service, Talk, Trouble,
 };
 
 use line::Line;
@@ -159,15 +160,27 @@ impl Elsewhere {
             let room = share(room, role.len() / BYTES).checked_sub(passage * WORDINGS).ok_or(Trouble::TooLong)?;
             shorten(&mut asked, room);
         }
-        let mut talker = self.begin(model, &role, brief::asked(&asked), std::iter::empty()).await?;
-        if held {
+        let text = self.said(model, &role, brief::asked(&asked), held.then(Written::form)).await?;
+        Ok(Written::found(&text).read(asked.passage.len())?)
+    }
+
+    async fn mended(&self, model: &str, heard: &Heard) -> Result<Vec<Fix>, Refused> {
+        let held = !self.near;
+        let text = self.said(model, &brief::mends(held), brief::heard(heard), held.then(Mended::form)).await?;
+        Ok(Mended::found(&text).read(heard))
+    }
+
+    /// What `model` says to one request, in `form` where the service is to hold it to one.
+    async fn said(&self, model: &str, role: &str, thread: Thread, form: Option<Value>) -> Result<String, Refused> {
+        let mut talker = self.begin(model, role, thread, std::iter::empty()).await?;
+        if let Some(form) = form {
             match talker.format {
-                Format::Messages => messages::held(&mut talker.asks, Written::form()),
-                Format::Responses => responses::held(&mut talker.asks, Written::form()),
+                Format::Messages => messages::held(&mut talker.asks, form),
+                Format::Responses => responses::held(&mut talker.asks, form),
             }
         }
         match talker.step().await? {
-            Step::Said(text) => Ok(Written::found(&text).read(asked.passage.len())?),
+            Step::Said(text) => Ok(text),
             _ => Err(Trouble::Failed.into()),
         }
     }
@@ -316,6 +329,10 @@ impl Service for Elsewhere {
 
     async fn write(&self, chosen: Option<&str>, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Result<Piece, Trouble> {
         self.known.asks(self, chosen, async |model| self.piece(model, prompt, stopped).await).await
+    }
+
+    async fn mend(&self, by: Mender<'_>, heard: &Heard) -> Result<Vec<Fix>, Trouble> {
+        self.known.mends(self, by, async |model| self.mended(model, heard).await).await
     }
 }
 

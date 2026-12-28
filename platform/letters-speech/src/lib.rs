@@ -7,9 +7,11 @@
 mod listener;
 mod mel;
 mod model;
+mod sound;
 
 pub use listener::Listener;
 pub use model::{FILES, Model};
+pub use sound::{Levels, Resampler};
 
 /// How many samples a second of sound has, in one channel.
 pub const RATE: usize = 16_000;

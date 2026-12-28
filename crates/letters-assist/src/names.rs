@@ -117,4 +117,9 @@ impl Provider {
             Self::LmStudio | Self::Other => None,
         }
     }
+
+    /// The class that answers soonest, in the same way, where the service is known to have one.
+    pub fn quick(self) -> Option<(&'static str, &'static str)> {
+        matches!(self, Self::Anthropic | Self::OpenRouter).then_some(("Haiku", "Claude"))
+    }
 }

@@ -79,14 +79,15 @@ fn routed(listed: &Value) -> Vec<(Model, Listed)> {
         let (id, name) = (text(model, "id"), text(model, "name"));
         // "Anthropic: Claude Sonnet 5.6"
         let name = name.split_once(": ").map_or(name, |(_, name)| name).to_owned();
-        let usual = id.starts_with("anthropic/claude-sonnet-");
+        let of = |class| id.strip_prefix("anthropic/claude-").is_some_and(|id| id.starts_with(class));
+        let (usual, quick) = (of("sonnet-"), of("haiku-"));
         let sees = says(&model["architecture"]["input_modalities"], "image");
         let listed = Listed { room: holds(&model["context_length"]), sees };
-        (model["created"].as_i64(), (Model { id: id.to_owned(), name, usual }, listed))
+        (model["created"].as_i64(), (Model { id: id.to_owned(), name, usual, quick }, listed))
     };
     let models = entries(listed, "data").filter(fits).map(model);
-    let (mut usual, others): (Vec<_>, Vec<_>) = models.partition(|(_, (model, _))| model.usual);
-    usual.sort_by_key(|(created, _)| Reverse(*created));
+    let (mut usual, others): (Vec<_>, Vec<_>) = models.partition(|(_, (model, _))| model.usual || model.quick);
+    usual.sort_by_key(|(created, (model, _))| (model.quick, Reverse(*created)));
     let room = OFFERED.saturating_sub(usual.len());
     usual.into_iter().chain(others.into_iter().take(room)).map(|(_, model)| model).collect()
 }
@@ -118,7 +119,7 @@ fn chats(id: &str) -> Option<Model> {
     if let Some(first) = tier.chars().next() {
         name = format!("{name} {}{}", first.to_ascii_uppercase(), &tier[1..]);
     }
-    Some(Model { id: id.to_owned(), name, usual: tier == "sol" })
+    Some(Model { id: id.to_owned(), name, usual: tier == "sol", quick: false })
 }
 
 fn studio(listed: &Value) -> Vec<(Model, Listed)> {
@@ -128,7 +129,7 @@ fn studio(listed: &Value) -> Vec<(Model, Listed)> {
         let name = Some(text(model, "display_name")).filter(|name| !name.is_empty()).unwrap_or(&id).to_owned();
         let room = loaded.and_then(|room| u32::try_from(room).ok()).or(Some(UNSAID));
         let sees = model["capabilities"]["vision"] == true;
-        (loaded.is_some(), (Model { id, name, usual: false }, Listed { room, sees }))
+        (loaded.is_some(), (Model { id, name, usual: false, quick: false }, Listed { room, sees }))
     };
     let mut models: Vec<_> = entries(listed, "models").filter(|model| model["type"] == "llm").map(model).collect();
     // The one that is loaded answers at once.
@@ -142,7 +143,7 @@ fn plain(listed: &Value) -> Vec<(Model, Listed)> {
         // As vLLM, llama.cpp and those that go between say it.
         let said = [&model["max_model_len"], &model["meta"]["n_ctx"], &model["context_length"]];
         let room = said.iter().find_map(|room| room.as_u64()).map_or(Some(UNSAID), |room| holds(&room.into()));
-        (Model { name: id.clone(), id, usual: false }, Listed { room, sees: false })
+        (Model { name: id.clone(), id, usual: false, quick: false }, Listed { room, sees: false })
     };
     let models = entries(listed, "data").filter(|model| !text(model, "id").contains("embed"));
     first(models.map(model).filter(|(model, _)| !model.id.is_empty()).collect())

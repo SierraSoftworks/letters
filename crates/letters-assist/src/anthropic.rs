@@ -15,11 +15,14 @@ use anthropic::types::models::{ModelInfo, ModelInfoLifecycle, ModelLine, ModelLi
 use anthropic::{ApiErrorKind, CallError, Client, ClientBuilder};
 use letters_render::Font;
 
-use crate::brief::{self, By, Thread, WORDINGS, Written};
+use crate::brief::{self, By, Mended, Thread, WORDINGS, Written};
 use crate::desk::{self, Desk, Tool};
 use crate::drawing::Lend;
 use crate::work::{self, Call, Came, Exchange, Known, Refused, Step, Told};
-use crate::{Able, Answer, Asked, LONGEST_PASSAGE, Model, Picture, Piece, Prompt, Reply, Service, Talk, Trouble};
+use crate::{
+    Able, Answer, Asked, Fix, Heard, LONGEST_PASSAGE, Mender, Model, Picture, Piece, Prompt, Reply, Service, Talk,
+    Trouble,
+};
 
 mod writing;
 
@@ -74,6 +77,18 @@ impl Claude {
         Ok(read(&call.await?, asked.passage.len())?)
     }
 
+    async fn mended(&self, model: &str, heard: &Heard) -> Result<Vec<Fix>, Refused> {
+        // A sentence that a model declines stays as it was heard, so no other is asked in its place.
+        let asks = MessageCreateParams::new(model, said(brief::heard(heard)), brief::MENDED as i64)
+            .system(brief::mends(true))
+            .output_config(
+                BetaOutputConfig::new().effort(BetaEffortLevel::Low).format(BetaJsonOutputFormat::new(Mended::form())),
+            );
+        let reply = self.client.beta().messages().create(asks).timeout(brief::SOON).total_timeout(brief::SOON).await?;
+        let mended: Mended = serde_json::from_str(ending(&reply)?).map_err(|_| Trouble::Failed)?;
+        Ok(mended.read(heard))
+    }
+
     async fn reply(&self, model: &str, talk: &Talk, stopped: &dyn Fn() -> bool) -> Result<Reply, Refused> {
         let tools = desk::Call::reading().into_iter().chain(desk::Call::changing());
         let asks = with_tools(model, brief::chats(talk), brief::talk(talk), tools);
@@ -118,6 +133,10 @@ impl Service for Claude {
     async fn write(&self, chosen: Option<&str>, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Result<Piece, Trouble> {
         self.known.asks(self, chosen, async |model| self.piece(model, prompt, stopped).await).await
     }
+
+    async fn mend(&self, by: Mender<'_>, heard: &Heard) -> Result<Vec<Fix>, Trouble> {
+        self.known.mends(self, by, async |model| self.mended(model, heard).await).await
+    }
 }
 
 /// Whether Letters can ask this model: it must still be offered, and answer in the form that is asked for.
@@ -128,8 +147,9 @@ fn fits(model: &ModelInfo) -> bool {
 }
 
 fn named(model: ModelInfo) -> Model {
-    let usual = model.line == Some(ModelLine::Sonnet) && model.lifecycle == ModelInfoLifecycle::Active;
-    Model { usual, id: model.id, name: model.display_name }
+    let active = model.lifecycle == ModelInfoLifecycle::Active;
+    let of = |line| active && model.line == Some(line);
+    Model { usual: of(ModelLine::Sonnet), quick: of(ModelLine::Haiku), id: model.id, name: model.display_name }
 }
 
 fn said(thread: Thread) -> Vec<BetaMessageParam> {
@@ -274,8 +294,8 @@ fn settle(said: &mut BetaMessage) {
     });
 }
 
-/// Reads the reply about a passage of `paragraphs` paragraphs.
-fn read(reply: &BetaMessage, paragraphs: usize) -> Result<Answer, Trouble> {
+/// The text that a finished reply ends with.
+fn ending(reply: &BetaMessage) -> Result<&str, Trouble> {
     if !matches!(reply.stop_reason, Some(BetaStopReason::EndTurn)) {
         return Err(ended(reply.stop_reason.as_ref()));
     }
@@ -283,7 +303,12 @@ fn read(reply: &BetaMessage, paragraphs: usize) -> Result<Answer, Trouble> {
         BetaContentBlock::Text(text) => Some(text.text.as_str()),
         _ => None,
     });
-    let written: Written = text.and_then(|text| serde_json::from_str(text).ok()).ok_or(Trouble::Failed)?;
+    text.ok_or(Trouble::Failed)
+}
+
+/// Reads the reply about a passage of `paragraphs` paragraphs.
+fn read(reply: &BetaMessage, paragraphs: usize) -> Result<Answer, Trouble> {
+    let written: Written = serde_json::from_str(ending(reply)?).map_err(|_| Trouble::Failed)?;
     written.read(paragraphs)
 }
 
