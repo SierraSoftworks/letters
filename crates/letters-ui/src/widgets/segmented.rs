@@ -15,14 +15,13 @@ const INSET: f32 = 2.0;
 pub struct Segmented<M> {
     label: String,
     size: ControlSize,
-    segments: Vec<(String, bool, Option<M>)>,
-    tint: Option<(Ink, Ink)>,
+    segments: Vec<(String, bool, M)>,
 }
 
 impl<M> Segmented<M> {
     /// A control with a name for assistive technology.
     pub fn new(label: impl Into<String>) -> Self {
-        Self { label: label.into(), size: ControlSize::default(), segments: Vec::new(), tint: None }
+        Self { label: label.into(), size: ControlSize::default(), segments: Vec::new() }
     }
 
     pub fn small(mut self) -> Self {
@@ -32,19 +31,7 @@ impl<M> Segmented<M> {
 
     /// A choice, whether it is the one in force, and what a press on it sends.
     pub fn segment(mut self, label: impl Into<String>, chosen: bool, message: M) -> Self {
-        self.segments.push((label.into(), chosen, Some(message)));
-        self
-    }
-
-    /// A choice that cannot be made now.
-    pub fn unavailable(mut self, label: impl Into<String>) -> Self {
-        self.segments.push((label.into(), false, None));
-        self
-    }
-
-    /// Shows the choice in force with this ink on this ground, and not raised.
-    pub fn tint(mut self, ink: Ink, ground: Ink) -> Self {
-        self.tint = Some((ink, ground));
+        self.segments.push((label.into(), chosen, message));
         self
     }
 }
@@ -82,15 +69,10 @@ impl<M> From<Segmented<M>> for Element<M> {
                 .label(label.as_str())
                 .checked(chosen)
                 .child(Element::text(label, style).shrink().decorative())
-                .disabled(message.is_none());
-            if let Some(message) = message {
-                segment = segment.on_press(message);
+                .on_press(message);
+            if chosen {
+                segment = segment.bg(tokens::SURFACE_RAISED).shadow(tokens::SHADOW_CARD);
             }
-            segment = match control.tint.filter(|_| chosen) {
-                Some((ink, ground)) => segment.fg(ink).bg(ground).hover(Look::NONE.with_fg(ink)),
-                None if chosen => segment.bg(tokens::SURFACE_RAISED).shadow(tokens::SHADOW_CARD),
-                None => segment,
-            };
             track = track.child(segment);
         }
         track

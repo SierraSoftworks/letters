@@ -48,8 +48,9 @@ Off until you turn it on, in the desktop app. The document's history says what C
 can be taken out again.
 
 - **Ask.** Select a passage and press Ask. A wording it offers goes in only when you choose it.
-- **Chat.** The button under the page opens a chat about the whole document. On Approve its changes wait until
-  you choose, one by one. On Auto they go straight onto the page. Chats are kept until you close the document.
+- **Chat.** The button under the page opens a chat about the whole document. Its changes wait until you approve
+  them, one by one. With Auto-Approve on they go straight onto the page. Chats are kept until you close the
+  document.
 - **Key.** It uses your own Anthropic API key, which the system's keychain keeps.
 - **`model`.** Left out, the most recent Sonnet your key can use.
 - **What is sent.** Your question, with the passage and the section around it, or in a chat what Claude looks

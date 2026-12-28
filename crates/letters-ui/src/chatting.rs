@@ -30,7 +30,8 @@ use crate::settings::Setting;
 use crate::style::{Align, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
 use crate::tokens;
-use crate::widgets::{Button, Segmented, Side, SidePanel, banner, side_panel};
+use crate::widgets::switch::track;
+use crate::widgets::{Button, Side, SidePanel, banner, side_panel};
 use crate::window::Message;
 
 /// How tall the pill is, how wide its parts are, and how far it keeps from the bottom of the page area.
@@ -46,6 +47,8 @@ const QUIET_MS: u64 = 1500;
 
 /// In a window narrower than this the panel lies over the page.
 pub(crate) const NARROW: f32 = 1000.0;
+/// The switch that lets changes go straight onto the page.
+const AUTO: &str = "Auto-Approve";
 /// The room beside the text of the composer, between its frame and its edges.
 const ROOM: (f32, f32) = (12.0, 10.0);
 /// The least that the composer has for its text, and the most before it scrolls.
@@ -1035,12 +1038,21 @@ impl Chats {
             false => field,
         };
         let chosen = self.auto && auto;
-        let modes = Segmented::new("Changes").small().tint(INK, SOFT);
-        let modes = modes.segment("Approve", !chosen, send(Chatting::Auto(false)));
-        let modes = match auto {
-            true => modes.segment("Auto", chosen, send(Chatting::Auto(true))),
-            false => modes.unavailable("Auto"),
-        };
+        let switch = Element::row()
+            .align(Align::Center)
+            .gap(tokens::SPACE_SM)
+            .height(tokens::CONTROL_HEIGHT)
+            .radius(tokens::RADIUS_CONTROL)
+            .ring(Ring::Outline(2.0))
+            .cursor(Cursor::Pointer)
+            .role(Role::Switch)
+            .label(AUTO)
+            .checked(chosen)
+            .focusable()
+            .on_press(send(Chatting::Auto(!chosen)))
+            .disabled(!auto)
+            .child(track(chosen, CLAY))
+            .child(Element::text(AUTO, TextStyle::control().size(tokens::TEXT_SM)).decorative());
         let (sign, says, does) = match self.waits() {
             Some(_) => (icon::SQUARE, "Stop", Chatting::Stop),
             None => (icon::SEND, "Send", Chatting::Send),
@@ -1059,7 +1071,7 @@ impl Chats {
             .on_press(send(does))
             .disabled(self.waits().is_none() && self.typed.is_blank())
             .child(Element::icon(sign, 16.0).fg(ON_CLAY));
-        let foot = Element::row().align(Align::Center).justify(Justify::Between).child(modes).child(button);
+        let foot = Element::row().align(Align::Center).justify(Justify::Between).child(switch).child(button);
         let frame = Element::column()
             .gap(tokens::SPACE_SM)
             .padding(Edges { top: ROOM.1, right: ROOM.1, bottom: tokens::SPACE_SM, left: ROOM.0 })

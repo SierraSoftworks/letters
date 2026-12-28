@@ -9,6 +9,7 @@ use letters_ui::{Access, Assistant, Peer, Request, SafeMode, Settings};
 const TEXT: &str = "# Roof\n\nThe work starts on 9 March.\n\nThe scaffolding has to be up by 7 March.\n\nIt will take somewhere around three weeks, we are told.\n\nAsk the neighbours.\n";
 const PILL: &str = "Chat with Claude";
 const FIELD: &str = "Message";
+const AUTO: &str = "Auto-Approve";
 
 /// Two of its paragraphs, by their places, with the words they are to have.
 const DATE: (usize, &str, &str) = (2, "The scaffolding has to be up by 8 March.", "Scaffolding date");
@@ -24,12 +25,12 @@ fn window() -> Harness {
     window
 }
 
-/// A window with its chat open, on Approve or on Auto.
+/// A window with its chat open, where changes are approved one by one or, with `auto`, as they come.
 fn chat(auto: bool) -> Harness {
     let mut window = window();
     window.click(Role::Button, PILL);
     if auto {
-        window.click(Role::RadioButton, "Auto");
+        window.click(Role::Switch, AUTO);
     }
     window
 }
@@ -179,6 +180,8 @@ fn changes_wait_where_they_may_not_go_in_at_once() {
     assert!(reads(&window, BEFORE));
     let (_, talk) = say(&mut window, "Again");
     assert!(!talk.auto);
+    let switch = window.find(Role::Switch, AUTO).expect("the switch shows");
+    assert!(switch.disabled && switch.toggled == Some(false));
 }
 
 #[test]

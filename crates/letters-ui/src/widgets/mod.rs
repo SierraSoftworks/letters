@@ -8,6 +8,7 @@ pub(crate) mod options;
 mod popover;
 mod segmented;
 pub(crate) mod side_panel;
+pub(crate) mod switch;
 mod text_field;
 mod toast;
 pub(crate) mod top_bar;

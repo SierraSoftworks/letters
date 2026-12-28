@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 
 use accesskit::{HasPopup, Role};
-use letters_render::Size;
 
 use crate::color::{fade, same};
 use crate::element::{Cursor, Element};
@@ -17,6 +16,7 @@ use crate::style::{Align, Edges, Justify, Look, Ring};
 use crate::text::TextStyle;
 use crate::theme::accent;
 use crate::tokens::{self, Color as Ink};
+use crate::widgets::switch::track;
 use crate::widgets::{Button, Menu, MenuItem, Popover, Side, SidePanel, TextField};
 use crate::window::Message;
 
@@ -35,9 +35,6 @@ const DOT: f32 = 20.0;
 const LANGUAGES: f32 = 296.0;
 /// The box that is ticked while usage reports are on.
 const TICK: f32 = 16.0;
-/// A switch: its track and its knob.
-const SWITCH: Size = Size { width: 36.0, height: 20.0 };
-const KNOB: f32 = 16.0;
 /// What the switch for the writing stats is called, and what it shows.
 const STATS: &str = "Writing stats";
 const STATS_ARE: &str = "Show the word count and reading time at the edge of the window while editing. Hover \
@@ -465,16 +462,6 @@ fn stats(settings: &Settings) -> Element<Message> {
 /// A setting that is on or off, with what it does under it. `label` is what the switch in the row `name`
 /// is called, and `asks` what a press on it sends.
 pub(crate) fn switch(name: &str, label: &str, about: &str, on: bool, asks: Setting) -> Element<Message> {
-    let knob = Element::row().width(KNOB).height(KNOB).radius(KNOB / 2.0).bg(tokens::ON_SOLID);
-    let track = Element::row()
-        .align(Align::Center)
-        .justify(if on { Justify::End } else { Justify::Start })
-        .width(SWITCH.width)
-        .height(SWITCH.height)
-        .padding(Edges::xy((SWITCH.height - KNOB) / 2.0, 0.0))
-        .radius(SWITCH.height / 2.0)
-        .bg(if on { accent().solid } else { tokens::FG_MUTED })
-        .child(knob);
     let switch = Element::row()
         .align(Align::Center)
         .height(tokens::CONTROL_HEIGHT)
@@ -487,7 +474,7 @@ pub(crate) fn switch(name: &str, label: &str, about: &str, on: bool, asks: Setti
         .focusable()
         .cursor(Cursor::Pointer)
         .on_press(Message::Settings(asks))
-        .child(track.decorative());
+        .child(track(on, accent().solid));
     row(name, Element::row().child(switch), Some(about))
 }
 
