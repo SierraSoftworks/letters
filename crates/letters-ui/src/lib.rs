@@ -55,6 +55,7 @@ mod references;
 mod renaming;
 mod restyle;
 mod review;
+mod revising;
 mod safe;
 mod seen;
 mod servers;
