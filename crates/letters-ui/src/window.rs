@@ -23,6 +23,7 @@ use letters_model::{
 use letters_render::image::{Image, Images};
 use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Size};
 use letters_spell::Dictionary;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::asking::{self, Asking, Asks};
 use crate::assisting::{Assistant, Assisting, Here};
@@ -50,6 +51,7 @@ use crate::importing::{self, Import, ImportOffer, Imported, Importing};
 use crate::insert::{Insert, Inserting, Put};
 use crate::kept::{TrustedFolder, TrustedSource};
 use crate::languages::{self, Fence, Fencing, Languages, Languaging};
+use crate::lookup::{self, Looking, Lookups, Word};
 use crate::maths::{self, Maths, Sheet, SheetLines, Source};
 use crate::merging::{Confirmed, MergeAsk, MergeFile, Merges, Merging};
 use crate::motion::{self, FRAME_MS};
@@ -324,6 +326,8 @@ pub enum Message {
     Note(Noting),
     /// What the card that asks the writing assistant about a passage asks for.
     Assist(Asking),
+    /// What is asked of Look up: the card on a selected word, and the search.
+    Look(Looking),
     /// What the safe mode bar, a link and the card about a link ask for.
     Safe(Safely),
     /// What the bar about conflict copies and the card about files to merge ask for.
@@ -453,6 +457,7 @@ impl Ui<EditorApp> {
         app.editor.select(selection);
         app.mark();
         app.reveal();
+        app.look_sync();
     }
 
     /// The document's style, which a shell writes when it saves.
@@ -678,6 +683,23 @@ impl Ui<EditorApp> {
     /// The author alone sees it, and an answer nobody waits for is let go.
     pub fn answer(&mut self, number: u64, answer: Result<letters_assist::Answer, letters_assist::Trouble>) {
         self.app_mut().asks.answer(number, answer);
+    }
+
+    /// Says whether the shell looks words up, for a build that holds no words of its own: it then answers
+    /// [`Request::LookUp`] and [`Request::LookUpMatches`]. Until it says so such a build offers no Look up. A
+    /// build with its own words offers it whatever is said here, and asks for nothing.
+    pub fn set_look_up(&mut self, answers: bool) {
+        self.app_mut().looks.offer(answers);
+    }
+
+    /// Hands over the entry asked for with [`Request::LookUp`]: `None` for a word the dictionary lacks.
+    pub fn looked_up(&mut self, word: &str, accent: letters_lookup::Accent, entry: Option<letters_lookup::Entry>) {
+        self.app_mut().looks.looked_up(word, accent, entry);
+    }
+
+    /// Hands over the words asked for with [`Request::LookUpMatches`].
+    pub fn look_up_matches(&mut self, typed: &str, found: Vec<letters_lookup::Match>) {
+        self.app_mut().looks.matches_found(typed, found);
     }
 
     pub fn settings(&self) -> &Settings {
@@ -1528,6 +1550,8 @@ pub struct EditorApp {
     assisting: Assisting,
     /// What the author asks the assistant about a passage, while its card is open.
     asks: Asks,
+    /// What is looked up: the card on the selected word, the search, and the answers.
+    looks: Lookups,
     /// The conflict whose two versions show in the page.
     review: Review,
     /// What the note that is open says, set to be drawn.
@@ -1689,6 +1713,7 @@ impl EditorApp {
             margin: Margin::default(),
             assisting: Assisting::default(),
             asks: Asks::default(),
+            looks: Lookups::default(),
             review: Review::default(),
             said: Said::default(),
             cards: Cards::default(),
@@ -2481,7 +2506,7 @@ impl EditorApp {
     fn selection_tools(&self, viewport: Rect) -> Option<Popover<Message>> {
         let selection = self.editor.selection().filter(|selection| !selection.is_caret())?;
         // Someone who only reads has nothing to make of what they select.
-        if self.dragging || !self.margin.offers() || self.commands.open() || self.margin.reads {
+        if self.dragging || !self.margin.offers() || self.commands.open() || self.looks.open() || self.margin.reads {
             return None;
         }
         // A place that was found is selected to be looked at, not to have something made of it.
@@ -2498,7 +2523,117 @@ impl EditorApp {
             let key = commands::shortcut(&Act::Ask, self.editor.keymap(), self.mac);
             key.map_or("Ask".to_owned(), |key| format!("Ask ({key})"))
         });
-        Some(Margin::tools(linked, ask, above).at(self.onto(*from)))
+        let look = self.looks.word().map(|_| (self.key_named(lookup::NAME, &Act::LookUp), self.looks.pinned()));
+        Some(Margin::tools(linked, ask, look, above).at(self.onto(*from)))
+    }
+
+    /// A name with the key of the command it stands for, as a tooltip writes them.
+    fn key_named(&self, name: &str, act: &Act) -> String {
+        let key = commands::shortcut(act, self.editor.keymap(), self.mac);
+        key.map_or(name.to_owned(), |key| format!("{name} ({key})"))
+    }
+
+    /// The selected stretch of text when it can be looked up: a word or a few of one block, while the
+    /// page shows and nothing is being dragged.
+    fn looked(&self) -> Option<Word> {
+        if !self.looks.offered() || self.dragging || self.away() || self.carded() {
+            return None;
+        }
+        let selection = self.editor.selection().filter(|selection| !selection.is_caret())?;
+        self.word_of(selection)
+    }
+
+    /// What is looked up of a stretch of the page.
+    fn word_of(&self, selection: &Selection) -> Option<Word> {
+        if selection.anchor.block != selection.head.block || self.editor.picture().is_some() {
+            return None;
+        }
+        let (from, to) =
+            (selection.anchor.offset.min(selection.head.offset), selection.anchor.offset.max(selection.head.offset));
+        let text = self.editor.doc().block(&selection.head.block)?.plain_text();
+        Word::of(selection, text.get(from..to)?)
+    }
+
+    /// The language of the text at the caret as Look up needs it: the accent its English is said in, and
+    /// the name of the language when it is not English, which Look up has no words of.
+    fn tongue(&self) -> (letters_lookup::Accent, Option<String>) {
+        let head = self.editor.selection().map(|selection| &selection.head);
+        let tag = head.and_then(|head| letters_spell::language_at(self.editor.doc(), &head.block, head.offset));
+        let tag = tag.unwrap_or(&self.editor.doc().language);
+        let mut parts = tag.split(['-', '_']);
+        let english = parts.next().is_none_or(|language| language.is_empty() || language.eq_ignore_ascii_case("en"));
+        let region = parts.find(|part| part.len() == 2).map(str::to_ascii_uppercase);
+        (letters_lookup::Accent::of(region.as_deref()), (!english).then(|| settings::language_name(tag)))
+    }
+
+    /// Brings Look up abreast of the page: the word that is selected, the accent of its language, and what
+    /// the corrections of the menu about a misspelled word mean.
+    fn look_sync(&mut self) {
+        if !self.looks.offered() {
+            return;
+        }
+        let word = self.looked();
+        self.looks.speak(self.tongue().0);
+        self.looks.select(word);
+        if let (Some(_), Some(fix)) = (&self.context, &self.spelling.fix) {
+            for word in &fix.suggestions {
+                self.looks.want(word, &mut self.requests);
+            }
+        }
+    }
+
+    /// The word the menu about what is under the pointer offers to look up: the misspelled word it is
+    /// about, the selected one, or the one the caret is in.
+    fn look_offer(&self) -> Option<(String, Message)> {
+        if !self.looks.offered() || self.tongue().1.is_some() {
+            return None;
+        }
+        let fix = self.spelling.fix.as_ref().map(|fix| fix.word.clone());
+        let selected = || self.looked().map(|word| word.text);
+        let at_caret = || {
+            let caret = self.editor.selection().filter(|selection| selection.is_caret())?;
+            let text = self.editor.doc().block(&caret.head.block)?.plain_text();
+            let word = text.split_word_bound_indices().find(|(at, word)| {
+                (*at..=*at + word.len()).contains(&caret.head.offset) && word.chars().any(char::is_alphabetic)
+            })?;
+            Some(word.1.to_owned())
+        };
+        let word = fix.or_else(selected).or_else(at_caret)?;
+        let named = if word.chars().count() > 24 {
+            format!("{}\u{2026}", word.chars().take(23).collect::<String>())
+        } else {
+            word.clone()
+        };
+        Some((named, Message::Look(Looking::Open(word))))
+    }
+
+    /// Does what was asked of Look up.
+    fn looking(&mut self, asked: Looking, platform: &mut dyn Platform) {
+        if !self.looks.offered() {
+            return;
+        }
+        // The search lies over the window, so what hangs from the page goes.
+        if matches!(asked, Looking::Search | Looking::Open(_)) && !self.looks.open() {
+            if self.away() || self.carded() {
+                return;
+            }
+            self.look_sync();
+            self.commands.close();
+            (self.context, self.spelling.fix) = (None, None);
+        }
+        let Some((from, with)) = self.looks.update(asked, &mut self.requests) else { return };
+        // The word goes where the one it stands in for still is.
+        if self.writes() && self.word_of(&from.selection).is_some_and(|there| there.text == from.text) {
+            let (anchor, head) = (&from.selection.anchor, &from.selection.head);
+            let (start, end) = if anchor.offset <= head.offset { (anchor, head) } else { (head, anchor) };
+            let block = self.editor.doc().block(&start.block).map(|block| block.plain_text()).unwrap_or_default();
+            // The stretch that was selected may have had a space or a comma at its ends, which stay.
+            let lead = block.get(start.offset..end.offset).and_then(|stretch| stretch.find(&from.text)).unwrap_or(0);
+            let anchor = Pos::new(start.block.clone(), start.offset + lead);
+            let head = Pos::new(start.block.clone(), start.offset + lead + from.text.len());
+            self.editor.select(Selection { anchor, head });
+            self.edit(platform, |editor, platform| editor.input(InputEvent::Insert(with), platform));
+        }
     }
 
     /// The first and the last line in view of the passage that is asked about.
@@ -2677,6 +2812,7 @@ impl EditorApp {
             Act::CloseWindow | Act::Quit => true,
             Act::Settings | Act::Servers | Act::Password | Act::TrustDocument | Act::TrustFolder | Act::Print => true,
             Act::Find | Act::FindStep { .. } | Act::Palette | Act::Shortcuts | Act::Note { .. } => true,
+            Act::LookUp => true,
             Act::Menu | Act::Zoom(_) => true,
             Act::Comment => !self.margin.reads,
             Act::Ask => false,
@@ -2810,6 +2946,10 @@ impl EditorApp {
                 fits.then(|| Message::Review(asked.clone()))?
             }
             Act::Palette => (!self.carded()).then_some(Message::Commands(Commanding::Toggle))?,
+            Act::LookUp => {
+                let shows = self.looks.offered() && !self.carded() && !self.away();
+                shows.then_some(Message::Look(Looking::Search))?
+            }
             Act::Shortcuts => Message::Shortcuts(!self.shortcuts),
             // The menu hangs from the middle of the caret, where the Menu key opens it too.
             Act::Menu => {
@@ -2946,6 +3086,7 @@ impl EditorApp {
         self.insert.close();
         self.fence.close();
         self.commands.close();
+        self.looks.close();
         self.share.close();
         if self.grip.release() {
             self.drop = None;
@@ -3002,6 +3143,7 @@ impl EditorApp {
             Historying::Show => {
                 // What hangs from the page waits there for the way back. What lies over the window goes.
                 self.commands.close();
+                self.looks.close();
                 self.share.close();
                 self.servers.close();
                 self.protecting.close();
@@ -3221,6 +3363,7 @@ impl EditorApp {
             Printing::Show => {
                 // What hangs from the page waits there for the way back. What lies over the window goes.
                 self.commands.close();
+                self.looks.close();
                 self.share.close();
                 self.servers.close();
                 self.protecting.close();
@@ -3714,6 +3857,7 @@ impl EditorApp {
         let asked = self.context.is_some() || self.link.is_some() || self.linked.open.is_some();
         let asked = asked || self.captions.alt.is_some() || self.tables.open.is_some();
         let asked = asked || self.contents.open.is_some() || self.previews.carded();
+        let asked = asked || self.looks.open();
         card || asked || self.commands.open() || self.callouts.open.is_some() || self.languages.listed().is_some()
     }
 
@@ -4257,6 +4401,13 @@ impl EditorApp {
         self.margin.over = marker;
         let part = rest.and_then(|at| self.table_part(at)).map(|(_, part)| part);
         let tabled = self.tables.point(part);
+        // The selected word shows what it means while the pointer rests on it.
+        self.look_sync();
+        let on_word = rest.zip(self.looks.word()).is_some_and(|(at, word)| {
+            let at = self.in_layout(at);
+            self.layout.selection_in(&word.selection, self.viewport()).iter().any(|line| line.contains(at))
+        });
+        let called = self.looks.point(on_word, &mut self.requests) || called;
         let peer = rest.and_then(|at| self.presence.at(&self.layout, self.in_layout(at), self.viewport()));
         let called = self.presence.point(peer) || called;
         self.references.point(found) || copy || clouded || gripped || switched || marked || tabled || called
@@ -5108,7 +5259,18 @@ impl EditorApp {
             let fix = self.spelling.fix.as_ref();
             let (mac, writes) = (self.mac, self.writes());
             let copies = self.allows.copy;
-            let about = About { editor: &self.editor, asked: &asked, mac, writes, copies, fix, room: room.height };
+            let (look, tip) = (self.look_offer(), |word: &str| self.looks.tip(word));
+            let about = About {
+                editor: &self.editor,
+                asked: &asked,
+                mac,
+                writes,
+                copies,
+                fix,
+                look,
+                tip: &tip,
+                room: room.height,
+            };
             element = element.popover(context.menu(&about));
         } else if let Some(address) = &self.link {
             let field = TextField::new("Link", address)
@@ -5202,6 +5364,20 @@ impl EditorApp {
             element = element.popover(tools);
         } else if let Some(card) = self.under(room) {
             element = element.popover(card);
+        }
+        // The card of the selected word hangs under its last line, beside whatever else the selection brought.
+        if let Some(word) = self.looks.card().filter(|_| self.context.is_none() && !self.dragging) {
+            let lines = self.layout.selection_in(&word.selection, viewport);
+            if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+                let key = commands::shortcut(&Act::LookUp, self.editor.keymap(), self.mac);
+                let tongue = self.tongue().1;
+                if let Some(card) = self.looks.card_view(key.as_deref(), tongue.as_deref(), room) {
+                    // The selection's tools hang there too when they have no room above it.
+                    let tools = self.selection_tools(viewport).is_some() && self.onto(*first).y < notes::TOOLS_ROOM;
+                    let card = card.gap(if tools { notes::TOOLS_ROOM } else { 6.0 }).at(self.onto(*last));
+                    element = element.child(Element::row().overlay().hollow().popover(card));
+                }
+            }
         }
         // A press on a reference follows it, one on a copy button copies and one on a cloud opens its menu,
         // which the pointer's shape says.
@@ -6317,6 +6493,7 @@ impl EditorApp {
             Message::Alt(asked) => self.altering(asked, platform),
             Message::Note(asked) => self.noting(asked, platform),
             Message::Assist(asked) => self.assist(asked, platform),
+            Message::Look(asked) => self.looking(asked, platform),
             Message::Commands(asked) => self.commanding(asked, platform),
             Message::Find(asked) => self.finding(asked, platform),
             Message::Print(asked) => self.print(asked, platform),
@@ -6395,6 +6572,10 @@ impl EditorApp {
         }
         let listed = self.insert_key(event, platform) || self.fence_key(event, platform);
         if listed || self.refer_key(event, platform) || self.list_key(event, platform) {
+            return true;
+        }
+        // Escape puts the card of the selected word away, and leaves the word selected.
+        if event.key == Key::Escape && self.looks.hush() {
             return true;
         }
         // Escape leaves the card that is open beside the page.
@@ -6566,6 +6747,7 @@ impl App for EditorApp {
             self.commands.view(&offers, keymap, (self.mac, self.application), bar, window)
         });
         let over = over.chain(commands);
+        let over = over.chain(self.looks.view(self.writes(), bar, window));
         // It comes first, so that whatever else opens lies over it and is the first that Escape puts away.
         let all = Element::column().bg(tokens::BG).fg(tokens::FG).children(find);
         let all = all.child(self.bar()).children(refused).children(self.safe.bar()).children(self.merges.bar());
@@ -6579,12 +6761,14 @@ impl App for EditorApp {
         let was = self.noted().filter(|_| !pressed);
         self.does(message, platform);
         self.attend(was.as_deref(), platform);
+        self.look_sync();
     }
 
     fn key(&mut self, event: &KeyEvent, platform: &mut dyn Platform) -> bool {
         let was = self.noted();
         let used = self.keyed(event, platform);
         self.attend(was.as_deref(), platform);
+        self.look_sync();
         used
     }
 
@@ -6807,7 +6991,11 @@ impl App for EditorApp {
         }
         // The page has nothing of its own under the version held back, nor under the buttons.
         let moved = self.review.point(at);
+        let stirred = at.is_some() && at != self.references.rest();
         self.references.set_rest(at.filter(|at| !self.review.covers(*at)));
+        if stirred {
+            self.looks.stir();
+        }
         self.repoint() || moved
     }
 
@@ -6850,7 +7038,9 @@ impl App for EditorApp {
         let named = self.presence.animate(now_ms);
         let carded = self.cards.animate(now_ms);
         let thinks = self.asks.animate(now_ms);
-        [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks].into_iter().flatten().min()
+        let looked = self.looks.animate(now_ms);
+        let waits = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks, looked];
+        waits.into_iter().flatten().min()
     }
 
     fn idle(&mut self) -> Idle {

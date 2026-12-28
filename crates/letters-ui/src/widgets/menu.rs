@@ -34,6 +34,7 @@ pub struct MenuItem<M> {
     disabled: bool,
     on_select: Option<M>,
     more: Option<Box<Menu<M>>>,
+    tip: Option<Box<Element<M>>>,
 }
 
 impl<M> MenuItem<M> {
@@ -49,6 +50,7 @@ impl<M> MenuItem<M> {
             disabled: false,
             on_select: None,
             more: None,
+            tip: None,
         }
     }
 
@@ -99,6 +101,13 @@ impl<M> MenuItem<M> {
     /// Makes the item open a menu of its own beside it, in place of being chosen.
     pub fn submenu(mut self, menu: Menu<M>) -> Self {
         self.more = Some(Box::new(menu));
+        self
+    }
+
+    /// Shows more about the item beside its row while the pointer rests on it. It only tells: the pointer
+    /// cannot reach it.
+    pub fn tip(mut self, tip: impl Into<Element<M>>) -> Self {
+        self.tip = Some(Box::new(tip.into()));
         self
     }
 
@@ -287,8 +296,13 @@ fn row<M>(item: MenuItem<M>, leads: bool, iconed: bool) -> Element<M> {
         let arrow = Element::icon(icon::CHEVRON_RIGHT, ICON).fg(tokens::FG_MUTED);
         row = row.child(Element::row().padding(trailing).child(arrow));
         row = row.popover(Popover::new(*more).list(HasPopup::Menu).side(Side::Right).gap(2.0).nested());
-    } else if let Some(message) = item.on_select {
-        row = row.on_press(message);
+    } else {
+        if let Some(message) = item.on_select {
+            row = row.on_press(message);
+        }
+        if let Some(tip) = item.tip {
+            row = row.popover(Popover::new(*tip).side(Side::Right).gap(6.0).hovering());
+        }
     }
     if leads {
         row = row.takes_focus();

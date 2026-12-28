@@ -28,6 +28,7 @@ letters-layout.workspace = true
 sha2.workspace = true
 letters-math.workspace = true
 letters-spell.workspace = true
+letters-lookup.workspace = true
 letters-trust.workspace = true
 # What the server behind a page says, and where it is asked.
 letters-api.workspace = true
@@ -125,3 +126,4 @@ tokio.workspace = true
 letters-fonts = { workspace = true, features = ["provided"] }
 letters-math = { workspace = true, features = ["provided"] }
 letters-spell = { workspace = true, features = ["provided"] }
+letters-lookup = { workspace = true, features = ["provided"] }

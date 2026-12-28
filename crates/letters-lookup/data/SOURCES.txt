@@ -1,0 +1,11 @@
+en.lookup holds the English words Look up knows. `scripts/lookup-data.py` writes it from two sources.
+
+Meanings, examples, synonyms, antonyms, word forms and most pronunciations
+  Open English WordNet, 2026 edition (https://en-word.net, https://github.com/globalwordnet/english-wordnet),
+  by the Open English WordNet team and derived from Princeton WordNet. Licensed under the Creative Commons
+  Attribution 4.0 International License (https://creativecommons.org/licenses/by/4.0/). Its words were put in
+  another file format and are otherwise unchanged. Its own notice is WORDNET-LICENSE.txt.
+
+Pronunciations of words Open English WordNet gives none for
+  The CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), written here in the International
+  Phonetic Alphabet. American English only. Its notice is CMUDICT-LICENSE.txt.

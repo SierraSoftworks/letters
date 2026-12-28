@@ -126,6 +126,17 @@ pub enum Request {
         number: u64,
         asked: letters_assist::Asked,
     },
+    /// Look this word up, for a window that was told `Window::set_look_up`: a build with its own words
+    /// never asks. Answer with `Window::looked_up`, with the same word and accent.
+    LookUp {
+        word: String,
+        accent: letters_lookup::Accent,
+    },
+    /// List the words that this may be meant to be, also when it is misspelt or written as it sounds.
+    /// Answer with `Window::look_up_matches`, with what was typed.
+    LookUpMatches {
+        typed: String,
+    },
     /// Move the window with the pointer, which is held down on the bar: a bar that is the title bar asks
     /// (see `Window::set_chrome`).
     DragWindow,
