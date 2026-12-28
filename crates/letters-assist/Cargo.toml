@@ -1,0 +1,29 @@
+[package]
+name = "letters-assist"
+description = "What Letters asks a writing assistant, and the services that answer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Claude through Anthropic's API. For the shell that makes the calls: the window needs only the words.
+anthropic = ["dep:anthropic", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+anthropic = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+anthropic = { workspace = true, features = ["test-util"] }
+pollster.workspace = true
+
+[[test]]
+name = "anthropic"
+required-features = ["anthropic"]
