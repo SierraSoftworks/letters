@@ -3,8 +3,9 @@
 //! These adapters are pure, so the rules can be tested without a window.
 
 use letters_editor::{InputEvent, Key, KeyEvent, Modifiers};
+use letters_ui::DictationKey;
 use winit::event::Ime;
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 /// One key press, as winit describes it.
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,19 @@ pub fn modifiers(state: ModifiersState, mac: bool) -> Modifiers {
         primary: if mac { state.super_key() } else { state.control_key() },
         shift: state.shift_key(),
         alt: state.alt_key(),
+    }
+}
+
+/// What a key that went down or up says to dictation, whose own key is the right Alt or Option key.
+pub fn dictation(key: PhysicalKey, down: bool) -> Option<DictationKey> {
+    use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight, SuperLeft, SuperRight};
+    match key {
+        PhysicalKey::Code(AltRight) => Some(if down { DictationKey::Down } else { DictationKey::Up }),
+        // These type nothing themselves, and Windows sends a Ctrl of its own with Right Alt where that is AltGr.
+        PhysicalKey::Code(AltLeft | ControlLeft | ControlRight | ShiftLeft | ShiftRight | SuperLeft | SuperRight) => {
+            None
+        }
+        _ => down.then_some(DictationKey::With),
     }
 }
 

@@ -134,6 +134,22 @@ pub struct Settings {
     /// The model that answers, as its service calls it. `None` is the most recent Sonnet, or what its
     /// service has like it.
     pub model: Option<String>,
+    /// The microphone to dictate into, as the shell knows it. `None` is the one the system uses.
+    pub microphone: Option<String>,
+    /// What puts right what was misheard in dictation.
+    pub corrections: Corrections,
+}
+
+/// What puts right what was misheard in dictation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corrections {
+    /// The most recent model of the service's quick class, or its usual one where it has none.
+    #[default]
+    Quick,
+    /// The model that answers the author.
+    Assistant,
+    /// Nothing: what was heard stays.
+    Off,
 }
 
 impl Settings {
@@ -221,6 +237,12 @@ pub enum Setting {
     Disconnect,
     /// Lets the assistant be asked about the document that is open, or keeps it out.
     Here(bool),
+    /// Opens the window that dictation is set up in.
+    Dictation,
+    /// Has dictation listen to this microphone, or with none to the system's own choice.
+    Microphone(Option<String>),
+    /// What puts right what was misheard.
+    Corrections(Corrections),
     /// Lets the person choose a folder to trust.
     TrustFolder,
     /// Stops trusting the folder with this path, the source written so, and the document that is open.
@@ -296,9 +318,11 @@ impl Dialog {
             }
             Setting::Service(_) => {}
             Setting::Model(model) => settings.model = model,
+            Setting::Microphone(microphone) => settings.microphone = microphone,
+            Setting::Corrections(corrections) => settings.corrections = corrections,
             // The connection and what was said of this document are the shell's: see `Assisting::asks`.
             Setting::Key(_) | Setting::Address(_) | Setting::Connect | Setting::GiveUp => {}
-            Setting::Disconnect | Setting::Here(_) => {}
+            Setting::Disconnect | Setting::Here(_) | Setting::Dictation => {}
             // Shown at once. The shell keeps it: it is no setting of the documents.
             Setting::Usage(on) => self.usage = self.usage.map(|_| on),
             // What the shell keeps is asked of it: see `Kept::asks`.
@@ -489,7 +513,8 @@ pub(crate) fn select(label: &str, chosen: String, menu: Menu<Message>, width: f3
         .role(Role::Button)
         .label(label)
         .description(chosen.clone())
-        .child(Element::text(chosen, TextStyle::control()).grow(1.0))
+        .shrink()
+        .child(Element::text(chosen, TextStyle::control()).shrink().grow(1.0))
         .child(Element::icon(icon::CHEVRON_DOWN, 14.0).fg(tokens::FG_MUTED))
         .popover(list)
 }
@@ -791,6 +816,10 @@ mod tests {
             (Setting::Service(Provider::OpenAi), true),
             (Setting::Service(Provider::OpenAi), false),
             (Setting::Key(Password::new("sk-ant-1")), false),
+            (Setting::Microphone(Some("desk".into())), true),
+            (Setting::Microphone(Some("desk".into())), false),
+            (Setting::Corrections(Corrections::Off), true),
+            (Setting::Dictation, false),
             (Setting::Close, false),
         ];
         for (step, changes) in steps {
@@ -808,6 +837,8 @@ mod tests {
             service: Provider::OpenAi,
             address: None,
             model: None,
+            microphone: Some("desk".into()),
+            corrections: Corrections::Off,
         };
         assert_eq!(settings, expected);
     }

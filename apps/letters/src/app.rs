@@ -16,7 +16,9 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use letters_assist::{Able, Answer, Asked, Model as Assists, Piece, Prompt, Provider, Reply, Talk, Trouble};
+use letters_assist::{
+    Able, Answer, Asked, Fix, Heard, Mender, Model as Assists, Piece, Prompt, Provider, Reply, Talk, Trouble,
+};
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
 use letters_format::{Cost, Key, Lock, Protection, Replica as _, WorkingCopy};
 use letters_frame::Lights;
@@ -29,10 +31,10 @@ use letters_sync::{Local, Progress, Refusal};
 use letters_trust::{FetchError, Gate, HttpsUrl, ImageDecision, Limits, MergeDecision, Origin, Trust, TrustError};
 // The editor's window is the view here, where `Window` is the system's.
 use letters_ui::{
-    Access, Allows, Appearance, Assistant, Browsed, Chrome, Connection, CopyFormat, Cursor, Edge, FontOffer, Frame,
-    Here, ImportFolder, ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk, MergeFile, Notice,
-    Password, PictureState, Request, SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Unlock, Window as View,
-    tokens,
+    Access, Allows, Appearance, Assistant, Browsed, Chrome, Connection, CopyFormat, Corrections, Cursor, DictationKey,
+    Edge, FontOffer, Frame, Here, ImportFolder, ImportKind, ImportOffer, Landing, LinkPreviewFound, Location, MergeAsk,
+    MergeFile, Notice, Password, PictureState, Request, SafeMode, SaveState, Scheme, Settings, SignIn, Stored, Unlock,
+    Window as View, tokens,
 };
 use rfd::{FileDialog, MessageDialog, MessageLevel};
 use winit::application::ApplicationHandler;
@@ -53,6 +55,7 @@ use crate::conflicts;
 use crate::connected::{self, Line, Placed, Placing, Reached, Said, Sharing, Shelf, Told};
 use crate::convert;
 use crate::copies;
+use crate::dictation::{self, Desk};
 use crate::dictionaries;
 use crate::fallback::{BUNDLED, Finder};
 use crate::files::{self, EXTENSION, Exchange, Home, Merged, Opened, Rest, STYLESHEET, Working};
@@ -76,6 +79,7 @@ use crate::server::Client;
 use crate::servers;
 use crate::session::Session;
 use crate::settings;
+use crate::speech;
 use crate::telemetry::{self, Page, Telemetry};
 use crate::trust::{self, Trusted};
 use crate::update;
@@ -230,6 +234,12 @@ pub enum Event {
     Replied(WindowId, u64, Result<Reply, Trouble>),
     /// The assistant wrote the passage that a window asked for under this number.
     Wrote(WindowId, u64, Result<Piece, Trouble>),
+    /// The speech model is further on its way, or the microphones are known.
+    Dictation(dictation::Told),
+    /// What was said into a window, which gave the request to listen this number.
+    Dictated(WindowId, u64, speech::Said),
+    /// The assistant read a dictated sentence back that a window gave this number.
+    Mended(WindowId, u64, Result<Vec<Fix>, Trouble>),
 }
 
 /// What the assistant works on for a window until it is stopped, by the number the window gave it.
@@ -334,6 +344,7 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         connecting: None,
         asking: Workers::new(4),
         working: HashMap::new(),
+        dictation: Desk::of(&home),
         trust: trust::store(&home),
         journals: Journals::of(&home),
         decoder: Decoder::default(),
@@ -602,6 +613,8 @@ struct App {
     asking: Workers,
     /// What stops the assistant at each chat or passage that it still works on.
     working: HashMap<(WindowId, Task), Arc<AtomicBool>>,
+    /// The speech model, the microphones, and the window that listens.
+    dictation: Desk,
     trust: Trusted,
     journals: Journals,
     /// Decodes the pictures the windows' pages ask for.
@@ -2886,6 +2899,7 @@ impl App {
         window.view.set_account_name(self.account.as_deref());
         window.view.set_languages(&self.languages);
         window.view.set_assistant(Some(self.assistant()));
+        window.view.set_dictation(Some(self.dictation.shown()));
         window.assist();
         if !window.place.naming() {
             window.view.set_document_name(&window.place.name());
@@ -3207,6 +3221,30 @@ impl App {
                 Request::StopChat(number) => self.stop_working(|work| work == (id, Task::Chat(number))),
                 Request::Write { number, prompt } => self.write(id, number, prompt),
                 Request::StopWrite(number) => self.stop_working(|work| work == (id, Task::Passage(number))),
+                Request::FetchSpeech => {
+                    self.dictation.fetch(self.tells(Event::Dictation));
+                    self.tell_dictation();
+                }
+                Request::CancelSpeech => {
+                    self.dictation.give_up();
+                    self.tell_dictation();
+                }
+                Request::RemoveSpeech => {
+                    let removed = self.dictation.remove();
+                    self.tell_dictation();
+                    if let (Err(error), Some(window)) = (removed, self.windows.get(&id)) {
+                        let why = files::because(&error);
+                        window.alert(&format!("The speech model could not be removed from ~/.letters{why}."));
+                    }
+                }
+                Request::Microphones => self.dictation.list(self.tells(Event::Dictation)),
+                Request::Listen { number, microphone } => {
+                    let says = self.tells(move |said| Event::Dictated(id, number, said));
+                    self.dictation.listen(id, number, microphone, says);
+                }
+                Request::Mute { number, muted } => self.dictation.mute(id, number, muted),
+                Request::StopListening { number, keep } => self.dictation.stop(id, number, keep),
+                Request::Mend { number, heard } => self.mend(id, number, heard),
                 Request::SetPassword { current, password } => {
                     if let Some(window) = self.windows.get_mut(&id) {
                         window.protect(current, password, &self.proxy);
@@ -3506,6 +3544,38 @@ impl App {
             let piece = connected.write(model.as_deref(), &prompt, &stop);
             let _ = proxy.send_event(Event::Wrote(id, number, piece));
         });
+    }
+
+    /// Has a dictated sentence read back by the model that the person set for it. What it finds arrives as an
+    /// event.
+    fn mend(&mut self, id: WindowId, number: u64, heard: Box<Heard>) {
+        let Some(connected) = self.assistant.clone() else {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.view.mended(number, Err(Trouble::Key), &mut self.platform);
+            }
+            return;
+        };
+        let assistant = self.settings.corrections == Corrections::Assistant;
+        let (proxy, model) = (self.proxy.clone(), self.settings.model.clone());
+        self.asking.run(move || {
+            let by = if assistant { Mender::Assistant(model.as_deref()) } else { Mender::Quick };
+            let _ = proxy.send_event(Event::Mended(id, number, connected.mend(by, &heard)));
+        });
+    }
+
+    /// Tells every window how dictation stands.
+    fn tell_dictation(&mut self) {
+        let dictation = self.dictation.shown();
+        for window in self.windows.values_mut() {
+            window.view.set_dictation(Some(dictation.clone()));
+            window.window.request_redraw();
+        }
+    }
+
+    /// What tells the app of something that happened on another thread.
+    fn tells<T>(&self, event: impl Fn(T) -> Event + Clone + Send + 'static) -> impl Fn(T) + Clone + Send + 'static {
+        let proxy = self.proxy.clone();
+        move |told| drop(proxy.send_event(event(told)))
     }
 
     /// Notes what the assistant begins to work on. Returns what stops it.
@@ -5070,6 +5140,19 @@ impl ApplicationHandler<Event> for App {
         let Self { windows, platform, mods, library, fonts, chosen, trust, .. } = self;
         let Some(window) = windows.get_mut(&id) else { return };
         window.access.process_event(&window.window, &event);
+        let dictates = match &event {
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if !event.repeat => {
+                input::dictation(event.physical_key, event.state.is_pressed())
+            }
+            // The key went into a press with it, or into a switch to another window.
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } | WindowEvent::Focused(false) => {
+                Some(DictationKey::With)
+            }
+            _ => None,
+        };
+        if let Some(key) = dictates {
+            window.view.dictation_key(key, platform);
+        }
         let mut action = None;
         match event {
             WindowEvent::RedrawRequested => {
@@ -5612,6 +5695,29 @@ impl ApplicationHandler<Event> for App {
                     window.sync(now);
                 }
             }
+            Event::Dictation(told) => {
+                if self.dictation.take(told) {
+                    self.tell_dictation();
+                }
+            }
+            Event::Dictated(id, number, said) => {
+                let Some(window) = self.windows.get_mut(&id) else { return };
+                match said {
+                    speech::Said::Hears(hears) => {
+                        window.view.heard(number, hears, &mut self.platform);
+                        window.sync(now);
+                        // It may have asked to have a sentence read back.
+                        self.serve(event_loop, id, now);
+                    }
+                    speech::Said::Loud(loud) => window.view.sound(loud),
+                }
+            }
+            Event::Mended(id, number, fixes) => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.mended(number, fixes, &mut self.platform);
+                    window.sync(now);
+                }
+            }
             Event::Previewed(id, url, found) => {
                 if let Some(window) = self.windows.get_mut(&id) {
                     match found {
@@ -5791,6 +5897,7 @@ impl ApplicationHandler<Event> for App {
 
     /// Runs after each batch of events: starts due saves and sleeps until the next thing is due.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.dictation.leave(|id| self.windows.contains_key(&id));
         let now = Instant::now();
         let now_ms = self.platform.now_ms();
         self.vouch();

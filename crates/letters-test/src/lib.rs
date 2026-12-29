@@ -13,7 +13,7 @@ use letters_assist::{Able, Model};
 use letters_editor::{Clip, Editor, InputEvent, Key, KeyEvent, Modifiers, Picture, Platform};
 use letters_model::{Document, Pos, ReplicaId, Selection};
 use letters_render::{DisplayList, Point, Rect, Size};
-use letters_ui::{App, Assistant, EditorApp, FixedShaper, Keys, LinkPreviewFound, Ui, Window};
+use letters_ui::{App, Assistant, DictationKey, EditorApp, FixedShaper, Hears, Keys, LinkPreviewFound, Ui, Window};
 
 pub use letters_ui::Role;
 
@@ -61,9 +61,13 @@ impl Platform for TestPlatform {
 
 /// The writing assistant as a shell has it that is connected to Claude.
 pub fn assistant() -> Assistant {
-    let model = |id: &str, name: &str, usual| Model { id: id.into(), name: name.into(), usual };
-    let models =
-        vec![model("claude-opus-5-6", "Claude Opus 5.6", false), model("claude-sonnet-5-6", "Claude Sonnet 5.6", true)];
+    let model =
+        |id: &str, name: &str, usual| Model { id: id.into(), name: name.into(), usual, quick: name.contains("Haiku") };
+    let models = vec![
+        model("claude-opus-5-6", "Claude Opus 5.6", false),
+        model("claude-sonnet-5-6", "Claude Sonnet 5.6", true),
+        model("claude-haiku-5-5", "Claude Haiku 5.5", false),
+    ];
     Assistant { connected: true, key: Some("4Zwk".into()), models, able: Some(Ok(Able::ALL)), server: None }
 }
 
@@ -424,6 +428,24 @@ impl Harness<EditorApp> {
     /// Hands over the passage that the writing assistant wrote, as the shell does.
     pub fn write(&mut self, number: u64, piece: Result<letters_assist::Piece, letters_assist::Trouble>) -> &mut Self {
         self.ui.write(number, piece, &mut self.platform);
+        self
+    }
+
+    /// Hands over what was heard for a dictation, as the shell does.
+    pub fn hear(&mut self, number: u64, hears: Hears) -> &mut Self {
+        self.ui.heard(number, hears, &mut self.platform);
+        self
+    }
+
+    /// Hands over what is to be put right in a dictated sentence, as the shell does.
+    pub fn mend(&mut self, number: u64, fixes: Result<Vec<letters_assist::Fix>, letters_assist::Trouble>) -> &mut Self {
+        self.ui.mended(number, fixes, &mut self.platform);
+        self
+    }
+
+    /// Has something happen to the key that dictates.
+    pub fn dictation_key(&mut self, key: DictationKey) -> &mut Self {
+        self.ui.dictation_key(key, &mut self.platform);
         self
     }
 

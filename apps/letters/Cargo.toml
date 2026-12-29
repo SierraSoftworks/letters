@@ -45,6 +45,7 @@ encoding_rs.workspace = true
 toml_edit.workspace = true
 image.workspace = true
 ureq.workspace = true
+letters-speech.workspace = true
 letters-assist = { workspace = true, features = ["services"] }
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
@@ -58,11 +59,15 @@ tokio.workspace = true
 update-rs.workspace = true
 semver.workspace = true
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus.workspace = true
+pulseaudio.workspace = true
 
 # Draws the pages of a PDF for a printer, which Windows is sent as pictures. In Rust alone.
 [target.'cfg(windows)'.dependencies]

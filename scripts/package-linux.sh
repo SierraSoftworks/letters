@@ -130,10 +130,11 @@ flatpak_() {
   flatpak build-init "$build" $id $platform $platform $FLATPAK_RUNTIME >/dev/null
   stage "$build/files" ""
   # A window on Wayland or else X11, the GPU, servers and updates, the keyring, and the person's
-  # documents wherever they keep them: a document's history and its copies are files beside it.
+  # documents wherever they keep them: a document's history and its copies are files beside it. The
+  # sound server is for the microphone, once they dictate.
   flatpak build-finish "$build" --command=letters \
     --socket=wayland --socket=fallback-x11 --share=ipc --device=dri --share=network \
-    --filesystem=home --talk-name=org.freedesktop.secrets >/dev/null
+    --socket=pulseaudio --filesystem=home --talk-name=org.freedesktop.secrets >/dev/null
   flatpak build-export "$work/repo" "$build" stable >/dev/null
   # Whoever installs the file is told where the runtime comes from.
   flatpak build-bundle "$work/repo" "$out/Letters-$arch.flatpak" $id stable \

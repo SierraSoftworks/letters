@@ -13,7 +13,9 @@ use std::{io, thread};
 use letters_assist::anthropic::Claude;
 use letters_assist::elsewhere::Elsewhere;
 use letters_assist::transport::{AttemptOptions, Body, HttpClient, TransportError, http, sleep_fn};
-use letters_assist::{Able, Answer, Asked, Model, Piece, Prompt, Provider, Reply, Service, Talk, Trouble};
+use letters_assist::{
+    Able, Answer, Asked, Fix, Heard, Mender, Model, Piece, Prompt, Provider, Reply, Service, Talk, Trouble,
+};
 use letters_layout::Uncovered;
 use letters_render::Font;
 use letters_ui::Assistant;
@@ -116,6 +118,11 @@ impl Connected {
     /// `stop` is set.
     pub fn talk(&self, model: Option<&str>, talk: &Talk, stop: &AtomicBool) -> Result<Reply, Trouble> {
         wait!(self, service => service.talk(model, talk, &|| stop.load(Ordering::Relaxed)))
+    }
+
+    /// Says which words of a dictated sentence were misheard.
+    pub fn mend(&self, by: Mender<'_>, heard: &Heard) -> Result<Vec<Fix>, Trouble> {
+        wait!(self, service => service.mend(by, heard))
     }
 
     /// Writes the passage `prompt` asks for, in the same way.

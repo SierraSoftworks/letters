@@ -11,12 +11,12 @@ use std::rc::Rc;
 use accesskit::{ActionRequest, Node as AccessNode, NodeId, Role};
 use letters_editor::{
     Clip, Command, Editor, Hand, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture,
-    Platform, PreviewEdit, Revised, Seek, Spot, TableEdit,
+    Platform, PreviewEdit, Revised, Rewording, Seek, Spot, TableEdit,
 };
 use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
-    Align as TextAlign, Block, BlockId, BlockKind, Body, Change, Document, Generated, Mark, Marker, Note, NoteKind,
-    Notes, Pos, Revision, Selection, Style, StyleFont,
+    Align as TextAlign, Anchor, Block, BlockId, BlockKind, Body, Change, Document, Generated, Mark, Marker, Note,
+    NoteKind, Notes, Pos, Revision, Selection, Style, StyleFont,
 };
 use letters_render::image::{Image, Images};
 use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Size};
@@ -39,6 +39,7 @@ use crate::contents::{self, Contents, Listing};
 use crate::context::{self, About, Context, Contexting};
 use crate::copying::{self, Copy, CopyFormat, Copying};
 use crate::describe::{self, Whole};
+use crate::dictating::{self, Dictating, Dictation, DictationKey, For, Hears, Laid, Speaking};
 use crate::element::{Cursor, Element, Fitted, Paint, Pointer};
 use crate::families::{self, Families, FontOffer, Fonting};
 use crate::figures::{self, Grip, Moving, Resizing};
@@ -74,7 +75,7 @@ use crate::review::{self, Review, Reviewing, Shown};
 use crate::safe::{self, Safe, SafeMode, Safely};
 use crate::seen::{Seeing, Seen};
 use crate::servers::{Server, Servers, SignIn, Signing};
-use crate::settings::{self, Dialog, Section, Setting, Settings};
+use crate::settings::{self, Corrections, Dialog, Section, Setting, Settings};
 use crate::sharing::{Share, Shared, Sharing};
 use crate::shortcuts;
 use crate::spelling::Spelling;
@@ -333,6 +334,8 @@ pub enum Message {
     Assist(Asking),
     /// What the chat with the writing assistant asks for.
     Chat(Chatting),
+    /// What is asked of dictation: the microphone, its window, and the words it had put right.
+    Dictate(Dictating),
     /// What is asked of Look up: the card on a selected word, and the search.
     Look(Looking),
     /// What is asked about the prompt of a passage that the writing assistant writes.
@@ -689,6 +692,47 @@ impl Ui<EditorApp> {
         let app = self.app_mut();
         app.assisting.here = here;
         app.dismiss();
+    }
+
+    /// Says how the shell stands to dictation: at the start, whenever that changes, and in answer to a
+    /// [`Request::FetchSpeech`], [`Request::RemoveSpeech`] or [`Request::Microphones`]. `None` is a shell
+    /// that cannot listen, and whose window offers nothing of it.
+    pub fn set_dictation(&mut self, dictation: Option<Dictation>) {
+        let app = self.app_mut();
+        app.speaking.told(dictation, &mut app.requests);
+        app.dismiss();
+    }
+
+    /// Hands over what is heard for the [`Request::Listen`] with this number. What nobody waits for is let
+    /// go.
+    pub fn heard(&mut self, number: u64, hears: Hears, platform: &mut dyn Platform) {
+        self.app_mut().heard(number, hears, platform);
+    }
+
+    /// Says how loud it is in five bands from low to high, each from 0 to 1, about thirty times a second
+    /// while the shell listens.
+    pub fn sound(&mut self, loud: [f32; 5]) {
+        self.app_unseen().speaking.sound(loud);
+    }
+
+    /// Hands over what is to be put right in the sentence of the [`Request::Mend`] with this number, or why
+    /// it was not read back.
+    pub fn mended(
+        &mut self,
+        number: u64,
+        fixes: Result<Vec<letters_assist::Fix>, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        self.app_mut().mended(number, fixes, platform);
+    }
+
+    /// Tells the window of the key that dictates, apart from every other: the shell sees which of the two
+    /// Alt or Option keys it is. The other keys go on to [`Ui::key`] as ever.
+    pub fn dictation_key(&mut self, key: DictationKey, platform: &mut dyn Platform) {
+        // Every key that is typed comes by here.
+        if key == DictationKey::Down || self.app().speaking.pressed() {
+            self.app_mut().dictation_key(key, platform);
+        }
     }
 
     /// Hands over what the assistant answered to the [`Request::Ask`] with this number, or why it did not.
@@ -1587,6 +1631,8 @@ pub struct EditorApp {
     assisting: Assisting,
     /// What the author asks the assistant about a passage, while its card is open.
     asks: Asks,
+    /// What the author says, and what the shell hears of it.
+    speaking: Speaking,
     /// The chat with the assistant about the document, and its changes.
     chats: Chats,
     /// What is looked up: the card on the selected word, the search, and the answers.
@@ -1760,6 +1806,7 @@ impl EditorApp {
             assisting: Assisting::default(),
             asks: Asks::default(),
             chats: Chats::default(),
+            speaking: Speaking::default(),
             looks: Lookups::default(),
             prompts: Prompts::default(),
             boxed: None,
@@ -3082,6 +3129,7 @@ impl EditorApp {
         if !self.assists() {
             self.asks.close();
         }
+        self.hush();
         // Another model of the same service goes on with the chat, if it turns out to be able to.
         if self.chats() || self.assists() && self.assisting.tries() {
             return;
@@ -3104,7 +3152,354 @@ impl EditorApp {
 
     /// Whether the pill of the assistant shows over the page.
     fn pilled(&self) -> bool {
-        self.chats() && !self.carded() && !self.away() && self.printing.is_none()
+        (self.chats() || self.dictates()) && !self.carded() && !self.away() && self.printing.is_none()
+    }
+
+    /// Whether the author may dictate into this document.
+    fn dictates(&self) -> bool {
+        self.assists() && self.speaking.offered()
+    }
+
+    /// How the key that dictates is called.
+    fn dictation_name(&self) -> &'static str {
+        if self.mac { "Right Option" } else { "Right Alt" }
+    }
+
+    /// How wide the pill is inside the line round it, with what it has to show now.
+    fn pill_wide(&self) -> f32 {
+        let writes = self.prompts.waits();
+        if let Some(wide) = self.speaking.wide() {
+            return wide;
+        }
+        match (self.dictates() && !self.chats.works(writes), self.chats()) {
+            (true, true) => dictating::PART + 1.0 + self.chats.wide(writes),
+            (true, false) => dictating::PART,
+            (false, _) => self.chats.wide(writes),
+        }
+    }
+
+    /// The pill over the middle of the foot of the page area, where there is room for it. `open` says
+    /// whether the chat is out.
+    fn pill(&self, foot: Size, open: bool) -> Option<Element<Message>> {
+        let wide = self.pill_wide();
+        if !self.pilled() || foot.width < wide + 2.0 + 2.0 * tokens::SPACE_XL {
+            return None;
+        }
+        let name = self.dictation_name();
+        let speaks = self.speaking.parts(name);
+        let quiet = self.chats.quiet() && !open && speaks.is_none() && !self.speaking.setup();
+        let parts = speaks.unwrap_or_else(|| {
+            let writes = self.prompts.waits();
+            let listens = self.dictates() && !self.chats.works(writes);
+            let microphone = listens.then(|| self.speaking.microphone(!self.chats(), name));
+            let key = commands::shortcut(&Act::Chat, self.editor.keymap(), self.mac);
+            let line = (listens && self.chats()).then(dictating::line);
+            let chat = self.chats().then(|| self.chats.parts(self.who(), open, writes, key.as_deref(), !listens));
+            microphone.into_iter().chain(line).chain(chat.into_iter().flatten()).collect()
+        });
+        let setup = self.speaking.view(&self.settings, self.assisting.assistant(), foot.width);
+        Some(chatting::pill(parts, (self.speaking.drawn(wide), quiet), setup, foot))
+    }
+
+    /// Stops listening for a page, a window or a search that no longer shows. What was said into the page
+    /// stays.
+    fn hush(&mut self) {
+        if !self.pilled() {
+            self.speaking.set_up(false, &mut self.requests);
+            if self.speaking.dictates() {
+                self.speaking.end(&mut self.requests);
+            }
+        }
+        if self.speaking.listens(For::LookUp) && !(self.looks.open() && self.settings.assistant) {
+            self.speaking.drop(false, &mut self.requests);
+        }
+    }
+
+    /// Does what is asked of dictation.
+    fn dictate(&mut self, asked: Dictating, platform: &mut dyn Platform) {
+        match asked {
+            Dictating::Start => self.listen(For::Page),
+            Dictating::LookUp if self.speaking.listens(For::LookUp) => self.speaking.end(&mut self.requests),
+            Dictating::LookUp => self.listen(For::LookUp),
+            Dictating::Try if self.speaking.listens(For::Trial) => self.speaking.end(&mut self.requests),
+            Dictating::Try => self.listen(For::Trial),
+            Dictating::Mute => {
+                let muted = !self.speaking.muted();
+                self.speaking.mute(muted, &mut self.requests);
+            }
+            Dictating::Done => self.speaking.end(&mut self.requests),
+            Dictating::Cancel => self.take_out(platform),
+            Dictating::Halt => {
+                if self.speaking.listens(For::Page) {
+                    self.lay("", true, platform);
+                }
+                self.speaking.drop(true, &mut self.requests);
+            }
+            Dictating::Setup => {
+                let open = !self.speaking.setup() && self.dictates();
+                // What is said to someone in the room while they choose is not for the page.
+                self.speaking.mute(open || self.speaking.muted(), &mut self.requests);
+                self.speaking.set_up(open, &mut self.requests);
+            }
+            Dictating::Close => self.speaking.set_up(false, &mut self.requests),
+            Dictating::Fetch => self.requests.push(Request::FetchSpeech),
+            Dictating::StopFetch => self.requests.push(Request::CancelSpeech),
+            Dictating::Remove => {
+                self.speaking.drop(true, &mut self.requests);
+                self.requests.push(Request::RemoveSpeech);
+            }
+            Dictating::PutBack(at) => {
+                let Some(fixed) = self.speaking.put_back(at) else { return };
+                let Some((block, range)) = dictating::stretch(&fixed.at) else { return };
+                self.reword(vec![Rewording { block, range, with: fixed.heard }], platform);
+            }
+        }
+    }
+
+    /// Starts to listen, or goes on. Without a speech model, the window that asks for one opens.
+    fn listen(&mut self, whom: For) {
+        if whom == For::LookUp {
+            if !(self.speaking.ready() && self.looks.open()) {
+                return;
+            }
+        } else if !self.pilled() || !self.dictates() || self.speaking.busy() {
+            return;
+        }
+        if !self.speaking.ready() {
+            let open = !self.speaking.setup();
+            return self.speaking.set_up(open, &mut self.requests);
+        }
+        if whom == For::Page {
+            self.speaking.set_up(false, &mut self.requests);
+            if self.speaking.dictates() {
+                return self.speaking.mute(false, &mut self.requests);
+            }
+        }
+        let from = (self.editor.undo_steps(), self.edits);
+        self.speaking.start(whom, from, self.settings.microphone.clone(), &mut self.requests);
+    }
+
+    /// Does what the key that dictates asks: a press starts and the next one ends it, and one that is held
+    /// listens until it is let go.
+    fn dictation_key(&mut self, key: DictationKey, platform: &mut dyn Platform) {
+        match key {
+            DictationKey::Down => {
+                let into = self.pilled() && self.dictates() && !self.speaking.busy();
+                if (into || self.looks.open()) && !self.dialog.open {
+                    self.speaking.down();
+                }
+            }
+            DictationKey::With => {
+                if self.speaking.up() == Some(true) {
+                    self.take_out(platform);
+                }
+            }
+            DictationKey::Up => match self.speaking.up() {
+                None => {}
+                Some(held) if held || self.speaking.dictates() || self.speaking.listens(For::LookUp) => {
+                    self.speaking.end(&mut self.requests);
+                }
+                Some(_) => self.listen(self.said_into()),
+            },
+        }
+    }
+
+    /// Where what is said now belongs.
+    fn said_into(&self) -> For {
+        if self.looks.open() { For::LookUp } else { For::Page }
+    }
+
+    /// Takes what the shell heard.
+    fn heard(&mut self, number: u64, hears: Hears, platform: &mut dyn Platform) {
+        let Some(whom) = self.speaking.whom(number) else { return };
+        let (words, last) = match &hears {
+            Hears::Words(words) => (words.as_str(), false),
+            Hears::Ended(words) => (words.as_str(), true),
+            Hears::Failed(_) => ("", true),
+        };
+        if whom == For::Page {
+            self.lay(words, last, platform);
+        } else {
+            let said = self.speaking.hear(words);
+            if whom == For::LookUp && !said.is_empty() {
+                self.looking(Looking::Type(dictating::word(&said)), platform);
+            }
+        }
+        if last {
+            self.speaking.ended();
+        }
+        if let Hears::Failed(why) = hears {
+            // The window has what may help: another microphone, or the speech model again.
+            if whom == For::Page && self.pilled() && !self.speaking.setup() {
+                self.speaking.set_up(true, &mut self.requests);
+            }
+            self.speaking.deaf = Some(why);
+        }
+    }
+
+    /// Whether what is being composed at the caret is what is dictated, and not an input method's.
+    fn composes_said(&self) -> bool {
+        let live = self.speaking.live().and_then(dictating::stretch);
+        live.is_some_and(|(block, range)| self.editor.composition() == Some((&block, range)))
+    }
+
+    /// Changes what a dictation has put on the page. Its own edits are told from others, so that cancelling
+    /// it can undo them.
+    fn laying(&mut self, act: impl FnOnce(&mut Self)) {
+        let edits = self.edits;
+        if let Some(laid) = self.speaking.laid() {
+            laid.alone = laid.alone.filter(|(_, seen)| *seen == edits);
+        }
+        act(self);
+        let edits = self.edits;
+        if let Some(Laid { alone: Some((_, seen)), .. }) = self.speaking.laid() {
+            *seen = edits;
+        }
+    }
+
+    /// Writes words down that were dictated: whole sentences to stand, and the rest as what may still
+    /// change. The `last` ones all stand.
+    fn lay(&mut self, words: &str, last: bool, platform: &mut dyn Platform) {
+        let own = self.composes_said();
+        let Some(laid) = self.speaking.laid() else { return };
+        // The author went on by hand, so what showed stands as it was.
+        if !own && let Some(live) = laid.live.take() {
+            laid.stands.push(live);
+            laid.said.clear();
+        }
+        laid.said.push_str(words);
+        let mut said = std::mem::take(&mut laid.said);
+        // An input method has the caret. What is said waits until it is done.
+        let waits = !own && self.editor.composition().is_some();
+        self.laying(|app| {
+            if waits && last && !said.trim().is_empty() {
+                let text = dictating::after(&app.editor.between().0, &said);
+                app.edit(platform, |editor, platform| editor.input(InputEvent::Insert(text), platform));
+                said.clear();
+            }
+            while !waits && !said.trim().is_empty() {
+                let Some(end) = dictating::sentence(&said).or(last.then_some(said.len())) else { break };
+                if !app.stand(&said[..end], end == said.len(), platform) {
+                    break;
+                }
+                said.drain(..end);
+            }
+            if !waits && !last && !said.trim().is_empty() {
+                app.compose(&said, platform);
+            }
+            if let Some(laid) = app.speaking.laid() {
+                laid.said = said;
+            }
+        });
+    }
+
+    /// Shows what was heard of a sentence at the caret, as text that is being composed. Returns the text and
+    /// where it is, if there is a place for it.
+    fn compose(&mut self, said: &str, platform: &mut dyn Platform) -> Option<(Anchor, String)> {
+        let text = dictating::after(&self.editor.between().0, said);
+        let event = InputEvent::SetComposition { text: text.clone(), selection: None };
+        self.edit(platform, |editor, platform| editor.input(event, platform));
+        let live = self.editor.composition().map(|(block, range)| Anchor::range(block.clone(), range))?;
+        let mut pinned = live.clone();
+        pinned.pin(self.editor.model());
+        if let Some(laid) = self.speaking.laid() {
+            laid.live = Some(pinned);
+        }
+        self.mark();
+        Some((live, text))
+    }
+
+    /// Has a sentence stand at the caret, and has it read back if the author wants that. The `last` one is
+    /// kept apart from a word that follows. Returns whether there was a place for it.
+    fn stand(&mut self, sentence: &str, last: bool, platform: &mut dyn Platform) -> bool {
+        let Some((live, mut text)) = self.compose(sentence, platform) else { return false };
+        if last && self.editor.between().1.starts_with(char::is_alphanumeric) {
+            text.push(' ');
+        }
+        let written = text.clone();
+        self.edit(platform, |editor, platform| editor.input(InputEvent::Commit(written), platform));
+        let Some(laid) = self.speaking.laid() else { return true };
+        laid.live = None;
+        let start = live.range.map_or(0, |range| range.start);
+        let doc = self.editor.doc();
+        let block = doc.block(&live.block).filter(|block| {
+            // What was typed as a shorthand has become something else.
+            block.plain_text().get(start..start + text.len()) == Some(text.as_str())
+        });
+        let Some(block) = block else { return true };
+        let anchor = |from: usize, len: usize| {
+            let mut anchor = Anchor::range(live.block.clone(), start + from..start + from + len);
+            anchor.pin(self.editor.model());
+            anchor
+        };
+        laid.stands.push(anchor(0, text.len()));
+        let sentence = text.trim();
+        if self.settings.corrections != Corrections::Off && sentence.contains(char::is_alphabetic) {
+            let at = anchor(text.len() - text.trim_start().len(), sentence.len());
+            let heard = dictating::heard(sentence, block, doc);
+            self.speaking.read(at, heard, &mut self.requests);
+        }
+        true
+    }
+
+    /// Ends the dictation and takes what was said off the page.
+    fn take_out(&mut self, platform: &mut dyn Platform) {
+        let own = self.composes_said();
+        self.laying(|app| {
+            if own {
+                let gone = InputEvent::SetComposition { text: String::new(), selection: None };
+                app.edit(platform, |editor, platform| editor.input(gone, platform));
+            }
+            let Some(laid) = app.speaking.laid() else { return };
+            let live = laid.live.take().filter(|_| !own);
+            let stands = std::mem::take(&mut laid.stands);
+            match laid.alone {
+                // Undoing also brings back what the first words were written over.
+                Some((steps, _)) => app.edit(platform, |editor, platform| {
+                    let mut change = Change::default();
+                    while editor.undo_steps() > steps {
+                        change.absorb(editor.run(Command::Undo, platform));
+                    }
+                    change
+                }),
+                None => {
+                    let gone = stands.iter().chain(&live).filter_map(dictating::stretch);
+                    let gone = gone.map(|(block, range)| Rewording { block, range, with: String::new() });
+                    let gone = Command::Reword(gone.collect());
+                    app.edit(platform, |editor, platform| editor.run(gone, platform));
+                }
+            }
+        });
+        self.speaking.drop(true, &mut self.requests);
+    }
+
+    /// Puts right what was misheard in a sentence, and marks it.
+    fn mended(
+        &mut self,
+        number: u64,
+        fixes: Result<Vec<letters_assist::Fix>, letters_assist::Trouble>,
+        platform: &mut dyn Platform,
+    ) {
+        let Some(mending) = self.speaking.mended(number, fixes, self.editor.doc()) else { return };
+        self.reword(mending.rewordings, platform);
+        self.speaking.mark(mending.fixed, self.editor.model());
+        self.mark();
+    }
+
+    /// Makes words of what was dictated read otherwise. What is being said is held back meanwhile.
+    fn reword(&mut self, words: Vec<Rewording>, platform: &mut dyn Platform) {
+        let own = self.composes_said();
+        self.laying(|app| {
+            if own {
+                let gone = InputEvent::SetComposition { text: String::new(), selection: None };
+                app.edit(platform, |editor, platform| editor.input(gone, platform));
+            }
+            app.edit(platform, |editor, platform| editor.run(Command::Reword(words), platform));
+            let said = app.speaking.laid().filter(|_| own).map(|laid| laid.said.clone());
+            if let Some(said) = said {
+                app.compose(&said, platform);
+            }
+        });
     }
 
     /// Does what the chat asked.
@@ -4134,7 +4529,10 @@ impl EditorApp {
         markers.before_caret -= markers.inline[..markers.before_caret].iter().filter(|marker| dollar(marker)).count();
         markers.inline.retain(|marker| !dollar(marker));
         let changed = self.layout.reveal(head.as_ref().map(|head| (head, &markers)));
-        self.layout.set_composition(self.editor.composition());
+        // What is dictated shows grey, and has no line under it.
+        let composition = self.editor.composition().filter(|_| !self.composes_said());
+        self.layout.set_composition(composition);
+        self.speaking.moved(head.as_ref().map(|head| &head.block));
         let caret = self.editor.selection().filter(|selection| selection.is_caret()).map(|caret| &caret.head);
         self.spelling.moved(caret, &mut self.layout);
         self.light();
@@ -4226,6 +4624,7 @@ impl EditorApp {
             self.spelling.edited(change, self.editor.doc(), caret, &mut self.layout);
             self.margin.edited(self.editor.model());
             self.asks.edited(self.editor.model());
+            self.speaking.edited(self.editor.model());
             self.chats.edited((!change.structure).then_some(&change.blocks), self.editor.doc());
             let does = self.prompts.edited(self.editor.doc());
             self.request(does);
@@ -5625,6 +6024,12 @@ impl EditorApp {
             self.review.paint(cut, &shown, &mut under, &mut over);
             review::cuts(cut, shift, room)
         });
+        // The words that may still change are greyed by what lies over them.
+        if let Some(live) = self.speaking.live().filter(|_| cut.is_none() && self.composes_said()) {
+            let color = Color { a: (255.0 * dictating::VEIL) as u8, ..self.palette.page };
+            let shown = self.layout.selection_in(&spanning(live), viewport);
+            over.items.extend(shown.into_iter().map(|rect| fill(self.onto(rect), color)));
+        }
         self.previewed = self.preview(room, &mut over);
         let peeked = if self.previewed.is_none() { self.peek(room, &mut over) } else { None };
         self.peeks.drew(peeked.as_ref().map(|peeked| (peeked.rect, peeked.button)));
@@ -6067,6 +6472,17 @@ impl EditorApp {
             shown.extend(generated::sparkle((&id, &made), (self.onto(rect), self.column.0), room, shows));
         }
         shown
+    }
+
+    /// What marks the words that were put right in a dictation, over a page area of `room`.
+    fn corrected(&self, room: Size) -> Vec<Element<Message>> {
+        if self.carded() || self.away() || self.cut().is_some() || !self.writes() {
+            return Vec::new();
+        }
+        self.speaking.marks(room, |at| {
+            let shown = self.layout.selection_in(&spanning(at), self.viewport());
+            shown.into_iter().map(|rect| self.onto(rect)).filter(|at| at.y > -at.height && at.y < room.height).collect()
+        })
     }
 
     fn bar(&self) -> Element<Message> {
@@ -6881,6 +7297,10 @@ impl EditorApp {
                 let before = before.map(|head| (self.layout.caret(&Pos::new(head.block.clone(), 0)), head));
                 self.unpoint();
                 self.typed();
+                // What is being said stands before anything that an input method composes takes its place.
+                if self.composes_said() {
+                    self.lay("", true, platform);
+                }
                 self.edit(platform, |editor, platform| editor.input(event, platform));
                 self.maths.typed(true);
                 self.insert.typed(&self.editor);
@@ -7028,6 +7448,7 @@ impl EditorApp {
             Message::Assist(asked) => self.assist(asked, platform),
             Message::Chat(asked) => self.chatting(asked, platform),
             Message::Look(asked) => self.looking(asked, platform),
+            Message::Dictate(asked) => self.dictate(asked, platform),
             Message::Prompt(asked) => self.prompting(asked, platform),
             // A card that stays out for its prompt is not left for another.
             Message::Made(Making::Open(block)) if self.prompts.pinned().is_some_and(|pinned| *pinned != block) => {}
@@ -7065,6 +7486,12 @@ impl EditorApp {
                 if let Setting::ForgetWord(word) = &message {
                     self.spelling.forget(word);
                     self.spelling.reworded(None, self.editor.doc(), &mut self.layout);
+                }
+                if message == Setting::Dictation {
+                    self.undialog();
+                    if self.dictates() && !self.speaking.setup() {
+                        self.dictate(Dictating::Setup, platform);
+                    }
                 }
                 self.requests.extend(self.dialog.kept.asks(&message));
                 self.requests.extend(self.assisting.asks(&message, &self.settings));
@@ -7254,19 +7681,14 @@ impl App for EditorApp {
             let end = room.width - if chapters.is_some() { chapters_width() } else { 0.0 };
             self.find.view(self.find.current(self.editor.selection()), bar, end, room.width)
         });
-        let writes = self.prompts.waits();
         // The zoom floats over the bottom end of the page, and what is said at the foot stands over it.
         let zoom = (!away && !printing).then(|| {
             let key = |step| commands::shortcut(&Act::Zoom(step), self.editor.keymap(), self.mac);
-            let folded = self.pilled() && !zooming::clears(foot.width, self.chats.wide(writes));
+            let folded = self.pilled() && !zooming::clears(foot.width, 2.0 + self.pill_wide());
             zooming::control(&self.settings, foot, [key(Step::Out), key(Step::In), key(Step::Own)], folded)
         });
         // The assistant's pill floats over the middle of the foot, where there is room for both.
-        let fits = foot.width >= self.chats.wide(writes) + 2.0 * tokens::SPACE_XL;
-        let pill = (self.pilled() && fits).then(|| {
-            let key = commands::shortcut(&Act::Chat, self.editor.keymap(), self.mac);
-            self.chats.pill(self.who(), foot, chats, writes, key.as_deref())
-        });
+        let pill = self.pill(foot, chats);
         let foot = Size { height: foot.height - if zoom.is_some() { zooming::CLEAR } else { 0.0 }, ..foot };
         // What the shell had the window say lies over the foot of the page, and is the first stop after it.
         let told = self.notices.first().filter(|_| !away && !self.carded());
@@ -7286,8 +7708,10 @@ impl App for EditorApp {
         // The writing stats stand at the edge of the page, for someone who writes it.
         let stats = if away || printing { None } else { self.stats(room) };
         let sparkles = self.sparkles(room);
+        let corrected = self.corrected(room);
         let boxed = self.over_line(room);
-        let page = page.children(sparkles).children(boxed).children(pill).children(zoom).children(stats);
+        let page =
+            page.children(sparkles).children(corrected).children(boxed).children(pill).children(zoom).children(stats);
         let (panel, over_page) = if lies { (None, panel) } else { (panel, None) };
         let over_page = over_page.map(|panel| {
             let place = Element::row().overlay().hollow().width(window.width).height(room.height);
@@ -7296,12 +7720,15 @@ impl App for EditorApp {
         let body = Element::row().grow(1.0).child(page.children(over_page)).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
         let secret = self.protecting.protected();
-        let assistant = self.assisting.section(&self.settings, secret, settings::CONTROL);
-        let over = self.dialog.view(&self.settings, self.spelling.mine(), assistant, window.height);
-        let over = over.into_iter().chain(self.safe.card());
-        let over = over.chain(self.merges.card());
-        let over = over.chain(self.share.view(&self.name().0, self.connection.is_some(), window.height));
-        let over = over.chain(self.servers.view());
+        let dictation = self.speaking.row(&self.settings, self.pilled() && self.dictates());
+        let assistant = self.assisting.section(&self.settings, secret, dictation, settings::CONTROL);
+        // Gathered in a list, since a chain of them all takes more of the stack than a thread may have.
+        let mut over: Vec<Element<Message>> = Vec::new();
+        over.extend(self.dialog.view(&self.settings, self.spelling.mine(), assistant, window.height));
+        over.extend(self.safe.card());
+        over.extend(self.merges.card());
+        over.extend(self.share.view(&self.name().0, self.connection.is_some(), window.height));
+        over.extend(self.servers.view());
         let written = self.written.then(|| {
             let editor = &self.editor;
             let told = written::Told {
@@ -7312,20 +7739,22 @@ impl App for EditorApp {
             };
             written::view(&told)
         });
-        let over = over.chain(written);
+        over.extend(written);
         let keys = self
             .shortcuts
             .then(|| shortcuts::view(self.editor.keymap(), self.mac, (self.application, self.assists()), window));
-        let over = over.chain(keys);
-        let over = over.chain(self.browser.view(self.servers.signed_in(), window.width));
+        over.extend(keys);
+        over.extend(self.browser.view(self.servers.signed_in(), window.width));
         // A document that waits for its password lies over the card it was picked on.
-        let over = over.chain(self.protecting.view());
+        over.extend(self.protecting.view());
         let commands = self.commands.open().then(|| {
             let (offers, keymap) = (self.offers(), self.editor.keymap());
             self.commands.view(&offers, keymap, (self.mac, self.application), bar, window)
         });
-        let over = over.chain(commands);
-        let over = over.chain(self.looks.view(self.writes(), bar, window));
+        over.extend(commands);
+        let says = if self.settings.assistant && self.speaking.ready() { self.speaking.look_up() } else { Vec::new() };
+        let says = (says, self.speaking.deaf.as_deref());
+        over.extend(self.looks.view(self.writes(), says, bar, window));
         // It comes first, so that whatever else opens lies over it and is the first that Escape puts away.
         let all = Element::column().bg(tokens::BG).fg(tokens::FG).children(find);
         let all = all.child(self.bar()).children(refused).children(self.safe.bar()).children(self.merges.bar());
@@ -7340,6 +7769,7 @@ impl App for EditorApp {
         self.does(message, platform);
         self.attend(was.as_deref(), platform);
         self.look_sync();
+        self.hush();
     }
 
     fn key(&mut self, event: &KeyEvent, platform: &mut dyn Platform) -> bool {
@@ -7347,6 +7777,7 @@ impl App for EditorApp {
         let used = self.keyed(event, platform);
         self.attend(was.as_deref(), platform);
         self.look_sync();
+        self.hush();
         used
     }
 
@@ -7559,6 +7990,7 @@ impl App for EditorApp {
         self.asks.still = reduced;
         self.chats.still = reduced;
         self.prompts.still = reduced;
+        self.speaking.still = reduced;
     }
 
     fn point(&mut self, at: Option<Point>) -> bool {
@@ -7623,7 +8055,26 @@ impl App for EditorApp {
         let looked = self.looks.animate(now_ms);
         let prompts = self.prompts.animate(now_ms);
         let stirs = [note, toast, slide, fade, light, copied, slid, rested, named, carded, thinks];
-        stirs.into_iter().chain([chats, looked, prompts]).flatten().min()
+        let wide = self.pilled().then(|| self.pill_wide());
+        let speaks = self.speaking.animate(now_ms, wide);
+        let held = match self.speaking.held(now_ms) {
+            Ok(()) => {
+                // Held down, the key goes on listening until it is let go.
+                if !self.speaking.dictates() && self.speaking.ready() {
+                    self.listen(self.said_into());
+                }
+                None
+            }
+            Err(until) => until,
+        };
+        let paused = match self.speaking.paused(now_ms) {
+            Ok(()) => {
+                self.speaking.end(&mut self.requests);
+                None
+            }
+            Err(until) => until,
+        };
+        stirs.into_iter().chain([chats, looked, prompts, speaks, held, paused]).flatten().min()
     }
 
     fn idle(&mut self) -> Idle {
@@ -7711,6 +8162,13 @@ impl Paint for PagePaint {
 
 fn fill(rect: Rect, color: Color) -> Item {
     Item::Fill { rect, color, radius: 0.0 }
+}
+
+/// The stretch of the page that an anchor covers.
+fn spanning(at: &Anchor) -> Selection {
+    let range = at.range.clone().unwrap_or_default();
+    let end = |offset| Pos::new(at.block.clone(), offset);
+    Selection { anchor: end(range.start), head: end(range.end) }
 }
 
 /// The end of the last text in a block.

@@ -1,7 +1,8 @@
-use letters::input::{Composer, Press, Translated, translate};
+use letters::input::{self, Composer, Press, Translated, translate};
 use letters_editor::{InputEvent, Key, KeyEvent, Modifiers};
+use letters_ui::DictationKey;
 use winit::event::Ime;
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 const NONE: ModifiersState = ModifiersState::empty();
 const CTRL: ModifiersState = ModifiersState::CONTROL;
@@ -143,4 +144,20 @@ fn keys_belong_to_the_input_method_while_composing() {
     assert!(composer.active());
     composer.event(&Ime::Commit("你".into()));
     assert!(!composer.active());
+}
+
+#[test]
+fn only_the_right_alt_key_dictates_and_what_is_typed_with_it_is_told() {
+    let cases = [
+        (KeyCode::AltRight, true, Some(DictationKey::Down)),
+        (KeyCode::AltRight, false, Some(DictationKey::Up)),
+        (KeyCode::KeyE, true, Some(DictationKey::With)),
+        (KeyCode::KeyE, false, None),
+        (KeyCode::AltLeft, true, None),
+        // Windows sends this one before Right Alt on keyboards where that is AltGr.
+        (KeyCode::ControlLeft, true, None),
+    ];
+    for (key, down, says) in cases {
+        assert_eq!(input::dictation(PhysicalKey::Code(key), down), says, "{key:?} {down}");
+    }
 }
