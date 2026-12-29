@@ -249,6 +249,25 @@ impl Lexicon {
         !key.is_empty() && (!self.names().exactly(&key).is_empty() || !self.bases(word.trim()).is_empty())
     }
 
+    /// Whether `word` is spelt as a word with an entry is written, for a spelling checker. Stricter than
+    /// [`Lexicon::knows`], which would pass a typing slip: the capitals must be the entry's (but for a first
+    /// capital or a word all in capitals), accents count, the only forms are a plain plural and a possessive,
+    /// and a word under four letters is left to the checker's own list, where a slip is likeliest.
+    pub fn spells(&self, word: &str) -> bool {
+        let word = word.trim().replace('\u{2019}', "'");
+        let bare = word.strip_suffix("'s").unwrap_or(&word);
+        let names = self.names();
+        let has = |spelt: &str| {
+            let small = spelt.to_lowercase();
+            let mut rest = spelt.chars().skip(1);
+            let loud = spelt.starts_with(char::is_uppercase)
+                && (rest.clone().all(char::is_lowercase) || !rest.any(char::is_lowercase));
+            let mut written = names.exactly(&fold(spelt)).into_iter().map(|i| names.written.get(i as usize));
+            spelt.chars().count() >= 4 && written.any(|written| written == spelt || (loud && written == small))
+        };
+        has(bare) || bare.strip_suffix('s').is_some_and(|one| !one.ends_with('s') && has(one))
+    }
+
     /// The entry for a word or a short phrase, however it is capitalised. A form of a word ("ran", "mice")
     /// gets the entry of the word it is a form of, unless it is a word of its own ("saw"), which names the
     /// other in [`Entry::also`]. `None` for a word the dictionary does not have.

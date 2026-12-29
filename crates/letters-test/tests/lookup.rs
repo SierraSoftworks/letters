@@ -187,3 +187,17 @@ fn someone_who_only_reads_looks_words_up_and_changes_none() {
     let entry = written(&mut window, Role::Dialog, SEARCH);
     assert!(entry.contains("explosive") && !entry.contains("Replace"), "{entry}");
 }
+
+#[test]
+fn a_word_that_can_be_looked_up_is_not_misspelled_and_is_offered_as_a_correction() {
+    let mut window = Harness::doc("A soft susurration.\n\nThen a sussuration again.");
+    wait(&mut window, 10_000);
+    // The one misspelled word is the second, and the first is among its corrections.
+    window.key("F7").assert_open(Role::Menu, MENU);
+    let rows = written(&mut window, Role::Menu, MENU);
+    assert!(rows.contains("susurration"), "{rows}");
+    window.key("Escape");
+    window.select("sussuration").key("Backspace");
+    wait(&mut window, 10_000);
+    window.key("F7").assert_closed(Role::Menu, MENU);
+}
