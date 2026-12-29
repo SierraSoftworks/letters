@@ -147,6 +147,39 @@ pub enum Request {
     },
     /// The author stopped what the [`Request::Chat`] of this number asked. Its reply is no longer waited for.
     StopChat(u64),
+    /// The person asked for the speech model that dictation needs. Fetch it, say how far that is with
+    /// `Window::set_dictation`, and check it before it is used. Ask for nothing of it before this.
+    FetchSpeech,
+    /// Stop fetching it, and keep what has come for another try.
+    CancelSpeech,
+    /// Take it off this device.
+    RemoveSpeech,
+    /// Say which microphones there are, with `Window::set_dictation`.
+    Microphones,
+    /// Listen to this microphone, or with none to the system's own choice, and hand over what is said with
+    /// `Window::heard` and how loud it is with `Window::sound`. What is recorded stays on this device, and
+    /// nothing of it is kept. Each time has a `number` of its own, and there is one at a time.
+    Listen {
+        number: u64,
+        microphone: Option<String>,
+    },
+    /// Do not listen for as long as this is on, and go on afterwards.
+    Mute {
+        number: u64,
+        muted: bool,
+    },
+    /// Turn the microphone off. With `keep`, hear out what was said and say so with `Hears::Ended`. Without
+    /// it, nothing more of this number is waited for.
+    StopListening {
+        number: u64,
+        keep: bool,
+    },
+    /// Have the model that `Window::settings` names for corrections read back a dictated sentence, and answer
+    /// with `Window::mended` and this `number`. Keep none of it.
+    Mend {
+        number: u64,
+        heard: Box<letters_assist::Heard>,
+    },
     /// Look this word up, for a window that was told `Window::set_look_up`: a build with its own words
     /// never asks. Answer with `Window::looked_up`, with the same word and accent.
     LookUp {

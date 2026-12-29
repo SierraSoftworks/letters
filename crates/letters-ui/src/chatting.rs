@@ -21,8 +21,9 @@ use letters_render::Size;
 
 use crate::asking::{self, By, CLAY, GROUND, INK, LINE, SOFT, Thinking, Who};
 use crate::comment::{Writing, Written};
+use crate::dictating::{HEIGHT, PART, WORKS, line, part};
 use crate::element::{Cursor, Element};
-use crate::icon::{self, Icon};
+use crate::icon;
 use crate::opening;
 use crate::prompting::Prompting;
 use crate::review::{self, Reviewing, Suggested};
@@ -32,13 +33,10 @@ use crate::style::{Align, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
 use crate::tokens;
 use crate::widgets::switch::track;
-use crate::widgets::{Button, Side, SidePanel, banner, side_panel};
+use crate::widgets::{Button, Popover, Side, SidePanel, banner, side_panel};
 use crate::window::Message;
 
-/// How tall the pill is, how wide its parts are, and how far it keeps from the bottom of the page area.
-const HEIGHT: f32 = 40.0;
-const PART: f32 = 48.0;
-const WORKS: f32 = 62.0;
+/// How far the pill keeps from the bottom of the page area.
 const INSET: f32 = tokens::SPACE_XL;
 /// What the pill takes of the foot of the page area, which the line that is written keeps clear of.
 pub(crate) const CLEAR: f32 = INSET + HEIGHT + tokens::SPACE_SM;
@@ -785,38 +783,17 @@ fn count(changes: usize) -> String {
 
 /// The pill.
 impl Chats {
-    /// The pill over the foot of a page area of this size, as an overlay. `open` says whether the panel is
-    /// out, `writes` whether a passage is being written into the document, and `key` is the key that opens
-    /// the panel.
-    pub fn pill(&self, who: Who, room: Size, open: bool, writes: bool, key: Option<&str>) -> Element<Message> {
-        let part = |icon: Icon, says: &str, asked: Message, wide: f32| {
-            Element::row()
-                .width(wide)
-                .height(HEIGHT - 2.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .radius(HEIGHT / 2.0)
-                .hover(Look::bg(tokens::NEUTRAL_SOFT))
-                .ring(Ring::Outline(-3.0))
-                .role(Role::Button)
-                .label(says)
-                .on_press(asked)
-                .child(Element::icon(icon, 18.0))
-        };
+    /// What the pill holds of the chat, where the document can be talked about. `open` says whether the panel
+    /// is out, `writes` whether a passage is being written into the document, `key` is the key that opens the
+    /// panel, and `alone` says whether nothing stands before it in the pill.
+    pub fn parts(&self, who: Who, open: bool, writes: bool, key: Option<&str>, alone: bool) -> Vec<Element<Message>> {
         let last = self.chat.turns.last();
         let failed = last.filter(|turn| matches!(turn.came, Came::Failed(why) if why != Trouble::Stopped) && !open);
         let chat = format!("Chat with {who}");
         let hint = key.map_or_else(|| chat.clone(), |key| format!("{chat} ({key})"));
-        let pill = Element::row()
-            .height(HEIGHT)
-            .bg(tokens::SURFACE_RAISED)
-            .border(Edges::all(1.0), tokens::CARD_LINE)
-            .radius(HEIGHT / 2.0)
-            .shadow(tokens::SHADOW_OVERLAY)
-            .role(Role::Group)
-            .label("Writing assistant");
         let toggle = || send(Chatting::Toggle);
-        let pill = if writes || self.waits().is_some() {
+        let joined = |part: Element<Message>| if alone { part } else { part.square(Sides::LEFT) };
+        if self.works(writes) {
             let dots = Element::row()
                 .key("chat")
                 .width(WORKS)
@@ -833,40 +810,72 @@ impl Chats {
                 .on_press(toggle())
                 .child(self.thinking.dots(self.still));
             let dots = if open { dots.bg(SOFT) } else { dots };
-            let line = Element::row().width(1.0).height(HEIGHT - 2.0).bg(tokens::LINE);
             // The chat goes first where both are under way.
             let stops = if self.waits().is_some() { send(Chatting::Stop) } else { Message::Prompt(Prompting::Stop) };
             let stop = part(icon::SQUARE, "Stop", stops, PART).square(Sides::LEFT).fg(tokens::FG_MUTED);
-            pill.child(dots).child(line).child(stop.tooltip("Stop", Side::Top))
+            vec![dots, line(), stop.tooltip("Stop", Side::Top)]
         } else if let Some(Turn { who, .. }) = failed {
             let says = format!("{who} could not answer");
-            let part = part(icon::TRIANGLE_ALERT, &says, toggle(), PART).key("chat").fg(tokens::DANGER);
-            pill.child(part.tooltip(format!("{says}. Press to read why"), Side::Top))
+            let part = joined(part(icon::TRIANGLE_ALERT, &says, toggle(), PART)).key("chat").fg(tokens::DANGER);
+            vec![part.tooltip(format!("{says}. Press to read why"), Side::Top)]
         } else {
-            let part = part(icon::MESSAGE_CIRCLE_MORE, &chat, toggle(), PART).key("chat").fg(INK);
+            let part = joined(part(icon::MESSAGE_CIRCLE_MORE, &chat, toggle(), PART)).key("chat").fg(INK);
             let part = if open { part.bg(SOFT).hover(Look::bg(SOFT)) } else { part };
             let part = match self.unseen && !open {
                 true => part.description("It has answered").child(unseen()),
                 false => part,
             };
-            pill.child(part.pressed(open).tooltip(hint, Side::Top))
-        };
-        let quiet = self.typing.is_some() && !open;
-        Element::column()
-            .overlay()
-            .hollow()
-            .width(room.width)
-            .height(room.height)
-            .padding(Edges::all(INSET))
-            .align(Align::Center)
-            .justify(Justify::End)
-            .child(if quiet { pill.opacity(QUIET) } else { pill })
+            vec![part.pressed(open).tooltip(hint, Side::Top)]
+        }
     }
 
-    /// How wide the pill is.
-    pub fn wide(&self, writes: bool) -> f32 {
-        2.0 + if writes || self.waits().is_some() { WORKS + 1.0 + PART } else { PART }
+    /// Whether the assistant is at work, on an answer or on a passage that it `writes`.
+    pub fn works(&self, writes: bool) -> bool {
+        writes || self.waits().is_some()
     }
+
+    /// How wide its parts of the pill are.
+    pub fn wide(&self, writes: bool) -> f32 {
+        if self.works(writes) { WORKS + 1.0 + PART } else { PART }
+    }
+
+    /// Whether the author types, which has the pill draw back.
+    pub fn quiet(&self) -> bool {
+        self.typing.is_some()
+    }
+}
+
+/// The pill over the foot of a page area of this size, as an overlay. Its parts are centred in the width
+/// `wide`, which cuts off what has no room while it grows and shrinks. `out` is what hangs from it.
+pub(crate) fn pill(
+    parts: Vec<Element<Message>>,
+    (wide, quiet): (f32, bool),
+    out: Option<Popover<Message>>,
+    room: Size,
+) -> Element<Message> {
+    let inside = Element::row().width(wide).height(HEIGHT - 2.0).justify(Justify::Center).clip().children(parts);
+    let pill = Element::row()
+        .height(HEIGHT)
+        .bg(tokens::SURFACE_RAISED)
+        .border(Edges::all(1.0), tokens::CARD_LINE)
+        .radius(HEIGHT / 2.0)
+        .shadow(tokens::SHADOW_OVERLAY)
+        .role(Role::Group)
+        .label("Writing assistant")
+        .child(inside);
+    let pill = match out {
+        Some(out) => pill.popover(out),
+        None => pill,
+    };
+    Element::column()
+        .overlay()
+        .hollow()
+        .width(room.width)
+        .height(room.height)
+        .padding(Edges::all(INSET))
+        .align(Align::Center)
+        .justify(Justify::End)
+        .child(if quiet { pill.opacity(QUIET) } else { pill })
 }
 
 /// The dot on the pill of an answer that was not seen yet.

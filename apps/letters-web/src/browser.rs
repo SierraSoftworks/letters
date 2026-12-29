@@ -9,7 +9,7 @@ use letters_assist::{Able, Provider};
 use letters_editor::{Clip, Picture, Platform, block_id};
 use letters_model::Style;
 use letters_render::image::Image;
-use letters_ui::{Appearance, PageWidth, Settings};
+use letters_ui::{Appearance, Corrections, PageWidth, Settings};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -429,6 +429,9 @@ impl Browser {
                 .unwrap_or_default(),
             model: kept(MODEL),
             address: None,
+            // A page has no dictation.
+            microphone: None,
+            corrections: Corrections::default(),
         }
     }
 

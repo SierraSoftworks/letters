@@ -17,6 +17,10 @@
 //! service = "other"    # Or "openrouter", "openai" or "lmstudio". Left out, Anthropic is asked.
 //! address = "http://localhost:11434"  # Where the "other" service answers.
 //! model = "qwen4:30b"  # Left out, the most recent Sonnet is asked, or Sol at OpenAI.
+//!
+//! [dictation]
+//! microphone = "alsa_input.usb-desk"  # As the system names it. Left out, the system's own choice.
+//! corrections = "off"  # Or "assistant", for the model above. Left out, the most recent Haiku corrects.
 //! ```
 //!
 //! Only these keys are touched. Whatever else the file holds, comments and all, stays as its writer had it.
@@ -26,7 +30,7 @@ use std::path::Path;
 
 use letters_assist::Provider;
 use letters_trust::Store;
-use letters_ui::{Appearance, PageWidth, Settings};
+use letters_ui::{Appearance, Corrections, PageWidth, Settings};
 use toml_edit::{DocumentMut, Item, Table, TomlError, value};
 
 use crate::trust::Settings as File;
@@ -60,6 +64,12 @@ pub fn read(text: &str) -> Settings {
         service: said("assistant", "service").and_then(|named| Provider::of(&named)).unwrap_or_default(),
         address: said("assistant", "address"),
         model: said("assistant", "model"),
+        microphone: said("dictation", "microphone"),
+        corrections: match said("dictation", "corrections").as_deref() {
+            Some("assistant") => Corrections::Assistant,
+            Some("off") => Corrections::Off,
+            _ => Corrections::Quick,
+        },
     }
 }
 
@@ -78,6 +88,11 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         PageWidth::Wide => Some("wide".to_owned()),
         PageWidth::Full => Some("full".to_owned()),
     };
+    let corrections = match settings.corrections {
+        Corrections::Quick => None,
+        Corrections::Assistant => Some("assistant"),
+        Corrections::Off => Some("off"),
+    };
     // A file that names no service means Claude.
     let other = Some(settings.service).filter(|service| *service != Provider::Anthropic);
     let keys = [
@@ -92,6 +107,8 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("assistant", "service", other.map(|service| value(service.id()))),
         ("assistant", "address", settings.address.clone().map(value)),
         ("assistant", "model", settings.model.clone().map(value)),
+        ("dictation", "microphone", settings.microphone.clone().map(value)),
+        ("dictation", "corrections", corrections.map(value)),
     ];
     for (table, key, set) in keys {
         match set {

@@ -5,6 +5,7 @@
 //! - [`Talk`] is what a chat about the whole document is asked, and [`Reply`] what came back: words, and
 //!   [`Change`]s to it, which are for the window to show and for the author to take.
 //! - [`Prompt`] asks for a passage of the document, and [`Piece`] is what was written, with its pictures.
+//! - [`Heard`] is a dictated sentence, and [`Fix`] puts a misheard word of it right.
 //! - [`Service`] is anything that answers, and [`Provider`] which one the author chose. `anthropic::Claude` is
 //!   Claude, and `elsewhere::Elsewhere` every other one, both behind the `services` feature.
 //! - [`Able`] is what a model can be asked for, since not every one can do all of it.
@@ -26,6 +27,7 @@ mod desk;
 mod drawing;
 #[cfg(feature = "services")]
 pub mod elsewhere;
+mod mend;
 mod names;
 mod piece;
 #[cfg(feature = "services")]
@@ -37,6 +39,7 @@ mod work;
 #[cfg(feature = "services")]
 pub use ::anthropic::transport;
 pub use able::Able;
+pub use mend::{Fix, Heard, Mender};
 pub use names::{NAMES, Provider, called};
 pub use piece::{Picture, Piece, Prompt};
 pub use talk::{Change, Passage, Read, Reply, Talk, Turn};
@@ -87,11 +90,18 @@ pub struct Model {
     pub name: String,
     /// Whether it is of the class that Letters asks unless the author picks another.
     pub usual: bool,
+    /// Whether it is of the class that answers soonest, which corrects what is dictated.
+    pub quick: bool,
 }
 
 /// The model asked when the author picked none, of `models` with the newest first.
 pub fn usual(models: &[Model]) -> Option<&Model> {
     models.iter().find(|model| model.usual)
+}
+
+/// The model that corrects what is dictated when the author picked none.
+pub fn quick(models: &[Model]) -> Option<&Model> {
+    models.iter().find(|model| model.quick).or_else(|| usual(models))
 }
 
 /// Something that answers questions about a passage, chats about the document and writes passages of it.
@@ -121,6 +131,9 @@ pub trait Service {
         prompt: &Prompt,
         stopped: &dyn Fn() -> bool,
     ) -> impl Future<Output = Result<Piece, Trouble>>;
+
+    /// Finds the words of a dictated sentence that were misheard. Most sentences have none.
+    fn mend(&self, by: Mender<'_>, heard: &Heard) -> impl Future<Output = Result<Vec<Fix>, Trouble>>;
 }
 
 /// Why there is no answer. Its text is a sentence for the author.

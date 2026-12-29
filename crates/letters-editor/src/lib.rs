@@ -661,6 +661,25 @@ impl Editor {
         Some((&self.selection()?.head.block, composing.range.clone()))
     }
 
+    /// The text that what is written next goes between: what the block has before the selection and after
+    /// it, or on either side of what is being composed.
+    pub fn between(&self) -> (String, String) {
+        let Some(caret) = &self.caret else { return Default::default() };
+        let (mut start, mut end) = self.ordered(&caret.selection);
+        if let Some(composing) = &self.composing {
+            (start.offset, end.offset) = (composing.range.start, composing.range.end);
+        }
+        let text = |block: &BlockId| self.block(block).map(Block::plain_text).unwrap_or_default();
+        let (mut before, after) = (text(&start.block), text(&end.block));
+        before.truncate(text::snap(&before, start.offset));
+        (before, after[text::snap(&after, end.offset)..].to_owned())
+    }
+
+    /// How many steps there are to undo, without what is being composed.
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
     /// The addresses of web pages that the writer has put in since the last call, as a link in the text
     /// or as a link preview, and that the document keeps nothing of yet: by typing or pasting an address,
     /// by [`Command::SetLink`], or with a card. The shell fetches each page, and [`Command::Fetched`]

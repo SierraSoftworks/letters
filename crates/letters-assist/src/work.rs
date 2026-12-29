@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::brief;
 use crate::desk::Desk;
 use crate::studio::{Made, Studio};
-use crate::{Model, Picture, Piece, Reply, Service, Trouble, usual};
+use crate::{Mender, Model, Picture, Piece, Reply, Service, Trouble, quick, usual};
 
 /// The most requests that are made for one reply.
 const STEPS: usize = 24;
@@ -102,6 +102,29 @@ impl Known {
         chosen: Option<&str>,
         ask: impl AsyncFn(&str) -> Result<T, Refused>,
     ) -> Result<T, Trouble> {
+        self.first(service, chosen, usual, ask).await
+    }
+
+    /// Asks the model that corrects what is dictated.
+    pub async fn mends<T>(
+        &self,
+        service: &impl Service,
+        by: Mender<'_>,
+        ask: impl AsyncFn(&str) -> Result<T, Refused>,
+    ) -> Result<T, Trouble> {
+        match by {
+            Mender::Quick => self.first(service, None, quick, ask).await,
+            Mender::Assistant(chosen) => self.first(service, chosen, usual, ask).await,
+        }
+    }
+
+    async fn first<T>(
+        &self,
+        service: &impl Service,
+        chosen: Option<&str>,
+        newest_of: fn(&[Model]) -> Option<&Model>,
+        ask: impl AsyncFn(&str) -> Result<T, Refused>,
+    ) -> Result<T, Trouble> {
         if let Some(chosen) = chosen {
             return ask(chosen).await.map_err(|refused| refused.why);
         }
@@ -110,14 +133,14 @@ impl Known {
             Some(known) => known,
             None => service.models().await?,
         };
-        let newest = usual(&models).ok_or(Trouble::Model)?.id.clone();
+        let newest = newest_of(&models).ok_or(Trouble::Model)?.id.clone();
         let refused = match ask(&newest).await {
             Err(refused) if refused.model => refused,
             answered => return answered.map_err(|refused| refused.why),
         };
         // A model newer than this build may want its questions put otherwise: the one before it answers.
         models.retain(|model| model.id != newest);
-        let Some(before) = usual(&models) else { return Err(refused.why) };
+        let Some(before) = newest_of(&models) else { return Err(refused.why) };
         let answer = ask(&before.id).await.map_err(|_| refused.why)?;
         self.are(&models);
         Ok(answer)

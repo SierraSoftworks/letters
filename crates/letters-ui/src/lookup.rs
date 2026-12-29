@@ -508,8 +508,14 @@ impl Lookups {
 
     /// The search, to lie over the window `top` down it: a field, and under it the words that match what
     /// is typed or the entry of the one that was taken. `writes` is whether the page is the person's to
-    /// change, and `key` how the key that opens the search is written.
-    pub fn view(&self, writes: bool, top: f32, window: Size) -> Option<Element<Message>> {
+    /// change. `says` is what lets them say the word, and `deaf` why that did not work.
+    pub fn view(
+        &self,
+        writes: bool,
+        (says, deaf): (Vec<Element<Message>>, Option<&str>),
+        top: f32,
+        window: Size,
+    ) -> Option<Element<Message>> {
         let search = self.search.as_ref()?;
         let send = Message::Look;
         let field = TextField::new("Look up a word", search.typed.as_str())
@@ -529,7 +535,7 @@ impl Lookups {
                 .fg(tokens::FG_MUTED),
         };
         let head = Element::row().align(Align::Center).gap(tokens::SPACE_SM).padding(Edges::all(tokens::SPACE_SM));
-        let head = head.child(lead).child(field);
+        let head = head.child(lead).child(field).children(says);
 
         let room = (window.height - top - HEAD - 2.0 * MARGIN - 44.0).clamp(LEAST, BODY);
         let width = WIDTH.min(window.width - 2.0 * MARGIN).max(0.0);
@@ -558,6 +564,9 @@ impl Lookups {
                 (body.max_height(room).scroll(), replace)
             }
             (Some((_, Answer::Waits)), _) | (_, None) => (said("Looking it up.".to_owned()), None),
+            (_, Some([])) if search.typed.trim().is_empty() && deaf.is_some() => {
+                (said(deaf.unwrap_or_default().to_owned()), None)
+            }
             (_, Some([])) if search.typed.trim().is_empty() => {
                 let hint = "Type a word, spelt as well as you can, to see what it means, how it is said and words \
                             like it. Enter opens the first match.";

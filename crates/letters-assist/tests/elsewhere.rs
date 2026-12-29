@@ -3,7 +3,7 @@
 use anthropic::transport::TransportError;
 use anthropic::transport::mock::{InstantSleep, MockHttpClient};
 use letters_assist::elsewhere::Elsewhere;
-use letters_assist::{Able, Asked, Passage, Prompt, Provider, Read, Service, Talk, Trouble, usual};
+use letters_assist::{Able, Asked, Heard, Mender, Passage, Prompt, Provider, Read, Service, Talk, Trouble, usual};
 use pollster::block_on;
 use serde_json::{Value, json};
 
@@ -93,10 +93,11 @@ fn each_service_lists_the_models_that_can_write() {
                 routed("qwen/qwen-9", "Qwen: Qwen 9", 9, "structured_outputs"),
                 routed("anthropic/claude-sonnet-8", "Anthropic: Claude Sonnet 8", 1, "structured_outputs"),
                 routed("anthropic/claude-sonnet-9", "Anthropic: Claude Sonnet 9", 2, "structured_outputs"),
+                routed("anthropic/claude-haiku-9", "Anthropic: Claude Haiku 9", 1, "structured_outputs"),
                 routed("old/model", "Old: Model", 3, "temperature"),
             ] }),
             ],
-            vec!["Claude Sonnet 9", "Claude Sonnet 8", "Qwen 9"],
+            vec!["Claude Sonnet 9", "Claude Sonnet 8", "Claude Haiku 9", "Qwen 9"],
         ),
         (
             Provider::OpenAi,
@@ -131,6 +132,8 @@ fn each_service_lists_the_models_that_can_write() {
 
         assert_eq!(models.iter().map(|model| model.name.as_str()).collect::<Vec<_>>(), names, "{provider:?}");
         assert_eq!(usual(&models).unwrap().name, names[0], "{provider:?}: the one that is asked at first");
+        let quick = if provider == Provider::OpenRouter { "Claude Haiku 9" } else { names[0] };
+        assert_eq!(letters_assist::quick(&models).unwrap().name, quick, "{provider:?}: the one that corrects");
     }
 }
 
@@ -390,5 +393,19 @@ fn a_model_is_offered_only_the_tools_it_can_use() {
         let tools = http.last_request().json()["tools"].clone();
         let makes = |tool: &&Value| tool["name"] == "draw" || tool["name"] == "paint";
         assert_eq!(tools.as_array().unwrap().iter().filter(makes).count(), expected, "{able:?}");
+    }
+}
+
+#[test]
+fn a_misheard_word_is_put_right_at_every_service() {
+    let heard = Heard { sentence: "I want to right it.".into(), ..Heard::default() };
+    for provider in [Provider::OpenRouter, Provider::OpenAi, Provider::LmStudio] {
+        let http = MockHttpClient::new();
+        http.push_json(200, step(provider, r#"{"fixes":[{"heard":"right it","meant":"write it"}]}"#, &[]));
+
+        let fixes = block_on(service(provider, &http).mend(Mender::Assistant(Some(MODEL)), &heard)).unwrap();
+
+        let fixes: Vec<_> = fixes.iter().map(|fix| (&heard.sentence[fix.at.clone()], fix.meant.as_str())).collect();
+        assert_eq!(fixes, [("right", "write")], "{provider:?}");
     }
 }
