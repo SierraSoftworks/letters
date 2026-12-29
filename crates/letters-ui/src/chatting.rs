@@ -19,7 +19,7 @@ use letters_editor::{Key, KeyEvent, Revised};
 use letters_model::{Block, BlockId, Document, Selection};
 use letters_render::Size;
 
-use crate::asking::{self, CLAY, GROUND, INK, LINE, NAME, SOFT, Thinking};
+use crate::asking::{self, By, CLAY, GROUND, INK, LINE, SOFT, Thinking, Who};
 use crate::comment::{Writing, Written};
 use crate::element::{Cursor, Element};
 use crate::icon::{self, Icon};
@@ -105,6 +105,8 @@ enum Stands {
 #[derive(Default)]
 struct Change {
     id: u64,
+    /// Who made it.
+    who: Who,
     label: String,
     why: String,
     /// The blocks as the author has them, and as the assistant does. Either may be none.
@@ -269,6 +271,8 @@ enum Came {
 /// Something the author said, and what came of it.
 struct Turn {
     said: String,
+    /// Who it was said to.
+    who: Who,
     auto: bool,
     came: Came,
 }
@@ -297,16 +301,26 @@ pub(crate) enum Does {
     Ask(u64, Box<Talk>),
     /// Lets go of what the shell was asked under this number.
     Stop(u64),
-    /// Puts blocks on the page: the assistant's, or with `false` the author's own. [`Chats::wrote`] is to be
-    /// told when they are there.
-    Write(Vec<Revised>, bool),
+    /// Puts blocks on the page: the assistant's, or the author's own. [`Chats::wrote`] is to be told when they
+    /// are there.
+    Write(Vec<Revised>, By),
+}
+
+/// Why every change waits for the author, and none may go straight onto the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The document is in safe mode.
+    Safe,
+    /// The model is not known to change what it is asked to and nothing else.
+    Model,
 }
 
 /// What the window knows that a message is said with.
 pub(crate) struct Around<'a> {
+    pub who: Who,
     pub doc: &'a Document,
     pub selection: Option<&'a Selection>,
-    /// Whether changes may go straight onto the page, which they may not in safe mode.
+    /// Whether changes may go straight onto the page: see [`Held`].
     pub auto: bool,
     /// When it is, as notes are dated.
     pub now: String,
@@ -393,9 +407,9 @@ impl Chats {
 
     /// Opens a passage that the assistant wrote again beside the one the author has edited since, for them
     /// to choose. `was` is the block as the page has it.
-    pub fn offer(&mut self, was: Block, now: Block, doc: &Document) {
+    pub fn offer(&mut self, who: Who, was: Block, now: Block, doc: &Document) {
         self.made += 1;
-        let mut change = Change { id: self.made, was: vec![was], now: vec![now], ..Change::default() };
+        let mut change = Change { id: self.made, who, was: vec![was], now: vec![now], ..Change::default() };
         change.follow(doc, &tops(doc));
         self.open = Some((None, change.id));
         self.again = Some(change);
@@ -498,29 +512,29 @@ impl Chats {
             auto,
         };
         let came = Came::Waits { number, blocks: around.doc.blocks.clone() };
-        self.chat.turns.push(Turn { said, auto, came });
+        self.chat.turns.push(Turn { said, who: around.who, auto, came });
         self.chat.at = around.now.clone();
         self.thinking = Thinking::default();
         Does::Ask(number, Box::new(talk))
     }
 
-    /// Takes the reply to what was asked under this number, and what its changes put on the page at once.
-    /// One that is no longer waited for is let go.
-    pub fn reply(&mut self, number: u64, reply: Result<Reply, Trouble>, arrival: Arrival<'_>) -> Vec<Revised> {
+    /// Takes the reply to what was asked under this number, and puts on the page what goes there at once. One
+    /// that is no longer waited for is let go.
+    pub fn reply(&mut self, number: u64, reply: Result<Reply, Trouble>, arrival: Arrival<'_>) -> Does {
         if self.waits() != Some(number) {
-            return Vec::new();
+            return Does::Nothing;
         }
         self.unseen = true;
         let words: Vec<String> = self.chat.turns.iter().map(|turn| turn.said.clone()).collect();
-        let Some(turn) = self.chat.turns.last_mut() else { return Vec::new() };
+        let Some(turn) = self.chat.turns.last_mut() else { return Does::Nothing };
         let Came::Waits { blocks, .. } = std::mem::replace(&mut turn.came, Came::Failed(Trouble::Failed)) else {
-            return Vec::new();
+            return Does::Nothing;
         };
         let reply = match reply {
             Ok(reply) => reply,
             Err(why) => {
                 turn.came = Came::Failed(why);
-                return Vec::new();
+                return Does::Nothing;
             }
         };
         let known = links(&blocks);
@@ -543,6 +557,7 @@ impl Chats {
             self.made += 1;
             let mut change = Change {
                 id: self.made,
+                who: turn.who,
                 label: asked.label,
                 why: asked.why,
                 was: was.to_vec(),
@@ -573,7 +588,7 @@ impl Chats {
             }
         }
         turn.came = Came::Replied { text: reply.text, read: reply.read, changes };
-        stretches
+        if stretches.is_empty() { Does::Nothing } else { Does::Write(stretches, By::Assistant(turn.who)) }
     }
 
     /// What the version that the last reply made is called: the request it came from.
@@ -586,16 +601,17 @@ impl Chats {
         let mut tops = tops(doc);
         let from = if on { Stands::Original } else { Stands::Assistants };
         self.writes.clear();
-        let changes = self.chat.turns.get_mut(turn).map(Turn::changes_mut).unwrap_or_default();
+        let Some(turn) = self.chat.turns.get_mut(turn) else { return Does::Nothing };
+        let by = if on { By::Assistant(turn.who) } else { By::Author };
         let mut stretches = Vec::new();
-        for change in changes.iter_mut().filter(|change| change.stands == from && change.used) {
+        for change in turn.changes_mut().iter_mut().filter(|change| change.stands == from && change.used) {
             if let Some(stretch) = change.turn(on, doc, &mut tops) {
                 change.decided = !on;
                 self.writes.push(change.id);
                 stretches.push(stretch);
             }
         }
-        if stretches.is_empty() { Does::Nothing } else { Does::Write(stretches, on) }
+        if stretches.is_empty() { Does::Nothing } else { Does::Write(stretches, by) }
     }
 
     /// Tells it that what it had written is on the page, or with `done` false that the page did not take it.
@@ -638,6 +654,7 @@ impl Chats {
             page: tops[range].to_vec(),
             used: change.page,
             why: change.why.clone(),
+            who: change.who,
             author: author.to_owned(),
             again: self.open?.0.is_none(),
         })
@@ -687,11 +704,12 @@ impl Chats {
             let turned = self.changes_mut().find(|change| change.id == id).and_then(|change| {
                 change.decided = true;
                 let on = !change.page;
-                (*asked == Reviewing::Use).then(|| change.turn(on, doc, &mut tops)).flatten().zip(Some(on))
+                let by = if on { By::Assistant(change.who) } else { By::Author };
+                (*asked == Reviewing::Use).then(|| change.turn(on, doc, &mut tops)).flatten().zip(Some(by))
             });
-            if let Some((stretch, on)) = turned {
+            if let Some((stretch, by)) = turned {
                 self.writes.push(id);
-                does = Does::Write(vec![stretch], on);
+                does = Does::Write(vec![stretch], by);
             }
         }
         self.open = next.map(|next| (turn, next));
@@ -770,7 +788,7 @@ impl Chats {
     /// The pill over the foot of a page area of this size, as an overlay. `open` says whether the panel is
     /// out, `writes` whether a passage is being written into the document, and `key` is the key that opens
     /// the panel.
-    pub fn pill(&self, room: Size, open: bool, writes: bool, key: Option<&str>) -> Element<Message> {
+    pub fn pill(&self, who: Who, room: Size, open: bool, writes: bool, key: Option<&str>) -> Element<Message> {
         let part = |icon: Icon, says: &str, asked: Message, wide: f32| {
             Element::row()
                 .width(wide)
@@ -785,11 +803,9 @@ impl Chats {
                 .on_press(asked)
                 .child(Element::icon(icon, 18.0))
         };
-        let failed = match self.chat.turns.last().map(|turn| &turn.came) {
-            Some(Came::Failed(why)) => *why != Trouble::Stopped && !open,
-            _ => false,
-        };
-        let chat = format!("Chat with {NAME}");
+        let last = self.chat.turns.last();
+        let failed = last.filter(|turn| matches!(turn.came, Came::Failed(why) if why != Trouble::Stopped) && !open);
+        let chat = format!("Chat with {who}");
         let hint = key.map_or_else(|| chat.clone(), |key| format!("{chat} ({key})"));
         let pill = Element::row()
             .height(HEIGHT)
@@ -812,7 +828,7 @@ impl Chats {
                 .hover(Look::bg(tokens::NEUTRAL_SOFT))
                 .ring(Ring::Outline(-3.0))
                 .role(Role::Button)
-                .label(format!("{NAME} is working"))
+                .label(format!("{who} is working"))
                 .pressed(open)
                 .on_press(toggle())
                 .child(self.thinking.dots(self.still));
@@ -822,8 +838,8 @@ impl Chats {
             let stops = if self.waits().is_some() { send(Chatting::Stop) } else { Message::Prompt(Prompting::Stop) };
             let stop = part(icon::SQUARE, "Stop", stops, PART).square(Sides::LEFT).fg(tokens::FG_MUTED);
             pill.child(dots).child(line).child(stop.tooltip("Stop", Side::Top))
-        } else if failed {
-            let says = format!("{NAME} could not answer");
+        } else if let Some(Turn { who, .. }) = failed {
+            let says = format!("{who} could not answer");
             let part = part(icon::TRIANGLE_ALERT, &says, toggle(), PART).key("chat").fg(tokens::DANGER);
             pill.child(part.tooltip(format!("{says}. Press to read why"), Side::Top))
         } else {
@@ -867,13 +883,14 @@ impl Chats {
         let (row, at) = self.row()?;
         let many = count(row.len());
         let again = self.open.is_some_and(|(turn, _)| turn.is_none());
+        let who = row[at].who;
         let made = row[at].auto || row[at].page && !row[at].decided;
         let says = match (made, row.len()) {
-            _ if again => format!("{NAME} wrote this again. Choose which to keep."),
-            (true, 1) => format!("{NAME} made {many}. It is on the page, and you can put it back."),
-            (true, 2) => format!("{NAME} made {many}. They are on the page, and you can put either back."),
-            (true, _) => format!("{NAME} made {many}. They are on the page, and you can put any of them back."),
-            (false, _) => format!("{NAME} suggests {many}. Nothing changes until you choose."),
+            _ if again => format!("{who} wrote this again. Choose which to keep."),
+            (true, 1) => format!("{who} made {many}. It is on the page, and you can put it back."),
+            (true, 2) => format!("{who} made {many}. They are on the page, and you can put either back."),
+            (true, _) => format!("{who} made {many}. They are on the page, and you can put any of them back."),
+            (false, _) => format!("{who} suggests {many}. Nothing changes until you choose."),
         };
         let send = |asked| Message::Review(asked);
         let step = |icon, label: &str, back| {
@@ -892,7 +909,7 @@ impl Chats {
             .border(Edges::bottom(1.0), LINE)
             .role(Role::Status)
             .label(says.as_str())
-            .child(asking::face())
+            .child(asking::face(who))
             .child(Element::text(says, text.size(tokens::TEXT_MD)).grow(1.0).shrink());
         let bar = match again {
             true => bar,
@@ -906,9 +923,15 @@ impl Chats {
         Some(bar.child(leaves))
     }
 
-    /// The panel of a chat about the document called `name`, with the `field` that is typed in, `tall` as
-    /// its text stands. `auto` says whether changes may go straight onto the page.
-    pub fn panel(&self, name: &str, (field, tall): (Element<Message>, f32), auto: bool, now: &str) -> Element<Message> {
+    /// The panel of a chat with `who` about the document called `name`, with the `field` that is typed in,
+    /// `tall` as its text stands. `held` says why no change may go straight onto the page.
+    pub fn panel(
+        &self,
+        (who, name): (Who, &str),
+        (field, tall): (Element<Message>, f32),
+        held: Option<Held>,
+        now: &str,
+    ) -> Element<Message> {
         let button = |icon, says: &str, asked| Button::icon_only(icon, says).subtle().small().on_press(send(asked));
         let earlier = button(icon::HISTORY, "Earlier chats", Chatting::List).pressed(self.listing);
         let panel = SidePanel::new("Chat")
@@ -925,13 +948,13 @@ impl Chats {
                 Some(_) => turns,
                 None => {
                     let says = format!(
-                        "Ask about {name}, or for a change to it. {NAME} reads the document when you send \
+                        "Ask about {name}, or for a change to it. {who} reads the document when you send \
                          something, not before."
                     );
                     said(&says).fg(tokens::FG_MUTED)
                 }
             };
-            panel.child(under(body)).foot(self.composer(field, tall, auto))
+            panel.child(under(body)).foot(self.composer(field, tall, held))
         };
         let leaves = |event: &KeyEvent| (event.key == Key::Escape).then_some(send(Chatting::Toggle));
         Element::from(panel).key("chat").on_key(leaves)
@@ -954,8 +977,8 @@ impl Chats {
         let head = Element::row()
             .align(Align::Center)
             .gap(tokens::SPACE_SM)
-            .child(asking::face())
-            .child(Element::text(NAME, small.weight(600)))
+            .child(asking::face(turn.who))
+            .child(Element::text(turn.who.name(), small.weight(600)))
             .children(read);
         let came = Element::column().gap(tokens::SPACE_SM).child(head);
         // The newest shows whole, or from its top.
@@ -965,7 +988,7 @@ impl Chats {
                 came.key(("waits", at)).child(dots.child(self.thinking.dots(self.still)))
             }
             Came::Replied { text, changes, .. } => {
-                came.key(("came", at)).children(self.replied(at, turn.auto, text, changes))
+                came.key(("came", at)).children(self.replied(at, turn, text, changes))
             }
             Came::Failed(why) => {
                 let says = says(*why);
@@ -987,7 +1010,7 @@ impl Chats {
     }
 
     /// What a reply says, its changes with what became of each, and what can be done with them.
-    fn replied(&self, at: usize, auto: bool, text: &str, changes: &[Change]) -> Vec<Element<Message>> {
+    fn replied(&self, at: usize, turn: &Turn, text: &str, changes: &[Change]) -> Vec<Element<Message>> {
         let small = TextStyle::control().size(tokens::TEXT_SM);
         let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).map(said);
         if changes.is_empty() {
@@ -1030,10 +1053,10 @@ impl Chats {
             Element::paragraph(says, style).fg(tokens::FG_MUTED)
         };
         if applied {
-            parts.push(quiet(&format!("Signed {NAME} in History, as one version.")));
+            parts.push(quiet(&format!("Signed {} in History, as one version.", turn.who)));
         }
         let held = changes.iter().filter(|change| change.waits() && !change.page).count();
-        if auto && held > 0 {
+        if turn.auto && held > 0 {
             let says = if held == 1 { "One waits for you" } else { "Some wait for you" };
             parts.push(quiet(&format!("{says}: another person is writing there.")));
         }
@@ -1080,14 +1103,14 @@ impl Chats {
     }
 
     /// Where the author writes, with how changes are taken and the button that sends.
-    fn composer(&self, field: Element<Message>, tall: f32, auto: bool) -> Element<Message> {
+    fn composer(&self, field: Element<Message>, tall: f32, held: Option<Held>) -> Element<Message> {
         let field = field.key("chat-field").height(tall.max(SHORTEST));
         let field = if self.fresh { field.takes_focus() } else { field };
         let field = match tall > TALLEST {
             true => Element::column().height(TALLEST).scroll().child(field),
             false => field,
         };
-        let chosen = self.auto && auto;
+        let chosen = self.auto && held.is_none();
         let switch = Element::row()
             .align(Align::Center)
             .gap(tokens::SPACE_SM)
@@ -1100,7 +1123,7 @@ impl Chats {
             .checked(chosen)
             .focusable()
             .on_press(send(Chatting::Auto(!chosen)))
-            .disabled(!auto)
+            .disabled(held.is_some())
             .child(track(chosen, CLAY))
             .child(Element::text(AUTO, TextStyle::control().size(tokens::TEXT_SM)).decorative());
         let (sign, says, does) = match self.waits() {
@@ -1118,12 +1141,14 @@ impl Chats {
             .radius(tokens::RADIUS_CARD)
             .child(field)
             .child(foot);
-        let help = match (auto, chosen) {
-            (false, _) => "In safe mode, changes wait until you approve each one.",
-            (true, true) => "Changes go straight onto the page.",
-            (true, false) => "Changes wait until you approve each one.",
+        let help = match (held, chosen) {
+            (Some(Held::Safe), _) => "In safe mode, changes wait until you approve each one.",
+            (Some(Held::Model), _) => "This model failed a test edit, so changes wait until you approve each one.",
+            (None, true) => "Changes go straight onto the page.",
+            (None, false) => "Changes wait until you approve each one.",
         };
-        let help = Element::text(help, TextStyle::control().size(tokens::TEXT_XS)).fg(tokens::FG_MUTED);
+        let help = Element::paragraph(help, TextStyle::control().size(tokens::TEXT_XS).leading(1.4));
+        let help = help.fg(tokens::FG_MUTED);
         Element::column()
             .gap(tokens::SPACE_SM)
             .padding(Edges { top: tokens::SPACE_MD, ..Edges::all(tokens::SPACE_LG) })

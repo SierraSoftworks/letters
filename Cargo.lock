@@ -4017,6 +4017,7 @@ name = "letters-assist"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "base64 0.23.1",
  "image",
  "letters-fonts",
  "letters-render",

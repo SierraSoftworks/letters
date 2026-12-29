@@ -12,9 +12,10 @@ use letters_api::{Exchange, KEY_HEADER, Protect, Renewal, Seen, Token, Unlock, p
 use letters_format::{Key, Lock};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use ureq::config::{AutoHeaderValue, Config};
+use ureq::config::{AutoHeaderValue, ConfigBuilder};
 use ureq::http::Uri;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::typestate::AgentScope;
 use ureq::{Agent, Error};
 use zeroize::Zeroize;
 
@@ -291,7 +292,7 @@ impl Client {
         most: u64,
     ) -> Result<Vec<u8>, Refused> {
         // An agent for each call: it keeps no connection and remembers nothing between them.
-        let agent = Agent::new_with_config(config(&self.roots, within));
+        let agent = Agent::new_with_config(config(&self.roots, within).build());
         let url = format!("{}{path}", self.origin);
         let bearer = token.map(|token| format!("Bearer {token}"));
         let answered = match verb {
@@ -339,7 +340,7 @@ fn failed(error: Error) -> Refused {
 }
 
 /// How a server that is sent a secret is spoken to.
-pub(crate) fn config(roots: &Roots, within: Duration) -> Config {
+pub(crate) fn config(roots: &Roots, within: Duration) -> ConfigBuilder<AgentScope> {
     let roots = match roots {
         Roots::System => RootCerts::PlatformVerifier,
         Roots::These(certificates) => {
@@ -358,7 +359,6 @@ pub(crate) fn config(roots: &Roots, within: Duration) -> Config {
         .max_idle_connections(0)
         .timeout_global(Some(within))
         .tls_config(TlsConfig::builder().root_certs(roots).build())
-        .build()
 }
 
 /// A key as the 64 hexadecimal digits a server reads it from. Wipe them once they are sent.

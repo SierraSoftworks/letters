@@ -3,8 +3,6 @@
 mod common;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
@@ -318,23 +316,6 @@ fn base64(bytes: &[u8]) -> String {
     sixes.map(|six| letters[usize::from_str_radix(&six, 2).unwrap()]).collect()
 }
 
-/// Asks `GET target` of what listens on this machine at `port`, as a browser sent there does, and gives
-/// the answer.
-fn browse(port: u16, target: &str) -> String {
-    let mut browser = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(browser, "GET {target} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\naccept: text/html\r\n\r\n").unwrap();
-    let mut answer = String::new();
-    browser.read_to_string(&mut answer).unwrap();
-    answer
-}
-
-/// The value of `name` in the query of an address the app made.
-fn query(address: &str, name: &str) -> String {
-    let (_, query) = address.split_once('?').unwrap();
-    let mut parts = query.split('&').filter_map(|part| part.split_once('='));
-    parts.find(|(key, _)| *key == name).unwrap().1.to_owned()
-}
-
 #[test]
 fn a_server_is_named_by_an_https_address_only() {
     let cases = [
@@ -425,14 +406,14 @@ fn signing_in_trades_what_the_browser_brings_for_a_session() {
     let sign_in = SignIn::begin().unwrap();
     let page = sign_in.page(&client).unwrap();
     assert!(page.starts_with(&format!("{}/auth/desktop?", client.origin())), "{page}");
-    let (port, state) = (query(&page, "port").parse::<u16>().unwrap(), query(&page, "state"));
+    let (port, state) = (common::query(&page, "port").parse::<u16>().unwrap(), common::query(&page, "state"));
     // The person signs in at the server's page, which notes the challenge and makes up a code.
-    server.letters.lock().unwrap().codes.insert("c0de/1".to_owned(), query(&page, "challenge"));
+    server.letters.lock().unwrap().codes.insert("c0de/1".to_owned(), common::query(&page, "challenge"));
 
     let browser = thread::spawn(move || {
-        let stray = browse(port, "/?code=mine&state=guessed");
-        let favicon = browse(port, "/favicon.ico");
-        let back = browse(port, &format!("/?code=c0de%2F1&state={state}"));
+        let stray = common::browse(port, "/?code=mine&state=guessed");
+        let favicon = common::browse(port, "/favicon.ico");
+        let back = common::browse(port, &format!("/?code=c0de%2F1&state={state}"));
         (stray, favicon, back)
     });
     let token = sign_in.finish(&client, Duration::from_secs(30), &AtomicBool::new(false));
@@ -465,12 +446,12 @@ fn a_code_from_another_sign_in_buys_nothing() {
     let client = server.client();
     let (sign_in, other) = (SignIn::begin().unwrap(), SignIn::begin().unwrap());
     let page = sign_in.page(&client).unwrap();
-    let (port, state) = (query(&page, "port").parse::<u16>().unwrap(), query(&page, "state"));
+    let (port, state) = (common::query(&page, "port").parse::<u16>().unwrap(), common::query(&page, "state"));
     // The code was made for the other sign-in's secret.
-    let challenge = query(&other.page(&client).unwrap(), "challenge");
+    let challenge = common::query(&other.page(&client).unwrap(), "challenge");
     server.letters.lock().unwrap().codes.insert("stolen".to_owned(), challenge);
 
-    let browser = thread::spawn(move || browse(port, &format!("/?code=stolen&state={state}")));
+    let browser = thread::spawn(move || common::browse(port, &format!("/?code=stolen&state={state}")));
     let token = sign_in.finish(&client, Duration::from_secs(30), &AtomicBool::new(false));
     browser.join().unwrap();
 
@@ -645,9 +626,9 @@ fn a_document_the_person_may_no_longer_read_is_not_kept_for_them() {
 /// server notes the challenge and sends the browser back to the app with a code.
 fn sign_in_at(server: &Server) -> impl Fn(&str) -> std::io::Result<()> + '_ {
     |page| {
-        let (port, state) = (query(page, "port").parse::<u16>().unwrap(), query(page, "state"));
-        server.letters.lock().unwrap().codes.insert("c0de".to_owned(), query(page, "challenge"));
-        thread::spawn(move || browse(port, &format!("/?code=c0de&state={state}")));
+        let (port, state) = (common::query(page, "port").parse::<u16>().unwrap(), common::query(page, "state"));
+        server.letters.lock().unwrap().codes.insert("c0de".to_owned(), common::query(page, "challenge"));
+        thread::spawn(move || common::browse(port, &format!("/?code=c0de&state={state}")));
         Ok(())
     }
 }

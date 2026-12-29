@@ -1,11 +1,11 @@
 //! A passage the writing assistant writes from a prompt: what is sent and when, and what becomes of the page.
 
-use letters_assist::{Model, Picture, Piece, Prompt, Trouble};
+use letters_assist::{Picture, Piece, Prompt, Trouble};
 use letters_editor::InputEvent;
 use letters_model::{Block, BlockKind, Generated};
 use letters_render::Point;
-use letters_test::{Found, Harness, Role};
-use letters_ui::{Access, Assistant, Request, Settings};
+use letters_test::{Found, Harness, Role, assistant};
+use letters_ui::{Access, Request, Settings};
 
 const TEXT: &str = "# Roof\n\nThe work starts on 9 March.\n\nHere\n\nAsk the neighbours.\n";
 /// The same with the line that a passage is asked for on emptied.
@@ -22,8 +22,7 @@ type Act = fn(&mut Harness);
 fn window(markdown: &str, assists: bool) -> Harness {
     let mut window = Harness::doc(markdown);
     window.ui().set_settings(Settings { assistant: assists, ..Settings::default() });
-    let models = vec![Model { id: "claude-sonnet-5-6".into(), name: "Claude Sonnet 5.6".into(), usual: true }];
-    window.ui().set_assistant(Some(Assistant { key: Some("4Zwk".into()), models }));
+    window.ui().set_assistant(Some(assistant()));
     // The page has the keyboard.
     window.click_at(Point { x: 500.0, y: 600.0 });
     window

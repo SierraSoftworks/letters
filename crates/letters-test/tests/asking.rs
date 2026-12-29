@@ -1,9 +1,9 @@
 //! Asking the writing assistant about a passage: what is sent, what comes back beside the page, and the
 //! wordings that go on the page and come off it again.
 
-use letters_assist::{Answer, Asked, Model, Said, Trouble};
+use letters_assist::{Answer, Asked, Said, Trouble};
 use letters_render::Point;
-use letters_test::{Harness, Role};
+use letters_test::{Harness, Role, assistant};
 use letters_ui::{Access, Allows, Assistant, Request, Settings};
 
 const TEXT: &str = "# Roof\n\nOpening words.\n\n## Quote\n\nTheir written quote covers the slates.\n\nReply by \
@@ -20,14 +20,9 @@ fn assisted(text: &str, width: f32) -> Harness {
     let mut window = Harness::doc(text);
     window.ui().set_author("Alice Moreau");
     window.ui().set_settings(Settings { assistant: true, ..Settings::default() });
-    window.ui().set_assistant(Some(connected()));
+    window.ui().set_assistant(Some(assistant()));
     window.resize(width, 800.0);
     window
-}
-
-fn connected() -> Assistant {
-    let model = Model { id: "claude-sonnet-5-6".into(), name: "Claude Sonnet 5.6".into(), usual: true };
-    Assistant { key: Some("4Zwk".into()), models: vec![model] }
 }
 
 /// What the window asked the shell to ask the assistant, once.

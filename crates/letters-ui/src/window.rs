@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use accesskit::{ActionRequest, Node as AccessNode, NodeId, Role};
 use letters_editor::{
-    Clip, Command, Editor, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture, Platform,
-    PreviewEdit, Revised, Seek, Spot, TableEdit,
+    Clip, Command, Editor, Hand, InputEvent, Key, KeyEvent, Keymap, LinePos, Lines, Modifiers, Motion, Picture,
+    Platform, PreviewEdit, Revised, Seek, Spot, TableEdit,
 };
 use letters_layout::{CAPTION_INSET, Callout, DocLayout, Fonts, Named, Palette, Split, Syntax, Uncovered, WordList};
 use letters_model::{
@@ -23,13 +23,13 @@ use letters_render::{Color, DisplayList, Font, Item, Point, Rect, Size};
 use letters_spell::Dictionary;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::asking::{self, Asking, Asks};
+use crate::asking::{self, Asking, Asks, By, Who};
 use crate::assisting::{Assistant, Assisting, Here};
 use crate::browsing::{Browsed, Browser, Browsing, Stored};
 use crate::callouts::{self, Calling, Callouts};
 use crate::captions::{self, Altering, Captions};
 use crate::cards::{self, Card, Cards, Fit};
-use crate::chatting::{self, Chats, Chatting};
+use crate::chatting::{self, Chats, Chatting, Held};
 use crate::chrome::Chrome;
 use crate::code_copy::{self, CodeCopy};
 use crate::color::{fade, resolve, same};
@@ -678,8 +678,8 @@ impl Ui<EditorApp> {
         app.dismiss();
     }
 
-    /// Says why the key of a [`Request::ConnectAssistant`] was not taken, in a sentence.
-    pub fn refuse_key(&mut self, why: &str) {
+    /// Says why the service of a [`Request::ConnectAssistant`] was not connected, in a sentence.
+    pub fn refuse_assistant(&mut self, why: &str) {
         self.app_mut().assisting.refuse(why);
     }
 
@@ -2931,9 +2931,7 @@ impl EditorApp {
                 let passage = notes::passage(editor.doc(), selection).filter(|_| shows);
                 passage.map(|_| Message::Assist(Asking::Start))?
             }
-            Act::Chat => {
-                (self.assists() && !self.carded() && !self.away()).then_some(Message::Chat(Chatting::Toggle))?
-            }
+            Act::Chat => (self.chats() && !self.carded() && !self.away()).then_some(Message::Chat(Chatting::Toggle))?,
             Act::Prompt => {
                 let shows = self.offers_prompt() && !self.carded() && !self.away();
                 shows.then_some(Message::Prompt(Prompting::Start))?
@@ -3062,12 +3060,32 @@ impl EditorApp {
         self.writes() && self.allows.copy && self.assisting.may(&self.settings, self.protecting.protected())
     }
 
+    /// Whether it can also be talked with about the document and write a passage of it, which not every model
+    /// is able to.
+    fn chats(&self) -> bool {
+        self.assists() && self.assisting.able().is_some_and(|able| able.tools)
+    }
+
+    /// Who the assistant is now.
+    fn who(&self) -> Who {
+        self.assisting.who(&self.settings)
+    }
+
+    /// Why no change of the assistant's may go straight onto the page, if none may.
+    fn holds_back(&self) -> Option<Held> {
+        let edits = self.assisting.able().is_some_and(|able| able.edits);
+        self.safe.on().then_some(Held::Safe).or((!edits).then_some(Held::Model))
+    }
+
     /// Takes the assistant's card and its chat away once it may no longer be asked.
     fn dismiss(&mut self) {
-        if self.assists() {
+        if !self.assists() {
+            self.asks.close();
+        }
+        // Another model of the same service goes on with the chat, if it turns out to be able to.
+        if self.chats() || self.assists() && self.assisting.tries() {
             return;
         }
-        self.asks.close();
         let does = self.chats.end();
         self.tell(does);
         let does = self.prompts.end();
@@ -3086,12 +3104,12 @@ impl EditorApp {
 
     /// Whether the pill of the assistant shows over the page.
     fn pilled(&self) -> bool {
-        self.assists() && !self.carded() && !self.away() && self.printing.is_none()
+        self.chats() && !self.carded() && !self.away() && self.printing.is_none()
     }
 
     /// Does what the chat asked.
     fn chatting(&mut self, asked: Chatting, platform: &mut dyn Platform) {
-        if !self.assists() {
+        if !self.chats() {
             return;
         }
         match asked {
@@ -3110,8 +3128,13 @@ impl EditorApp {
         }
         let now = platform.wall_time().map(notes::stamp).unwrap_or_default();
         self.margin.now.clone_from(&now);
-        let around =
-            chatting::Around { doc: self.editor.doc(), selection: self.editor.selection(), auto: !self.safe.on(), now };
+        let around = chatting::Around {
+            who: self.who(),
+            doc: self.editor.doc(),
+            selection: self.editor.selection(),
+            auto: self.holds_back().is_none(),
+            now,
+        };
         let does = self.chats.update(asked, &around);
         self.written_by(does, platform);
         if self.chats.reviewing() {
@@ -3158,19 +3181,18 @@ impl EditorApp {
         let arrival = chatting::Arrival {
             doc,
             // Nothing is written under what an input method is still composing.
-            auto: !self.safe.on() && self.editor.composition().is_none(),
+            auto: self.holds_back().is_none() && self.editor.composition().is_none(),
             taken: &taken,
             new_id: &mut || platform.new_id(),
         };
-        let stretches = self.chats.reply(number, reply, arrival);
+        let does = self.chats.reply(number, reply, arrival);
         if self.panel == Some(Panel::Chat) && !self.away() {
             self.chats.seen();
         }
-        if stretches.is_empty() {
-            return;
+        if matches!(does, chatting::Does::Write(..)) {
+            self.written_by(does, platform);
+            self.entitle(&self.chats.title());
         }
-        self.written_by(chatting::Does::Write(stretches, true), platform);
-        self.entitle(&self.chats.title());
     }
 
     /// Has the history list what the assistant just wrote by what was asked for.
@@ -3183,18 +3205,18 @@ impl EditorApp {
 
     /// Whether the assistant may be asked for a passage now: it writes one at a time.
     fn offers_prompt(&self) -> bool {
-        self.assists() && !self.prompts.waits()
+        self.chats() && !self.prompts.waits()
     }
 
     /// Does what was asked about the prompt of a passage.
     fn prompting(&mut self, asked: Prompting, platform: &mut dyn Platform) {
-        if !self.assists() {
+        if !self.chats() {
             return;
         }
         let does = match asked {
             Prompting::Start => {
                 let line = self.empty_line(platform);
-                self.prompts.start(line)
+                self.prompts.start(line, self.who())
             }
             Prompting::Wrote(asked) => {
                 let width = self.typed_across();
@@ -3206,12 +3228,15 @@ impl EditorApp {
                 let Some(Block { kind: BlockKind::Generated(made), .. }) = self.editor.doc().block(&block) else {
                     return;
                 };
-                let does = self.prompts.edit(block.clone(), &made.prompt, self.editor.keymap());
+                let does = self.prompts.edit(block.clone(), &made.prompt, self.who(), self.editor.keymap());
                 self.made = Some(block);
                 does
             }
             Prompting::Compare => return self.arrive(true, platform),
-            asked => self.prompts.update(&asked, self.editor.doc()),
+            asked => {
+                let who = self.who();
+                self.prompts.update(&asked, self.editor.doc(), who)
+            }
         };
         self.request(does);
     }
@@ -3279,7 +3304,7 @@ impl EditorApp {
         let author = self.margin.author.clone();
         let made = came.made(self.editor.doc(), (&author, &now), &mut || platform.new_id());
         let Some((block, pictures)) = made else {
-            self.prompts.refuse(at.clone(), again, &came.said, self.editor.keymap());
+            self.prompts.refuse(came, again, self.editor.keymap());
             self.made = again.then_some(at).or(self.made.take());
             return;
         };
@@ -3289,7 +3314,7 @@ impl EditorApp {
         self.margin.now = now;
         self.made = None;
         if asks {
-            self.chats.offer(held, block, self.editor.doc());
+            self.chats.offer(came.who, held, block, self.editor.doc());
             // The two versions take the width, and what else was open on the page gives way.
             self.margin.shut();
             self.asks.close();
@@ -3301,7 +3326,7 @@ impl EditorApp {
         let follows = self.editor.selection().is_some_and(|selection| selection.head.block == at);
         let end = follows.then(|| ends(&block)).flatten();
         let command = Command::Revise(vec![Revised { blocks: vec![at], after: None, with: vec![block] }]);
-        let hand = self.asks.hand(&author, || platform.new_id());
+        let hand = self.asks.hand(came.who, &author, || platform.new_id());
         self.held(|app| {
             let change = app.run(platform, |editor, platform| editor.run_as(&hand, command, platform));
             if let Some(end) = end {
@@ -3386,20 +3411,30 @@ impl EditorApp {
     /// Does what the chat needs of the window. What the assistant wrote goes in by its own hand, and what the
     /// author had is put back by theirs.
     fn written_by(&mut self, does: chatting::Does, platform: &mut dyn Platform) {
-        let chatting::Does::Write(stretches, on) = does else { return self.tell(does) };
+        let chatting::Does::Write(stretches, by) = does else { return self.tell(does) };
         let command = Command::Revise(stretches);
         let done = self.editor.applies(&command);
-        let hand = self.asks.hand(&self.margin.author, || platform.new_id());
+        let hand = self.hand(by, platform);
         // The page keeps its place: the author may be reading, or writing, elsewhere.
         self.held(|app| {
-            let change = match (done, on) {
-                (false, _) => Change::default(),
-                (_, true) => app.run(platform, |editor, platform| editor.run_as(&hand, command, platform)),
-                (_, false) => app.run(platform, |editor, platform| editor.run(command, platform)),
-            };
-            app.chats.wrote(on, done, app.editor.doc());
+            let change = if done { app.writes_as(hand.as_ref(), command, platform) } else { Change::default() };
+            app.chats.wrote(hand.is_some(), done, app.editor.doc());
             app.follow(&change);
         });
+    }
+
+    /// The hand that `by` writes with. `None` for the author's own.
+    fn hand(&mut self, by: By, platform: &mut dyn Platform) -> Option<Hand> {
+        let By::Assistant(who) = by else { return None };
+        Some(self.asks.hand(who, &self.margin.author, || platform.new_id()))
+    }
+
+    /// Runs a command by this hand, or by the author's own.
+    fn writes_as(&mut self, hand: Option<&Hand>, command: Command, platform: &mut dyn Platform) -> Change {
+        self.run(platform, |editor, platform| match hand {
+            Some(hand) => editor.run_as(hand, command, platform),
+            None => editor.run(command, platform),
+        })
     }
 
     /// Passes on what the chat asks of the shell.
@@ -3424,7 +3459,7 @@ impl EditorApp {
         let named =
             self.location.name.is_some() || self.heading().is_some_and(|text| !text.plain_text().trim().is_empty());
         let name = if named { self.name().0 } else { "this document".to_owned() };
-        self.chats.panel(&name, (field, size.height), !self.safe.on(), &self.margin.now)
+        self.chats.panel((self.who(), &name), (field, size.height), self.holds_back(), &self.margin.now)
     }
 
     /// The bar that asks whether the assistant may be used in a document with a password.
@@ -3439,7 +3474,7 @@ impl EditorApp {
             return;
         }
         if asked == Asking::Start {
-            if self.asks.start(self.editor.model(), self.editor.selection()) {
+            if self.asks.start(self.editor.model(), self.editor.selection(), self.who()) {
                 self.margin.shut();
                 self.margin.put_away(self.editor.selection());
                 (self.link, self.spelling.fix, self.linked.open, self.captions.alt) = (None, None, None, None);
@@ -3449,17 +3484,14 @@ impl EditorApp {
             }
             return;
         }
-        match self.asks.update(asked, self.editor.model()) {
+        match self.asks.update(asked, self.editor.model(), self.who()) {
             asking::Does::Nothing => {}
             asking::Does::Ask(number, asked) => self.requests.push(Request::Ask { number, asked }),
             asking::Does::Write(command, by) => {
-                let hand = self.asks.hand(&self.margin.author, || platform.new_id());
+                let hand = self.hand(by, platform);
                 // The page keeps its place: the card and the passage are what is being looked at.
                 self.held(|app| {
-                    let change = app.run(platform, |editor, platform| match by {
-                        asking::By::Assistant => editor.run_as(&hand, command, platform),
-                        asking::By::Author => editor.run(command, platform),
-                    });
+                    let change = app.writes_as(hand.as_ref(), command, platform);
                     app.follow(&change);
                     app.caret_after_passage();
                 });
@@ -7233,7 +7265,7 @@ impl App for EditorApp {
         let fits = foot.width >= self.chats.wide(writes) + 2.0 * tokens::SPACE_XL;
         let pill = (self.pilled() && fits).then(|| {
             let key = commands::shortcut(&Act::Chat, self.editor.keymap(), self.mac);
-            self.chats.pill(foot, chats, writes, key.as_deref())
+            self.chats.pill(self.who(), foot, chats, writes, key.as_deref())
         });
         let foot = Size { height: foot.height - if zoom.is_some() { zooming::CLEAR } else { 0.0 }, ..foot };
         // What the shell had the window say lies over the foot of the page, and is the first stop after it.

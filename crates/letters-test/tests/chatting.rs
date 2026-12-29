@@ -1,9 +1,9 @@
 //! The chat with the writing assistant: what is sent and when, and what becomes of the changes it makes.
 
-use letters_assist::{Change, Model, Read, Reply, Talk, Trouble};
+use letters_assist::{Able, Change, Provider, Read, Reply, Talk, Trouble};
 use letters_model::{Pos, Selection};
 use letters_render::Point;
-use letters_test::{Harness, Role};
+use letters_test::{Harness, Role, assistant};
 use letters_ui::{Access, Assistant, Peer, Request, SafeMode, Settings};
 
 const TEXT: &str = "# Roof\n\nThe work starts on 9 March.\n\nThe scaffolding has to be up by 7 March.\n\nIt will take somewhere around three weeks, we are told.\n\nAsk the neighbours.\n";
@@ -20,8 +20,7 @@ const AFTER: [&str; 2] = ["by 8 March", "about three weeks"];
 fn window() -> Harness {
     let mut window = Harness::doc(TEXT);
     window.ui().set_settings(Settings { assistant: true, ..Settings::default() });
-    let models = vec![Model { id: "claude-sonnet-5-6".into(), name: "Claude Sonnet 5.6".into(), usual: true }];
-    window.ui().set_assistant(Some(Assistant { key: Some("4Zwk".into()), models }));
+    window.ui().set_assistant(Some(assistant()));
     window
 }
 
@@ -257,6 +256,40 @@ fn what_it_did_on_auto_is_one_version_signed_and_named_by_the_request() {
     assert_eq!((all, listed), (3, 1));
     window.click(Role::Button, "Restore this version");
     assert!(reads(&window, AFTER) && window.markdown().contains("The roof") && window.markdown().contains("Ask the"));
+}
+
+#[test]
+fn it_goes_by_the_name_of_the_model_that_answers() {
+    let cases = [
+        (Provider::OpenRouter, None, "Claude"),
+        (Provider::OpenAi, None, "GPT"),
+        (Provider::LmStudio, Some("qwen/qwen4-30b"), "Qwen"),
+        (Provider::Other, Some("something-7b"), "AI"),
+    ];
+    for (service, model, name) in cases {
+        let mut window = window();
+        let settings = Settings { assistant: true, service, model: model.map(str::to_owned), ..Settings::default() };
+        window.ui().set_settings(settings);
+        window.click(Role::Button, &format!("Chat with {name}")).click(Role::Switch, AUTO);
+        let (number, _) = say(&mut window, "Check the dates");
+        window.reply(number, Ok(replies(&[DATE])));
+        window.click(Role::Button, "History").click(Role::RadioButton, "Assistants");
+        let mut versions = window.controls().into_iter().filter(|found| found.role == Role::ListBoxOption);
+        let told = versions.next().and_then(|version| version.description).unwrap_or_default();
+        assert!(told.contains(&format!("{name} for")), "{name}: {told}");
+    }
+}
+
+#[test]
+fn a_model_that_failed_a_test_edit_has_its_changes_approved() {
+    let mut window = chat(true);
+    let able = Able { edits: false, ..Able::ALL };
+    window.ui().set_assistant(Some(Assistant { able: Some(Ok(able)), ..assistant() }));
+    assert!(window.find(Role::Switch, AUTO).expect("the choice shows").disabled);
+    let (number, talk) = say(&mut window, "Check the dates");
+    assert!(!talk.auto);
+    window.reply(number, Ok(replies(&[DATE, LENGTH])));
+    assert!(reads(&window, BEFORE) && shows(&mut window, Role::Button, "Review 2 changes"));
 }
 
 #[test]

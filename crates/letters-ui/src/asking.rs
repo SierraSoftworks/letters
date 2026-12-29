@@ -7,6 +7,7 @@
 //!
 //! A thread is kept in the window for as long as its card is open, and nowhere else.
 
+use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -28,24 +29,67 @@ use crate::tokens::{self, Color as Ink, Rgba, Scheme};
 use crate::widgets::{Button, Popover, Side, TextField};
 use crate::window::Message;
 
-/// The name the assistant's edits carry in the document's history, where `author` asked for them.
-pub(crate) fn signed(author: &str) -> String {
-    match author.trim() {
-        "" => format!("{NAME}{FOR}someone"),
-        author => format!("{NAME}{FOR}{author}"),
+/// What the assistant goes by, which is the name of the model that answers. What it said or wrote keeps the
+/// name it had then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Who(&'static str);
+
+impl Default for Who {
+    fn default() -> Self {
+        Self::of("")
     }
 }
 
-/// Whether a name in the history is the assistant's, whoever asked for the edits. A person may be called what
-/// it is called.
-pub(crate) fn signs(name: &str) -> bool {
-    name.strip_prefix(NAME).is_some_and(|rest| rest.starts_with(FOR))
+impl fmt::Display for Who {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.0)
+    }
 }
 
 const FOR: &str = " for ";
+/// Whom it writes for where the author has given no name.
+const SOMEONE: &str = "someone";
 
-/// What the assistant is called.
-pub(crate) const NAME: &str = "Claude";
+fn asker(author: &str) -> &str {
+    if author.trim().is_empty() { SOMEONE } else { author.trim() }
+}
+
+impl Who {
+    /// What the model of this id goes by.
+    pub fn of(model: &str) -> Self {
+        Self(letters_assist::called(model))
+    }
+
+    /// Whose name this is, if a model goes by it.
+    pub fn named(name: &str) -> Option<Self> {
+        letters_assist::NAMES.into_iter().find(|known| *known == name).map(Self)
+    }
+
+    /// Who signed an edit with this name, where it was the assistant, whoever asked for it. A person may be
+    /// called what a model is called.
+    pub fn signs(name: &str) -> Option<Self> {
+        name.split_once(FOR).and_then(|(name, _)| Self::named(name))
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+
+    /// The name its edits carry in the document's history, where `author` asked for them.
+    fn signed(self, author: &str) -> String {
+        format!("{self}{FOR}{}", asker(author))
+    }
+
+    fn letter(self) -> &'static str {
+        &self.0[..1]
+    }
+}
+
+/// Whether an edit was signed by the assistant for this author, whatever it was called.
+pub(crate) fn wrote_for(name: &str, author: &str) -> bool {
+    Who::signs(name).is_some() && name.split_once(FOR).is_some_and(|(_, asked)| asked == asker(author))
+}
+
 /// What its card is called among the cards beside the page. A note's id is never this.
 pub(crate) const CARD: &str = "asking";
 
@@ -149,6 +193,8 @@ enum Reads {
 }
 
 struct Thread {
+    /// Who is asked, or was last.
+    who: Who,
     parts: Vec<Part>,
     typed: String,
     earlier: Vec<Said>,
@@ -168,8 +214,8 @@ pub(crate) struct Asks {
     thread: Option<Thread>,
     /// How many questions were asked, which tells the answer that is waited for from an older one.
     asked: u64,
-    /// What signs the assistant's edits in this session.
-    replica: Option<ReplicaId>,
+    /// What signs the assistant's edits in this session, for each name it wrote under.
+    replicas: Vec<(Who, ReplicaId)>,
     thinking: Thinking,
     /// Whether the person asked for less motion.
     pub still: bool,
@@ -186,7 +232,7 @@ pub(crate) enum Does {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum By {
-    Assistant,
+    Assistant(Who),
     Author,
 }
 
@@ -204,15 +250,20 @@ impl Asks {
         self.thread.iter_mut().for_each(|thread| thread.waiting = false);
     }
 
-    /// The hand the assistant writes with for `author`. `id` names a new replica for it, the first time it
-    /// writes in this session.
-    pub fn hand(&mut self, author: &str, id: impl FnOnce() -> String) -> Hand {
-        let replica = *self.replica.get_or_insert_with(|| ReplicaId::new(&id()));
-        Hand { replica, name: signed(author) }
+    /// The hand `who` writes with for `author`. `id` names a new replica for it, the first time it writes in
+    /// this session.
+    pub fn hand(&mut self, who: Who, author: &str, id: impl FnOnce() -> String) -> Hand {
+        let name = who.signed(author);
+        if let Some((_, replica)) = self.replicas.iter().find(|(known, _)| *known == who) {
+            return Hand { replica: *replica, name };
+        }
+        let replica = ReplicaId::new(&id());
+        self.replicas.push((who, replica));
+        Hand { replica, name }
     }
 
-    /// Does what the card asked, but for opening it: see [`Asks::start`].
-    pub fn update(&mut self, asked: Asking, model: &Model) -> Does {
+    /// Does what the card asked, but for opening it: see [`Asks::start`]. `who` is there to be asked now.
+    pub fn update(&mut self, asked: Asking, model: &Model, who: Who) -> Does {
         let Some(thread) = &mut self.thread else { return Does::Nothing };
         let question = match asked {
             Asking::Start => return Does::Nothing,
@@ -246,11 +297,12 @@ impl Asks {
         }
         self.asked += 1;
         self.thinking = Thinking::default();
+        thread.who = who;
         thread.ask(self.asked, question, model)
     }
 
     /// Opens the card on the selected passage. Returns whether there was one.
-    pub fn start(&mut self, model: &Model, selection: Option<&Selection>) -> bool {
+    pub fn start(&mut self, model: &Model, selection: Option<&Selection>, who: Who) -> bool {
         let parts = selection.map(|selection| parts(model, selection)).unwrap_or_default();
         if parts.is_empty() {
             return false;
@@ -261,7 +313,8 @@ impl Asks {
             false => Turn::Blank,
         };
         let typed = String::new();
-        self.thread = Some(Thread { parts, typed, earlier: Vec::new(), turn, put: false, waiting: true, written: 0 });
+        self.thread =
+            Some(Thread { who, parts, typed, earlier: Vec::new(), turn, put: false, waiting: true, written: 0 });
         true
     }
 
@@ -327,6 +380,7 @@ impl Asks {
     /// The card beside the page, in a page area `room` tall, and how tall it stands.
     pub fn beside(&self, doc: &Document, shaper: &dyn TextShaper, room: f32) -> Option<(Element<Message>, f32)> {
         let (inside, tall) = self.inside(doc, shaper, cards::SAID, room)?;
+        let name = self.thread.as_ref()?.who.name();
         let tall = tall + 2.0 * PADDING + 2.0;
         let leaves = |event: &KeyEvent| (event.key == Key::Escape).then_some(Message::Assist(Asking::Close));
         let card = Element::column()
@@ -341,7 +395,7 @@ impl Asks {
             .shadow(tokens::SHADOW_OVERLAY)
             .clip()
             .role(Role::Group)
-            .label(NAME)
+            .label(name)
             .on_key(leaves)
             .child(inside);
         Some((card, tall))
@@ -351,7 +405,8 @@ impl Asks {
     pub fn under(&self, doc: &Document, shaper: &dyn TextShaper, (text, room): (f32, f32)) -> Option<Popover<Message>> {
         let width = (text - 2.0 * PADDING - 2.0).clamp(1.0, WIDEST);
         let (inside, _) = self.inside(doc, shaper, width, room)?;
-        let card = Popover::new(inside).ground(GROUND, CLAY).label(NAME).max_width(width + 2.0 * PADDING + 2.0);
+        let name = self.thread.as_ref()?.who.name();
+        let card = Popover::new(inside).ground(GROUND, CLAY).label(name).max_width(width + 2.0 * PADDING + 2.0);
         // The page under it is still written on: only its own button and Escape put it away.
         let card = card.stays().open(true).on_close(Message::Assist(Asking::Close));
         // Once something was asked the keyboard may be with the page, and stays there.
@@ -374,8 +429,8 @@ impl Asks {
             .align(Align::Center)
             .gap(tokens::SPACE_SM)
             .height(HEAD)
-            .child(face())
-            .child(Element::text(NAME, small.weight(600)))
+            .child(face(thread.who))
+            .child(Element::text(thread.who.name(), small.weight(600)))
             .child(Element::text("Only you see this", small).fg(tokens::FG_MUTED))
             .child(Element::row().grow(1.0))
             .child(close);
@@ -515,7 +570,7 @@ impl Thread {
         if self.reads(doc) == Reads::Otherwise {
             return Does::Nothing;
         }
-        Does::Write(self.reworded(doc, words.iter().cloned()), By::Assistant)
+        Does::Write(self.reworded(doc, words.iter().cloned()), By::Assistant(self.who))
     }
 
     fn reworded(&self, doc: &Document, words: impl Iterator<Item = String>) -> Command {
@@ -835,18 +890,25 @@ pub(crate) fn clay(sign: Option<Icon>, says: &str, asked: Message) -> Element<Me
 }
 
 /// The assistant's face: its letter on clay.
-pub(crate) fn face() -> Element<Message> {
-    let letter = Element::text("C", TextStyle::control().size(tokens::TEXT_XS).weight(600)).fg(ON_FACE);
+pub(crate) fn face(who: Who) -> Element<Message> {
+    let letter = Element::text(who.letter(), TextStyle::control().size(tokens::TEXT_XS).weight(600)).fg(ON_FACE);
     let face = Element::row().width(FACE).height(FACE).radius(FACE / 2.0).bg(CLAY);
     face.align(Align::Center).justify(Justify::Center).decorative().child(letter)
 }
 
 /// The assistant's face drawn on the page, `size` large, with its left edge at `at` and its middle at that
 /// height.
-pub(crate) fn paint_face(at: Point, size: f32, shaper: &dyn TextShaper, scheme: Scheme, out: &mut DisplayList) {
+pub(crate) fn paint_face(
+    who: Who,
+    at: Point,
+    size: f32,
+    shaper: &dyn TextShaper,
+    scheme: Scheme,
+    out: &mut DisplayList,
+) {
     let round = Rect::new(at.x, at.y - size / 2.0, size, size);
     out.push(Item::Fill { rect: round, color: resolve(CLAY, scheme, 1.0), radius: size / 2.0 });
-    let letter = shaper.shape("C", &TextStyle::control().size(size * 0.5).weight(600), None);
+    let letter = shaper.shape(who.letter(), &TextStyle::control().size(size * 0.5).weight(600), None);
     let x = round.x + ((size - letter.size.width) / 2.0).round();
     letter.paint(Point { x, y: at.y - (letter.size.height / 2.0).round() }, resolve(ON_FACE, scheme, 1.0), out);
 }

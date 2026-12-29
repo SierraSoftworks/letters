@@ -14,7 +14,9 @@
 //!
 //! [assistant]
 //! enabled = true       # Left out, the writing assistant is off.
-//! model = "claude-sonnet-5-6"  # Left out, the most recent Sonnet is asked.
+//! service = "other"    # Or "openrouter", "openai" or "lmstudio". Left out, Anthropic is asked.
+//! address = "http://localhost:11434"  # Where the "other" service answers.
+//! model = "qwen4:30b"  # Left out, the most recent Sonnet is asked, or Sol at OpenAI.
 //! ```
 //!
 //! Only these keys are touched. Whatever else the file holds, comments and all, stays as its writer had it.
@@ -22,6 +24,7 @@
 use std::io;
 use std::path::Path;
 
+use letters_assist::Provider;
 use letters_trust::Store;
 use letters_ui::{Appearance, PageWidth, Settings};
 use toml_edit::{DocumentMut, Item, Table, TomlError, value};
@@ -54,6 +57,10 @@ pub fn read(text: &str) -> Settings {
         name: said("writer", "name"),
         language: said("writer", "language"),
         assistant: file.get("assistant").and_then(|table| table.get("enabled")?.as_bool()) == Some(true),
+        service: said("assistant", "service")
+            .and_then(|named| Provider::ALL.into_iter().find(|service| name(*service) == Some(&named)))
+            .unwrap_or_default(),
+        address: said("assistant", "address"),
         model: said("assistant", "model"),
     }
 }
@@ -82,6 +89,8 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("writer", "name", settings.name.clone().map(value)),
         ("writer", "language", settings.language.clone().map(value)),
         ("assistant", "enabled", settings.assistant.then(|| value(true))),
+        ("assistant", "service", name(settings.service).map(value)),
+        ("assistant", "address", settings.address.clone().map(value)),
         ("assistant", "model", settings.model.clone().map(value)),
     ];
     for (table, key, set) in keys {
@@ -98,6 +107,17 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         }
     }
     Ok(file.to_string())
+}
+
+/// What the file calls a service. `None` for the one that is asked where it names none.
+fn name(service: Provider) -> Option<&'static str> {
+    match service {
+        Provider::Anthropic => None,
+        Provider::OpenRouter => Some("openrouter"),
+        Provider::OpenAi => Some("openai"),
+        Provider::LmStudio => Some("lmstudio"),
+        Provider::Other => Some("other"),
+    }
 }
 
 /// A zoom in percent that is one, and not the page's own size, which is nothing set.

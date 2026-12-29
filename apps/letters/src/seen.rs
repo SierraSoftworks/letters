@@ -29,7 +29,7 @@ impl Seen {
     /// The revision the document of this `id` read at when the person last had it here. `None` for one
     /// they never had here.
     pub fn last(&self, id: &str) -> Option<Revision> {
-        self.0.of_document(id)?.as_str()?.parse().ok()
+        self.0.value(id)?.as_str()?.parse().ok()
     }
 
     /// Notes that the person has seen the document of this `id` as it reads at `revision`. Losing this

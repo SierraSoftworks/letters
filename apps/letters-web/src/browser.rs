@@ -413,8 +413,7 @@ impl Browser {
             // Only "off" hides the writing stats.
             hide_stats: kept(STATS).as_deref() == Some("off"),
             // This shell has no writing assistant to keep anything of.
-            assistant: false,
-            model: None,
+            ..Settings::default()
         }
     }
 

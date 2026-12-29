@@ -89,6 +89,8 @@ yewi-highlight = "0.3"
 yewi-tokens = "0.3"
 # Asks Claude, by Anthropic. Without its own connection or runtime, which the shell lends it: no C, no tokio.
 anthropic = { version = "0.5", default-features = false }
+# Reads the pictures that a service paints.
+base64 = "0.23"
 # Draws the SVG an assistant writes. Pure Rust, without its reading of files, system fonts and other pictures.
 resvg = { version = "0.51", default-features = false, features = ["text"] }
 # The accessibility tree's types: plain data, shared by the widgets, the shell and the test harness.

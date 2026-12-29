@@ -13,7 +13,7 @@ use letters_editor::{Key, KeyEvent, Keymap};
 use letters_model::{Block, BlockId, BlockKind, Body, Document, Generated};
 use letters_render::Size;
 
-use crate::asking::{self, CLAY, GROUND, INK, LINE, NAME, SOFT, Thinking};
+use crate::asking::{self, CLAY, GROUND, INK, LINE, SOFT, Thinking, Who};
 use crate::chatting;
 use crate::comment::{Writing, Written};
 use crate::element::Element;
@@ -87,6 +87,8 @@ struct Open {
     /// The empty line it is to take the place of, or the block it was written to before.
     block: BlockId,
     again: bool,
+    /// Who is asked, or was last.
+    who: Who,
     typed: Written,
     stage: Stage,
 }
@@ -111,6 +113,7 @@ pub(crate) struct Came {
     /// The empty line, or the block that it is another version of.
     pub block: BlockId,
     pub said: String,
+    pub who: Who,
     piece: Piece,
 }
 
@@ -132,7 +135,7 @@ impl Came {
         let (blocks, pictures) = revising::composed(&self.piece, was, &may, new_id);
         let made = Generated {
             prompt: self.said.clone(),
-            assistant: NAME.to_owned(),
+            assistant: self.who.to_string(),
             model: self.piece.model.clone(),
             author: author.to_owned(),
             created: created.to_owned(),
@@ -162,14 +165,14 @@ pub(crate) struct Prompts {
 }
 
 impl Prompts {
-    /// Opens the prompt line in the place of an empty one.
-    pub fn start(&mut self, line: BlockId) -> Does {
-        self.open(Open { block: line, again: false, typed: Written::default(), stage: Stage::Typing })
+    /// Opens the prompt line in the place of an empty one. `who` is there to be asked.
+    pub fn start(&mut self, line: BlockId, who: Who) -> Does {
+        self.open(Open { block: line, again: false, who, typed: Written::default(), stage: Stage::Typing })
     }
 
     /// Opens the prompt that a block in the document was written to.
-    pub fn edit(&mut self, block: BlockId, prompt: &str, keys: &Keymap) -> Does {
-        self.open(Open { block, again: true, typed: Written::holding(prompt, keys), stage: Stage::Typing })
+    pub fn edit(&mut self, block: BlockId, prompt: &str, who: Who, keys: &Keymap) -> Does {
+        self.open(Open { block, again: true, who, typed: Written::holding(prompt, keys), stage: Stage::Typing })
     }
 
     fn open(&mut self, open: Open) -> Does {
@@ -220,11 +223,12 @@ impl Prompts {
     }
 
     /// Does what the box or the card asked, but for opening a prompt and what is written in the field.
-    pub fn update(&mut self, asked: &Prompting, doc: &Document) -> Does {
+    /// `who` is there to be asked now.
+    pub fn update(&mut self, asked: &Prompting, doc: &Document, who: Who) -> Does {
         let number = self.number();
         let Some(open) = &mut self.open else { return Does::Nothing };
         match (asked, &open.stage) {
-            (Prompting::Send, Stage::Typing) | (Prompting::Retry, Stage::Failed(_)) => return self.send(doc),
+            (Prompting::Send, Stage::Typing) | (Prompting::Retry, Stage::Failed(_)) => return self.send(doc, who),
             // The author has the prompt before them again. A block in the document is as it was.
             (Prompting::Stop, Stage::Waits(_)) if !open.again => open.stage = Stage::Typing,
             (Prompting::Stop, Stage::Waits(_)) | (Prompting::Leave, _) => return self.end(),
@@ -235,7 +239,7 @@ impl Prompts {
         number.map_or(Does::Nothing, Does::Stop)
     }
 
-    fn send(&mut self, doc: &Document) -> Does {
+    fn send(&mut self, doc: &Document, who: Who) -> Does {
         let Some(open) = &mut self.open else { return Does::Nothing };
         let said = open.said();
         let Some(after) = doc.blocks.iter().position(|block| block.id == open.block) else { return Does::Nothing };
@@ -246,7 +250,7 @@ impl Prompts {
         let mut passages = revising::passages(doc);
         passages.remove(after);
         self.asked += 1;
-        open.stage = Stage::Waits(self.asked);
+        (open.who, open.stage) = (who, Stage::Waits(self.asked));
         (self.thinking, self.fresh) = (Thinking::default(), true);
         Does::Ask(self.asked, Box::new(Prompt { passages, after, said }))
     }
@@ -281,13 +285,14 @@ impl Prompts {
         let open = self.open.take()?;
         let said = open.said();
         let Stage::Came(piece) = open.stage else { return None };
-        Some(Came { block: open.block, said, piece: *piece })
+        Some(Came { block: open.block, said, who: open.who, piece: *piece })
     }
 
     /// Has the prompt of a passage say that nothing of it can be used.
-    pub fn refuse(&mut self, block: BlockId, again: bool, said: &str, keys: &Keymap) {
-        let typed = Written::holding(said, keys);
-        self.open = Some(Open { block, again, typed, stage: Stage::Failed(Trouble::Failed) });
+    pub fn refuse(&mut self, came: Came, again: bool, keys: &Keymap) {
+        let Came { block, said, who, .. } = came;
+        let typed = Written::holding(&said, keys);
+        self.open = Some(Open { block, again, who, typed, stage: Stage::Failed(Trouble::Failed) });
     }
 
     /// Has the sparkle of a passage that just came glow for a moment.
@@ -392,7 +397,7 @@ impl Prompts {
             let go = asking::go(icon::SEND, "Ask", send(Prompting::Send)).disabled(open.typed.is_blank());
             let line =
                 Element::row().height(high).gap(GAP).child(sparkle().height(FIELD)).child(field.grow(1.0)).child(go);
-            let hint = format!("{NAME} reads this document to answer. Enter to ask, Escape to leave.");
+            let hint = format!("{} reads this document to answer. Enter to ask, Escape to leave.", open.who);
             let room = wide - 2.0 - LINE_ROOM.horizontal() - SIGN - GAP;
             let hinted = tall(&hint, &QUIET, room);
             let hint = Element::paragraph(hint, QUIET).width(room).height(hinted).fg(tokens::FG_MUTED);
@@ -438,7 +443,7 @@ impl Prompts {
                 .key("writes")
                 .height(high)
                 .role(Role::Status)
-                .label(format!("{NAME} is writing"))
+                .label(format!("{} is writing", open.who))
                 .on_key(leaves)
                 .takes_focus()
                 .child(head.child(
@@ -518,13 +523,13 @@ impl Prompts {
                 (button(icon::X, "Leave the prompt as it was", Prompting::Leave), inside)
             }
             Stage::Waits(_) => {
-                let says = format!("{NAME} is writing this again");
+                let says = format!("{} is writing this again", open.who);
                 let dots = Element::row().height(asking::DOTS).role(Role::Status).label(says);
                 let dots = dots.child(self.thinking.dots(self.still));
                 (button(icon::SQUARE, "Stop", Prompting::Stop), column.child(prompt()).child(dots))
             }
             Stage::Came(_) => {
-                let says = format!("{NAME} wrote this again. Your edits stay until you choose.");
+                let says = format!("{} wrote this again. Your edits stay until you choose.", open.who);
                 let compare = asking::clay(None, "Compare", send(Prompting::Compare));
                 (edit(Prompting::Edit(block.clone())), column.child(prompt()).child(quiet(&says)).child(compare))
             }

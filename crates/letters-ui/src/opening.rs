@@ -108,13 +108,25 @@ pub enum Request {
     /// the switch once the shell has said `Window::set_usage_reports`. Keep it, follow it, and tell every
     /// other window.
     UsageReports(bool),
-    /// Try this key with the assistant's service and keep it, in the system's keychain and nowhere else.
-    /// Answer with `Window::set_assistant`, or with `Window::refuse_key` when it is not taken.
-    ConnectAssistant(Password),
-    /// List the models the assistant's key may use, which are about to be offered. Answer with
-    /// `Window::set_assistant`, and with nothing when they cannot be had.
+    /// Connect the writing assistant with the service of `Window::settings`. Sign the person in to OpenRouter
+    /// through the system's browser. Try the others with `key`, which may be empty where the service runs on
+    /// this computer, and [`Provider::Other`] at this `address`, which is as it was typed. Keep the key in the
+    /// system's keychain and nowhere else, and the address in the settings. Answer with
+    /// `Window::set_assistant`, or with `Window::refuse_assistant` when it does not work, and then try what the
+    /// model can do.
+    ///
+    /// [`Provider::Other`]: letters_assist::Provider::Other
+    ConnectAssistant {
+        key: Password,
+        address: String,
+    },
+    /// The person no longer waits for the browser to sign them in.
+    CancelAssistant,
+    /// List the models of the assistant's service, which are about to be offered, and try the one in use again
+    /// if that failed. Answer with `Window::set_assistant`, and with nothing when they cannot be had.
     AssistantModels,
-    /// Forget the assistant's key. Answer with `Window::set_assistant`, and tell every other window.
+    /// Forget the assistant's service and its key. Answer with `Window::set_assistant`, and tell every other
+    /// window.
     DisconnectAssistant,
     /// The person said whether the assistant may be asked about this document, which has a password. Keep
     /// that on this device, for this document.

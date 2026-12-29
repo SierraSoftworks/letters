@@ -44,7 +44,7 @@ use letters_model::{
 use letters_render::image::Images;
 use letters_render::{Color, DisplayList, Item, PathEl, Point, Rect, Size};
 
-use crate::asking;
+use crate::asking::{self, Who};
 use crate::color::resolve;
 use crate::copying::{CopyFormat, Copying, Earlier};
 use crate::describe::{self, Told};
@@ -330,12 +330,12 @@ fn changed(added: usize, removed: usize) -> Option<String> {
 
 /// Whether these are an assistant's edits. No version holds them and a person's.
 fn assisted(authors: &[(String, usize)]) -> bool {
-    authors.first().is_some_and(|(name, _)| asking::signs(name))
+    authors.first().is_some_and(|(name, _)| Who::signs(name).is_some())
 }
 
 /// Someone's face. An assistant's is in its own colour.
 fn face(name: &str) -> Element<Message> {
-    if asking::signs(name) { asking::face() } else { threads::face(name) }
+    Who::signs(name).map_or_else(|| threads::face(name), asking::face)
 }
 
 /// The versions a history of `steps` lists, oldest first. Where a day ends is told by `zone`, which is how

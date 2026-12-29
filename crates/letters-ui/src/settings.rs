@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use accesskit::{HasPopup, Role};
+use letters_assist::Provider;
 
 use crate::color::{fade, same};
 use crate::element::{Cursor, Element};
@@ -126,7 +127,12 @@ pub struct Settings {
     pub hide_stats: bool,
     /// Whether the person turned the writing assistant on. Nothing set shows nothing of it.
     pub assistant: bool,
-    /// The model that answers, as its service calls it. `None` is the most recent Sonnet.
+    /// The AI service that the writing assistant asks.
+    pub service: Provider,
+    /// Where that answers, for [`Provider::Other`].
+    pub address: Option<String>,
+    /// The model that answers, as its service calls it. `None` is the most recent Sonnet, or what its
+    /// service has like it.
     pub model: Option<String>,
 }
 
@@ -201,12 +207,17 @@ pub enum Setting {
     Usage(bool),
     /// Turns the writing assistant on or off, wherever the person writes on this device.
     Assistant(bool),
-    /// Has this model answer, or with none the most recent Sonnet.
+    /// Has this service answer. Each has models of its own.
+    Service(Provider),
+    /// Has this model answer, or with none the usual one.
     Model(Option<String>),
-    /// What is typed into the field for the assistant's key, before the shell tries it.
+    /// What is typed into the fields for the service's key and its address, before the shell tries them.
     Key(Password),
+    Address(String),
     Connect,
-    /// Has the shell forget the key.
+    /// Gives up signing in to the service.
+    GiveUp,
+    /// Has the shell forget the key, or the service.
     Disconnect,
     /// Lets the assistant be asked about the document that is open, or keeps it out.
     Here(bool),
@@ -280,9 +291,14 @@ impl Dialog {
             Setting::Forget => (self.name, self.hex) = (None, None),
             Setting::Language(language) => settings.language = Some(language),
             Setting::Assistant(on) => settings.assistant = on,
+            Setting::Service(service) if service != settings.service => {
+                (settings.service, settings.model) = (service, None);
+            }
+            Setting::Service(_) => {}
             Setting::Model(model) => settings.model = model,
-            // The key and what was said of this document are the shell's: see `Assisting::asks`.
-            Setting::Key(_) | Setting::Connect | Setting::Disconnect | Setting::Here(_) => {}
+            // The connection and what was said of this document are the shell's: see `Assisting::asks`.
+            Setting::Key(_) | Setting::Address(_) | Setting::Connect | Setting::GiveUp => {}
+            Setting::Disconnect | Setting::Here(_) => {}
             // Shown at once. The shell keeps it: it is no setting of the documents.
             Setting::Usage(on) => self.usage = self.usage.map(|_| on),
             // What the shell keeps is asked of it: see `Kept::asks`.
@@ -771,6 +787,9 @@ mod tests {
             (Setting::Stats(false), false),
             (Setting::Assistant(true), true),
             (Setting::Model(Some("claude-opus-5-6".into())), true),
+            // Each service has models of its own.
+            (Setting::Service(Provider::OpenAi), true),
+            (Setting::Service(Provider::OpenAi), false),
             (Setting::Key(Password::new("sk-ant-1")), false),
             (Setting::Close, false),
         ];
@@ -786,7 +805,9 @@ mod tests {
             page_width: PageWidth::Wide,
             hide_stats: true,
             assistant: true,
-            model: Some("claude-opus-5-6".into()),
+            service: Provider::OpenAi,
+            address: None,
+            model: None,
         };
         assert_eq!(settings, expected);
     }

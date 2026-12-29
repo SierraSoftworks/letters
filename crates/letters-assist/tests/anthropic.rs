@@ -2,12 +2,14 @@
 
 use anthropic::transport::TransportError;
 use anthropic::transport::mock::{InstantSleep, MockHttpClient};
-use letters_assist::anthropic::{ADDRESS, Claude};
+use letters_assist::anthropic::Claude;
 use letters_assist::{
     Answer, Asked, LONGEST_PASSAGE, Passage, Piece, Prompt, Read, Reply, Said, Service, Talk, Trouble, Turn, usual,
 };
 use pollster::block_on;
 use serde_json::{Value, json};
+
+const ADDRESS: &str = "https://api.anthropic.com";
 
 fn claude(anthropic: &MockHttpClient) -> Claude {
     Claude::new("sk-ant-test", ADDRESS, anthropic.clone(), InstantSleep::new()).unwrap()

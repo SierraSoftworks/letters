@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -150,16 +150,31 @@ pub struct Answer(pub &'static str, pub &'static str, pub Vec<u8>);
 
 /// Answers over HTTPS as `localhost` on this machine, until the test ends. Returns the port, the certificate
 /// it shows, which nobody but a test trusts, and all it is asked.
-pub fn serve(mut answer: impl FnMut(&Asked) -> Answer + Send + 'static) -> (u16, Vec<u8>, Arc<Mutex<Vec<Asked>>>) {
+pub fn serve(answer: impl FnMut(&Asked) -> Answer + Send + 'static) -> (u16, Vec<u8>, Arc<Mutex<Vec<Asked>>>) {
     let (config, certificate) = tls();
+    let (port, asked) = listen(answer, move |socket| {
+        let connection = rustls::ServerConnection::new(config.clone()).ok()?;
+        Some(rustls::StreamOwned::new(connection, socket))
+    });
+    (port, certificate, asked)
+}
+
+/// The same in the clear, as a program on the author's own computer answers.
+pub fn serve_plain(answer: impl FnMut(&Asked) -> Answer + Send + 'static) -> (u16, Arc<Mutex<Vec<Asked>>>) {
+    listen(answer, Some)
+}
+
+fn listen<S: Read + Write>(
+    mut answer: impl FnMut(&Asked) -> Answer + Send + 'static,
+    speak: impl Fn(TcpStream) -> Option<S> + Send + 'static,
+) -> (u16, Arc<Mutex<Vec<Asked>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let heard = asked.clone();
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
-            let Ok(connection) = rustls::ServerConnection::new(config.clone()) else { continue };
-            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let Some(mut stream) = speak(socket) else { continue };
             // A client that does not believe the certificate asks nothing.
             let Some(request) = hear(&mut stream) else { continue };
             let Answer(status, headers, body) = answer(&request);
@@ -167,11 +182,10 @@ pub fn serve(mut answer: impl FnMut(&Asked) -> Answer + Send + 'static) -> (u16,
             let head =
                 format!("HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n", body.len());
             let _ = stream.write_all(&[head.as_bytes(), &body].concat());
-            stream.conn.send_close_notify();
             let _ = stream.flush();
         }
     });
-    (port, certificate, asked)
+    (port, asked)
 }
 
 /// Reads one request: its line, its headers and as much body as it says it has.
@@ -193,4 +207,21 @@ fn hear(stream: &mut impl Read) -> Option<Asked> {
     let mut body = vec![0; headers.get("content-length").and_then(|length| length.parse().ok()).unwrap_or(0)];
     stream.read_exact(&mut body).ok()?;
     Some(Asked { line, headers, body })
+}
+
+/// Asks `GET target` of what listens on this machine at `port`, as a browser sent there does, and gives
+/// the answer.
+pub fn browse(port: u16, target: &str) -> String {
+    let mut browser = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(browser, "GET {target} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\naccept: text/html\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    browser.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// The value of `name` in the query of an address the app made.
+pub fn query(address: &str, name: &str) -> String {
+    let (_, query) = address.split_once('?').unwrap();
+    let mut parts = query.split('&').filter_map(|part| part.split_once('='));
+    parts.find(|(key, _)| *key == name).unwrap().1.to_owned()
 }

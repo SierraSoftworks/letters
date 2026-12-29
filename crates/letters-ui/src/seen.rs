@@ -41,11 +41,9 @@ impl Seen {
     /// own steps from elsewhere are no news.
     pub fn new(revision: Revision, steps: &[Step], me: &str) -> Self {
         // What the assistant put there for them is no news either.
-        let asked = asking::signed(me);
         let mut others: Vec<(&str, usize)> = Vec::new();
-        for (name, edits) in
-            steps.iter().flat_map(|step| &step.authors).filter(|(name, _)| name != me && *name != asked)
-        {
+        let theirs = |name: &str| name != me && !asking::wrote_for(name, me);
+        for (name, edits) in steps.iter().flat_map(|step| &step.authors).filter(|(name, _)| theirs(name)) {
             match others.iter_mut().find(|(known, _)| known == name) {
                 Some((_, count)) => *count += edits,
                 None => others.push((name, *edits)),
