@@ -100,6 +100,31 @@ fn an_ending_does_not_make_a_word_a_form_of_an_abbreviation() {
 }
 
 #[test]
+fn a_word_is_spelt_right_only_as_its_entry_is_written() {
+    for (word, right) in [
+        ("susurration", true),
+        ("Susurration", true),
+        ("SUSURRATION", true),
+        ("susurrations", true),
+        ("susurration\u{2019}s", true),
+        ("volatile", true),
+        // Not a word, however close to one.
+        ("sussuration", false),
+        // A typing slip that an ending would explain away: "writ" doubled before "-ing".
+        ("writting", false),
+        // An abbreviation or a name in small letters.
+        ("nasa", false),
+        ("london", false),
+        ("London", true),
+        // Short words are where a slip is likeliest to be some other word.
+        ("cgs", false),
+        ("", false),
+    ] {
+        assert_eq!(english().unwrap().spells(word), right, "{word:?}");
+    }
+}
+
+#[test]
 fn a_word_said_two_ways_is_given_in_the_accent_asked_for() {
     let lexicon = english().unwrap();
     let american = lexicon.entry("schedule", Accent::American).unwrap();

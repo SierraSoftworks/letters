@@ -1850,7 +1850,7 @@ impl EditorApp {
             lexed: HashMap::new(),
             fading: None,
             reduced_motion: false,
-            spelling: Spelling::default(),
+            spelling: Spelling::new(),
             dragging: false,
             maths: Maths::default(),
             insert: Insert::default(),

@@ -21,4 +21,4 @@ pub use bundled::{FILES as ENGLISH_FILES, provide as provide_english};
 pub use dictionary::{Dictionary, DictionaryError};
 pub use named::{best_dictionary, dictionary_language, served_dictionaries};
 pub use proofing::{Checked, Proofing, language_at};
-pub use speller::{Checker, Speller};
+pub use speller::{Also, Checker, Speller};

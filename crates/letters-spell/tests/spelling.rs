@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use letters_spell::{Dictionary, Speller};
+use letters_spell::{Also, Dictionary, Speller};
 
 fn words(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|word| word.to_string()).collect()
@@ -219,4 +219,27 @@ fn a_broken_dictionary_is_refused() {
 fn a_speller_can_be_shared_with_another_thread() {
     fn shared<T: Send + Sync>() {}
     shared::<Speller>();
+}
+
+/// A book that holds one rare word, as the words of Look up stand to the spelling dictionary.
+const BOOK: Also =
+    Also { knows: |word| word == "susurration", near: |_| vec!["susurration".to_owned(), "zymurgy".to_owned()] };
+
+#[test]
+fn words_of_a_book_are_right_and_suggested_in_its_language_only() {
+    let mut speller = Speller::new();
+    speller.add_dictionary("de", tiny(&["sanft"]));
+    assert_eq!(flagged(&speller, "en-GB", &[], "a soft susurration"), ["susurration"]);
+    speller.set_also("en", BOOK);
+    let none = BTreeSet::new();
+    for language in ["en", "en-US", "en-GB"] {
+        assert_eq!(flagged(&speller, language, &[], "a soft susurration, a sussuration"), ["sussuration"]);
+        let checker = speller.checker(language, &none).unwrap();
+        let suggested = checker.suggest("sussuration");
+        assert!(suggested.iter().take(3).any(|word| word == "susurration"), "{suggested:?}");
+        assert!(!suggested.iter().any(|word| word == "zymurgy"), "a far word is no correction: {suggested:?}");
+        assert!(checker.suggest("Sussuration").iter().any(|word| word == "Susurration"));
+    }
+    assert_eq!(flagged(&speller, "de", &[], "sanft susurration"), ["susurration"]);
+    assert!(!speller.checker("de", &none).unwrap().suggest("sussuration").iter().any(|word| word == "susurration"));
 }

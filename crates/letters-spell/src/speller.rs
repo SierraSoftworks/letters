@@ -6,6 +6,18 @@ use std::ops::Range;
 use crate::bundled::English;
 use crate::{Dictionary, text};
 
+/// More words of a language than its dictionary has, from a book of words the shell or window also holds.
+///
+/// A spelling dictionary is a short list, and a book of definitions a long one: a word that can be looked
+/// up should not be marked as wrong.
+#[derive(Clone, Copy, Debug)]
+pub struct Also {
+    /// Whether a word is written as the book writes it.
+    pub knows: fn(&str) -> bool,
+    /// The book's words close to a misspelled one, best first. Those far from it are left out here.
+    pub near: fn(&str) -> Vec<String>,
+}
+
 /// The dictionaries of every language that can be checked, and the user's own words.
 ///
 /// English is built in and parsed the first time it is used, which takes a few milliseconds. Other languages
@@ -14,6 +26,7 @@ use crate::{Dictionary, text};
 pub struct Speller {
     added: Vec<(Tag, Dictionary)>,
     user: BTreeSet<String>,
+    also: Option<(String, Also)>,
     /// Counts the changes that can alter a verdict, so that [`crate::Proofing`] knows to check again.
     pub(crate) revision: u64,
 }
@@ -40,6 +53,12 @@ impl Speller {
         self.revision += 1;
     }
 
+    /// Has text in `language`, such as `en`, in any region, also accept and suggest the words of `also`.
+    pub fn set_also(&mut self, language: &str, also: Also) {
+        self.also = Some((language.to_ascii_lowercase(), also));
+        self.revision += 1;
+    }
+
     pub fn user_words(&self) -> &BTreeSet<String> {
         &self.user
     }
@@ -52,7 +71,9 @@ impl Speller {
     /// A checker for text in `language` that also accepts `words`, the document's own dictionary, and the
     /// user's words. `None` when no dictionary serves the language.
     pub fn checker<'a>(&'a self, language: &str, words: &'a BTreeSet<String>) -> Option<Checker<'a>> {
-        Some(Checker { dictionary: self.dictionary(language)?, lists: [words, &self.user] })
+        let spoken = Tag::parse(language)?.language;
+        let also = self.also.as_ref().filter(|(language, _)| *language == spoken).map(|(_, also)| *also);
+        Some(Checker { dictionary: self.dictionary(language)?, lists: [words, &self.user], also })
     }
 
     /// The dictionary for a tag: the one added for its language and region, else the bundled English for
@@ -103,12 +124,13 @@ impl Tag {
 pub struct Checker<'a> {
     dictionary: &'a Dictionary,
     lists: [&'a BTreeSet<String>; 2],
+    also: Option<Also>,
 }
 
 impl Checker<'_> {
     /// Whether `word` is spelled correctly.
     pub fn check(&self, word: &str) -> bool {
-        self.dictionary.check(word) || self.listed(word)
+        self.dictionary.check(word) || self.listed(word) || self.also.is_some_and(|also| (also.knows)(word))
     }
 
     /// Corrections for a misspelled word, best first. Close words from the word lists lead.
@@ -121,9 +143,21 @@ impl Checker<'_> {
             .collect();
         near.sort();
         let mut out: Vec<String> = near.into_iter().map(|(_, entry)| entry.to_owned()).collect();
+        let listed = out.len();
         for suggestion in self.dictionary.suggest(word) {
             if !out.contains(&suggestion) {
                 out.push(suggestion);
+            }
+        }
+        // A close word of the book goes before the dictionary's words that are further from what was typed.
+        let apart = |other: &str| distance(&typed, &other.to_lowercase().chars().collect::<Vec<_>>());
+        let limit = if typed.len() > 4 { 2 } else { 1 };
+        for near in self.also.map(|also| (also.near)(word)).unwrap_or_default() {
+            let near = if word.starts_with(char::is_uppercase) { capitalised(&near) } else { near };
+            let far = apart(&near);
+            if far <= limit && near != word && !out.contains(&near) {
+                let at = out[listed..].iter().position(|other| apart(other) > far).map_or(out.len(), |at| listed + at);
+                out.insert(at, near);
             }
         }
         out
@@ -163,11 +197,16 @@ impl Checker<'_> {
             return true;
         }
         let lower = bare.to_lowercase();
-        let mut letters = lower.chars();
-        let capitalised: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        let capitalised = capitalised(&lower);
         let upper_case = !bare.chars().any(char::is_lowercase);
         (bare.starts_with(char::is_uppercase) && has(&lower)) || (upper_case && has(&capitalised))
     }
+}
+
+/// `word` with its first letter a capital.
+fn capitalised(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
 }
 
 /// How many single-letter edits (insert, delete, replace, or swap neighbours) turn `a` into `b`.

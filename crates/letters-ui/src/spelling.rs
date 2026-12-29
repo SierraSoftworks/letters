@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use letters_layout::DocLayout;
 use letters_model::{BlockId, Change, Document, Pos};
-use letters_spell::{Dictionary, Proofing, Speller};
+use letters_spell::{Also, Dictionary, Proofing, Speller};
 
 /// The most blocks of an edit that are checked before the next frame. The rest wait for idle time.
 const EAGER: usize = 16;
@@ -44,7 +44,24 @@ pub(crate) struct Spelling {
     pub fix: Option<Fix>,
 }
 
+/// English words that can be looked up are not misspelled, and a correction may be one of them. A build
+/// without the words of Look up (the browser's) checks against the spelling dictionary alone.
+const LOOKED_UP: Also = Also {
+    knows: |word| letters_lookup::english().is_some_and(|words| words.spells(word)),
+    near: |word| {
+        let Some(words) = letters_lookup::english() else { return Vec::new() };
+        let close = words.matches(word, 12).into_iter().map(|found| found.word);
+        close.filter(|found| words.spells(found)).collect()
+    },
+};
+
 impl Spelling {
+    pub fn new() -> Self {
+        let mut spelling = Self::default();
+        spelling.speller.set_also("en", LOOKED_UP);
+        spelling
+    }
+
     /// Replaces the person's own words.
     pub fn set_user_words(&mut self, words: impl IntoIterator<Item = impl AsRef<str>>) {
         let words = words.into_iter().map(|word| word.as_ref().trim().to_owned());
