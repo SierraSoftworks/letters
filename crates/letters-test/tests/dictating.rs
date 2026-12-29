@@ -4,7 +4,7 @@
 use letters_assist::{Fix, Heard, Trouble};
 use letters_editor::InputEvent;
 use letters_test::{Harness, Role, assistant};
-use letters_ui::{Access, Corrections, Dictation, DictationKey, Hears, Microphone, Request, Settings, Speech};
+use letters_ui::{Access, Corrections, Dictation, DictationKey, Hears, Here, Microphone, Request, Settings, Speech};
 
 const TEXT: &str = "We asked Anwen Pryce about the roof.\n\nIt can wait.\n";
 const DICTATE: &str = "Dictate";
@@ -23,7 +23,7 @@ fn dictation(speech: Speech) -> Dictation {
 fn window(speech: Speech, corrections: Corrections) -> Harness {
     let mut window = Harness::doc(TEXT);
     window.resize(1100.0, 800.0);
-    window.ui().set_settings(Settings { assistant: true, corrections, ..Settings::default() });
+    window.ui().set_settings(Settings { assistant: true, dictation: true, corrections, ..Settings::default() });
     window.ui().set_assistant(Some(assistant()));
     window.ui().set_dictation(Some(dictation(speech)));
     window.click_at(letters_render::Point { x: 500.0, y: 600.0 }).select("wait").key("Right");
@@ -75,9 +75,9 @@ fn shows(window: &mut Harness, name: &str) -> bool {
 }
 
 #[test]
-fn nothing_shows_of_it_until_the_assistant_is_on_and_the_shell_can_listen() {
+fn nothing_shows_of_it_until_it_is_on_and_the_shell_can_listen() {
     let cases = [
-        // Whether the assistant is on, whether the shell can listen, and what the author may do.
+        // Whether dictation is on, whether the shell can listen, and what the author may do.
         (false, true, Access::Edits, false),
         (true, false, Access::Edits, false),
         (true, true, Access::Reads, false),
@@ -85,8 +85,7 @@ fn nothing_shows_of_it_until_the_assistant_is_on_and_the_shell_can_listen() {
     ];
     for (on, able, access, offered) in cases {
         let mut window = Harness::doc(TEXT);
-        window.ui().set_settings(Settings { assistant: on, ..Settings::default() });
-        window.ui().set_assistant(Some(assistant()));
+        window.ui().set_settings(Settings { dictation: on, ..Settings::default() });
         window.ui().set_dictation(able.then(|| dictation(Speech::Ready)));
         window.ui().set_access(access);
         assert_eq!(shows(&mut window, DICTATE), offered, "{on} {able} {access:?}");
@@ -94,6 +93,47 @@ fn nothing_shows_of_it_until_the_assistant_is_on_and_the_shell_can_listen() {
         window.dictation_key(DictationKey::Down).dictation_key(DictationKey::Up);
         let listens = asked(&mut window).iter().any(|request| matches!(request, Request::Listen { .. }));
         assert_eq!(listens, offered, "the key: {on} {able} {access:?}");
+    }
+}
+
+#[test]
+fn it_is_turned_on_in_the_settings_without_an_ai_service() {
+    let mut window = Harness::doc(TEXT);
+    window.ui().set_dictation(Some(dictation(Speech::Missing { why: None })));
+    window.settings("Writing").assert_closed(Role::Button, "Set up: dictation");
+    window.click(Role::Switch, "Write by speaking");
+    assert!(window.ui().settings().dictation && !window.ui().settings().assistant);
+    window.click(Role::Button, "Set up: dictation").assert_open(Role::Dialog, SETUP);
+}
+
+#[test]
+fn what_was_said_is_sent_only_where_the_author_chose_that_and_the_assistant_may_be_asked() {
+    let cases = [
+        // Whether the assistant is on, what corrects, whether the document has a password, and whether the
+        // sentence is sent.
+        (true, Corrections::default(), false, false),
+        (false, Corrections::Quick, false, false),
+        (true, Corrections::Quick, true, false),
+        (true, Corrections::Quick, false, true),
+    ];
+    for (on, corrections, password, sent) in cases {
+        let mut window = window(Speech::Ready, corrections);
+        let settings = Settings { assistant: on, ..window.ui().settings().clone() };
+        window.ui().set_settings(settings);
+        window.ui().set_assistant_here(Here { password, ..Here::default() });
+        window.click(Role::Button, DICTATE);
+        let number = listens(&mut window);
+        window.hear(number, words(" until Tuesday. Then"));
+        assert_eq!(!reads_back(&mut window).is_empty(), sent, "{on} {corrections:?} {password}");
+        assert!(window.markdown().contains("wait until Tuesday."), "{on} {corrections:?} {password}");
+
+        window.click(Role::Button, DONE).hear(number, Hears::Ended(".".into()));
+        if sent {
+            window.click(Role::Button, "Stop");
+        }
+        let at = window.find(Role::Button, DICTATE).expect("the microphone").center();
+        window.secondary_click_at(at).assert_open(Role::Dialog, WINDOW);
+        assert_eq!(shows(&mut window, "Corrections"), on, "they are only spoken of with the assistant on");
     }
 }
 

@@ -25,7 +25,7 @@ use crate::element::{Element, Paint};
 use crate::icon::{self, Icon};
 use crate::motion::{self, FRAME_MS};
 use crate::opening::Request;
-use crate::settings::{Corrections, NAMES, Setting, Settings, quiet, row, select};
+use crate::settings::{Corrections, NAMES, Setting, Settings, quiet, row, select, switch};
 use crate::style::{Align, Edges, Justify, Look, Ring, Sides};
 use crate::text::TextStyle;
 use crate::tokens::{self, Color as Ink, Scheme};
@@ -70,6 +70,10 @@ const MARGIN: f32 = 16.0;
 const MOST_NAMES: usize = 60;
 const PARAGRAPH: usize = 4000;
 
+const WINDOW: &str = "Dictation";
+const SWITCH: &str = "Write by speaking";
+const SWITCH_DOES: &str = "A speech model on this computer writes down what you say. No recording leaves it, and it \
+                           needs no AI service.";
 const NAME: &str = "Nemotron Speech Streaming";
 const MADE_BY: &str = "Made by NVIDIA, for English";
 const WHY: &str = "To turn what you say into text, Letters needs a speech model on this computer. That way no \
@@ -765,13 +769,14 @@ pub(crate) fn line() -> Element<Message> {
 
 /// The window that dictation is set up in.
 impl Speaking {
-    /// The window, to hang from the pill in a page area `room` wide.
-    pub fn view(&self, settings: &Settings, assistant: Option<&Assistant>, room: f32) -> Option<Popover<Message>> {
+    /// The window, to hang from the pill in a page area `room` wide. `mender` is the assistant, if it can put
+    /// right what was misheard, and whether it may be asked about this document.
+    pub fn view(&self, settings: &Settings, mender: Option<(&Assistant, bool)>, room: f32) -> Option<Popover<Message>> {
         let about = self.about.as_ref().filter(|_| self.setup)?;
         let width = WIDTH.min(room - 2.0 * MARGIN).max(0.0);
         let inside = width - 2.0 * tokens::SPACE_XL;
         let missing = matches!(about.speech, Speech::Missing { .. });
-        let title = if missing { "Set up dictation" } else { "Dictation" };
+        let title = if missing { "Set up dictation" } else { WINDOW };
         let close = Button::icon_only(icon::X, "Close").subtle().small().on_press(send(Dictating::Close));
         let head = Element::row()
             .align(Align::Center)
@@ -779,7 +784,7 @@ impl Speaking {
             .child(close);
         let body = match &about.speech {
             Speech::Missing { why } => ask(about.size, why.as_deref()),
-            _ => self.choices(about, settings, assistant, inside - NAMES - tokens::SPACE_LG),
+            _ => self.choices(about, settings, mender, inside - NAMES - tokens::SPACE_LG),
         };
         let content = Element::column()
             .width(width)
@@ -795,7 +800,7 @@ impl Speaking {
         &self,
         about: &Dictation,
         settings: &Settings,
-        assistant: Option<&Assistant>,
+        mender: Option<(&Assistant, bool)>,
         width: f32,
     ) -> Element<Message> {
         let ready = about.speech == Speech::Ready;
@@ -805,7 +810,10 @@ impl Speaking {
                 let name = Element::paragraph(NAME, TextStyle::control()).shrink().grow(1.0);
                 let control = Element::row().width(width).align(Align::Center).gap(tokens::SPACE_MD);
                 let control = control.child(name).child(remove);
-                let on = format!("{MADE_BY}. {} on this computer.", gigabytes(about.size));
+                let on = format!(
+                    "{MADE_BY}. It takes {} here, and no recording leaves this computer.",
+                    gigabytes(about.size)
+                );
                 row("Speech model", control, Some(&on))
             }
             Speech::Fetching { got, left } => {
@@ -822,7 +830,7 @@ impl Speaking {
         };
         let microphone = microphone(about, settings, width);
         let deaf = self.deaf.as_deref().map(|why| alarm(why).padding(Edges::left(NAMES + tokens::SPACE_LG)));
-        let corrections = self.corrections(settings, assistant, width);
+        let corrections = mender.map(|(assistant, here)| self.corrections(settings, assistant, here, width));
         let trial = row("Try it", self.trial(ready, width), Some(TRIAL));
         let carries = self.dictates();
         let start = Button::new(if carries { "Carry on dictating" } else { "Start dictating" });
@@ -832,14 +840,14 @@ impl Speaking {
             .child(model)
             .child(microphone)
             .children(deaf)
-            .child(corrections)
+            .children(corrections)
             .child(trial)
             .child(Element::row().justify(Justify::End).child(start))
     }
 
     /// What reads back what was heard.
-    fn corrections(&self, settings: &Settings, assistant: Option<&Assistant>, width: f32) -> Element<Message> {
-        let models = assistant.map(|assistant| assistant.models.as_slice()).unwrap_or_default();
+    fn corrections(&self, settings: &Settings, assistant: &Assistant, here: bool, width: f32) -> Element<Message> {
+        let models = assistant.models.as_slice();
         let named = |id: Option<&str>| {
             let model = match id {
                 Some(id) => models.iter().find(|model| model.id == id),
@@ -853,9 +861,9 @@ impl Speaking {
         });
         let same = (Corrections::Assistant, format!("Same as the assistant{}", named(settings.model.as_deref())));
         let none = (Corrections::Off, "None (keep what was heard)".to_owned());
-        let offers: Vec<(Corrections, String)> = quick.into_iter().chain([same, none]).collect();
+        let offers: Vec<(Corrections, String)> = [none].into_iter().chain(quick).chain([same]).collect();
         // A service without a quick class has its usual model do it.
-        let chosen = offers.iter().find(|(offer, _)| *offer == settings.corrections).or(offers.first());
+        let chosen = offers.iter().find(|(offer, _)| *offer == settings.corrections).or(offers.last());
         let says = chosen.map(|(_, says)| says.clone()).unwrap_or_default();
         let menu = offers.iter().fold(Menu::new(), |menu, (offer, says)| {
             let on = chosen.is_some_and(|(chosen, _)| chosen == offer);
@@ -863,6 +871,9 @@ impl Speaking {
             menu.item(MenuItem::new(says.as_str()).checked(on).on_select(pick))
         });
         let help = match (settings.corrections, settings.service) {
+            (corrections, _) if corrections != Corrections::Off && !here => {
+                "The writing assistant is off in this document, so what you say here stays as it was heard.".to_owned()
+            }
             (Corrections::Off, _) => {
                 "What you say stays exactly as it was heard, and nothing leaves this computer.".to_owned()
             }
@@ -920,15 +931,14 @@ impl Speaking {
             .child(line)
     }
 
-    /// The row of the settings that leads to this window, if the shell can listen. It opens over the page, so
-    /// only where `shows` says there is one.
-    pub fn row(&self, settings: &Settings, shows: bool) -> Option<Element<Message>> {
+    /// The part of the settings that turns dictation on, if the shell can listen, and then leads to this window.
+    /// That opens over the page, so only where `shows` says there is one.
+    pub fn section(&self, settings: &Settings, shows: bool) -> Option<Element<Message>> {
         let about = self.about.as_ref()?;
+        let on = settings.dictation;
+        let switch = switch(WINDOW, SWITCH, SWITCH_DOES, on, Setting::Dictates(!on));
         let (says, leads) = match &about.speech {
-            Speech::Missing { .. } => (
-                "Not set up. It needs a speech model on this computer, and asks before it downloads one.".to_owned(),
-                "Set up",
-            ),
+            Speech::Missing { .. } => ("Not set up. Letters asks before it downloads the model.".to_owned(), "Set up"),
             Speech::Fetching { got, .. } => (format!("Downloading the speech model, {}%.", self.percent(*got)), "Show"),
             Speech::Checking => ("Checking the speech model.".to_owned(), "Show"),
             Speech::Ready => (format!("English. Microphone: {}.", chosen(about, settings)), "Change"),
@@ -937,7 +947,8 @@ impl Speaking {
         let button = Element::from(button).label(format!("{leads}: dictation"));
         let says = Element::paragraph(says, TextStyle::control().leading(1.45)).fg(tokens::FG_MUTED).shrink();
         let says = Element::column().grow(1.0).shrink().padding(Edges::top(6.0)).child(says);
-        Some(row("Dictation", Element::row().gap(tokens::SPACE_MD).child(says).child(button), None))
+        let leads = on.then(|| row("", Element::row().gap(tokens::SPACE_MD).child(says).child(button), None));
+        Some(Element::column().gap(tokens::SPACE_SM).child(switch).children(leads))
     }
 }
 

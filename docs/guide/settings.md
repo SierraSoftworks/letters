@@ -23,7 +23,8 @@ address = "http://localhost:11434"  # Where the "other" service answers.
 model = "qwen4:30b"  # Left out, the most recent Claude Sonnet, or Sol at OpenAI.
 
 [dictation]
-corrections = "off"  # Or "assistant", for the model above. Left out, the most recent small one, such as Haiku.
+enabled = true
+corrections = "quick"  # The most recent small model, such as Haiku, or "assistant", the model above.
 
 [updates]
 check = false
@@ -47,6 +48,18 @@ enabled = false
 - **`language`.** The language new documents are written in, as a tag such as `en-GB`.
 - **Trust and dictionary.** The Settings dialog also lists the folders and sources that are
   [trusted](../documents/safe-mode.md), and the words added to the dictionary.
+
+## Dictation
+
+Off until you turn it on under Writing in the Settings dialog. It is in the desktop app, for English, and needs
+no AI service.
+
+- **Speak.** Press the microphone under the page, or Right Alt (Right Option on a Mac). Hold the key to dictate
+  only while it is down. Right-click the microphone to choose another, or to try it out.
+- **Speech model.** Letters asks before it downloads one of 0.7 GB. It hears you on your own computer, and no
+  recording leaves it.
+- **`corrections`.** Left out, your words stay as they were heard, and nothing is sent. With the writing
+  assistant on, the text of each sentence can go to your AI service, where a model puts misheard words right.
 
 ## Writing assistant
 
@@ -72,11 +85,6 @@ model, such as Claude, and what it wrote can be taken out again.
 - **In the browser.** The assistant is there on a page of a Letters server, for whoever is signed in to it. The
   server seals your key in a cookie that only it can open, and passes on what you ask. OpenRouter opens in a new
   tab. Models on your own computer are only for the desktop app.
-- **Dictation.** In the desktop app, in English: press the microphone under the page, or Right Alt (Right
-  Option on a Mac). Hold the key to dictate only while it is down. The first time, Letters asks to download a
-  speech model of 0.7 GB. It hears you on your own computer, and no sound leaves it.
-- **`corrections`.** The text of each dictated sentence goes to your AI service, where a small model puts misheard
-  words right. With `off` it goes nowhere. Right-click the microphone to choose this, or another `microphone`.
 - **What is sent.** Your question, with the passage and the section around it, or for a chat or a block what
   the model looks up in the document. Nothing is sent before you ask, and your comments and the history never
   are. In a document with a password it stays off until you turn it on there. The owner of a server can turn

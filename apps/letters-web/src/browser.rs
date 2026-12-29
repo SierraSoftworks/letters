@@ -430,6 +430,7 @@ impl Browser {
             model: kept(MODEL),
             address: None,
             // A page has no dictation.
+            dictation: false,
             microphone: None,
             corrections: Corrections::default(),
         }

@@ -235,13 +235,7 @@ impl Assisting {
 
     /// The assistant's part of the Settings dialog, on a shell that has one: the switch, and once that is on
     /// what it needs.
-    pub fn section(
-        &self,
-        settings: &Settings,
-        secret: bool,
-        dictation: Option<Element<Message>>,
-        width: f32,
-    ) -> Option<Element<Message>> {
+    pub fn section(&self, settings: &Settings, secret: bool, width: f32) -> Option<Element<Message>> {
         let assistant = self.assistant.as_ref()?;
         let server = assistant.server.as_deref();
         if let (Some(_), Some(ruled)) = (server, &self.here.ruled_out) {
@@ -255,7 +249,6 @@ impl Assisting {
             if assistant.connected {
                 rows.push(account(settings.service, assistant.key.as_deref()));
                 rows.extend(model(settings, assistant, width));
-                rows.extend(dictation);
             } else {
                 rows.push(self.unconnected(settings, server));
             }
@@ -266,9 +259,9 @@ impl Assisting {
         Some(Element::column().gap(tokens::SPACE_MD).children(rows))
     }
 
-    /// What the shell has for an assistant.
-    pub fn assistant(&self) -> Option<&Assistant> {
-        self.assistant.as_ref()
+    /// The assistant, if the person has it on and it is connected.
+    pub fn answers(&self, settings: &Settings) -> Option<&Assistant> {
+        self.assistant.as_ref().filter(|assistant| settings.assistant && assistant.connected)
     }
 
     /// How the document that is open stands to it, where there is something to say.
