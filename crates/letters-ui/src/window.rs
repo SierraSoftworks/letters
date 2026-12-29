@@ -3157,7 +3157,7 @@ impl EditorApp {
 
     /// Whether the author may dictate into this document.
     fn dictates(&self) -> bool {
-        self.assists() && self.speaking.offered()
+        self.writes() && self.settings.dictation && self.speaking.offered()
     }
 
     /// How the key that dictates is called.
@@ -3197,7 +3197,8 @@ impl EditorApp {
             let chat = self.chats().then(|| self.chats.parts(self.who(), open, writes, key.as_deref(), !listens));
             microphone.into_iter().chain(line).chain(chat.into_iter().flatten()).collect()
         });
-        let setup = self.speaking.view(&self.settings, self.assisting.assistant(), foot.width);
+        let mender = self.assisting.answers(&self.settings).map(|assistant| (assistant, self.assists()));
+        let setup = self.speaking.view(&self.settings, mender, foot.width);
         Some(chatting::pill(parts, (self.speaking.drawn(wide), quiet), setup, foot))
     }
 
@@ -3210,7 +3211,7 @@ impl EditorApp {
                 self.speaking.end(&mut self.requests);
             }
         }
-        if self.speaking.listens(For::LookUp) && !(self.looks.open() && self.settings.assistant) {
+        if self.speaking.listens(For::LookUp) && !(self.looks.open() && self.settings.dictation) {
             self.speaking.drop(false, &mut self.requests);
         }
     }
@@ -3259,7 +3260,7 @@ impl EditorApp {
     /// Starts to listen, or goes on. Without a speech model, the window that asks for one opens.
     fn listen(&mut self, whom: For) {
         if whom == For::LookUp {
-            if !(self.speaking.ready() && self.looks.open()) {
+            if !(self.settings.dictation && self.speaking.ready() && self.looks.open()) {
                 return;
             }
         } else if !self.pilled() || !self.dictates() || self.speaking.busy() {
@@ -3285,7 +3286,7 @@ impl EditorApp {
         match key {
             DictationKey::Down => {
                 let into = self.pilled() && self.dictates() && !self.speaking.busy();
-                if (into || self.looks.open()) && !self.dialog.open {
+                if (into || self.settings.dictation && self.looks.open()) && !self.dialog.open {
                     self.speaking.down();
                 }
             }
@@ -3434,7 +3435,7 @@ impl EditorApp {
         };
         laid.stands.push(anchor(0, text.len()));
         let sentence = text.trim();
-        if self.settings.corrections != Corrections::Off && sentence.contains(char::is_alphabetic) {
+        if self.assists() && self.settings.corrections != Corrections::Off && sentence.contains(char::is_alphabetic) {
             let at = anchor(text.len() - text.trim_start().len(), sentence.len());
             let heard = dictating::heard(sentence, block, doc);
             self.speaking.read(at, heard, &mut self.requests);
@@ -7720,11 +7721,11 @@ impl App for EditorApp {
         let body = Element::row().grow(1.0).child(page.children(over_page)).children(panel);
         // The settings and the card about a link come last, so that they lie over whatever else is out.
         let secret = self.protecting.protected();
-        let dictation = self.speaking.row(&self.settings, self.pilled() && self.dictates());
-        let assistant = self.assisting.section(&self.settings, secret, dictation, settings::CONTROL);
+        let dictation = self.speaking.section(&self.settings, self.pilled() && self.dictates());
+        let assistant = self.assisting.section(&self.settings, secret, settings::CONTROL);
         // Gathered in a list, since a chain of them all takes more of the stack than a thread may have.
         let mut over: Vec<Element<Message>> = Vec::new();
-        over.extend(self.dialog.view(&self.settings, self.spelling.mine(), assistant, window.height));
+        over.extend(self.dialog.view(&self.settings, self.spelling.mine(), dictation, assistant, window.height));
         over.extend(self.safe.card());
         over.extend(self.merges.card());
         over.extend(self.share.view(&self.name().0, self.connection.is_some(), window.height));
@@ -7752,7 +7753,7 @@ impl App for EditorApp {
             self.commands.view(&offers, keymap, (self.mac, self.application), bar, window)
         });
         over.extend(commands);
-        let says = if self.settings.assistant && self.speaking.ready() { self.speaking.look_up() } else { Vec::new() };
+        let says = if self.settings.dictation && self.speaking.ready() { self.speaking.look_up() } else { Vec::new() };
         let says = (says, self.speaking.deaf.as_deref());
         over.extend(self.looks.view(self.writes(), says, bar, window));
         // It comes first, so that whatever else opens lies over it and is the first that Escape puts away.

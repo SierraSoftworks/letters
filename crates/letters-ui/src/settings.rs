@@ -134,6 +134,9 @@ pub struct Settings {
     /// The model that answers, as its service calls it. `None` is the most recent Sonnet, or what its
     /// service has like it.
     pub model: Option<String>,
+    /// Whether the person turned dictation on, which needs no writing assistant. Nothing set shows nothing
+    /// of it.
+    pub dictation: bool,
     /// The microphone to dictate into, as the shell knows it. `None` is the one the system uses.
     pub microphone: Option<String>,
     /// What puts right what was misheard in dictation.
@@ -143,13 +146,13 @@ pub struct Settings {
 /// What puts right what was misheard in dictation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Corrections {
-    /// The most recent model of the service's quick class, or its usual one where it has none.
+    /// Nothing: what was heard stays, and no text is sent until the person chooses that.
     #[default]
+    Off,
+    /// The most recent model of the service's quick class, or its usual one where it has none.
     Quick,
     /// The model that answers the author.
     Assistant,
-    /// Nothing: what was heard stays.
-    Off,
 }
 
 impl Settings {
@@ -237,6 +240,8 @@ pub enum Setting {
     Disconnect,
     /// Lets the assistant be asked about the document that is open, or keeps it out.
     Here(bool),
+    /// Turns dictation on or off.
+    Dictates(bool),
     /// Opens the window that dictation is set up in.
     Dictation,
     /// Has dictation listen to this microphone, or with none to the system's own choice.
@@ -318,6 +323,7 @@ impl Dialog {
             }
             Setting::Service(_) => {}
             Setting::Model(model) => settings.model = model,
+            Setting::Dictates(on) => settings.dictation = on,
             Setting::Microphone(microphone) => settings.microphone = microphone,
             Setting::Corrections(corrections) => settings.corrections = corrections,
             // The connection and what was said of this document are the shell's: see `Assisting::asks`.
@@ -347,12 +353,13 @@ impl Dialog {
 
     /// The dialog over the middle of the window, while it is open. It hangs from an element of no size,
     /// which the window puts after everything else so that the dialog lies over it all. `words` are the
-    /// person's own, once the shell has said them, `assistant` is the part about the writing assistant, and
+    /// person's own, once the shell has said them, `dictation` and `assistant` are the parts about those, and
     /// `room` is the window's height.
     pub fn view(
         &self,
         settings: &Settings,
         words: Option<&BTreeSet<String>>,
+        dictation: Option<Element<Message>>,
         assistant: Option<Element<Message>>,
         room: f32,
     ) -> Option<Element<Message>> {
@@ -377,7 +384,10 @@ impl Dialog {
             ),
             (
                 Section::Writing,
-                [self.name(settings), self.language(settings)].into_iter().chain(words.map(kept::dictionary)).collect(),
+                [Some(self.name(settings)), Some(self.language(settings)), dictation, words.map(kept::dictionary)]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             (Section::Assistant, assistant.into_iter().collect()),
             (Section::Trust, self.usage.map(usage).into_iter().chain(self.kept.trust()).collect()),
@@ -818,7 +828,8 @@ mod tests {
             (Setting::Key(Password::new("sk-ant-1")), false),
             (Setting::Microphone(Some("desk".into())), true),
             (Setting::Microphone(Some("desk".into())), false),
-            (Setting::Corrections(Corrections::Off), true),
+            (Setting::Dictates(true), true),
+            (Setting::Corrections(Corrections::Quick), true),
             (Setting::Dictation, false),
             (Setting::Close, false),
         ];
@@ -837,8 +848,9 @@ mod tests {
             service: Provider::OpenAi,
             address: None,
             model: None,
+            dictation: true,
             microphone: Some("desk".into()),
-            corrections: Corrections::Off,
+            corrections: Corrections::Quick,
         };
         assert_eq!(settings, expected);
     }

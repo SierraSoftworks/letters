@@ -19,8 +19,9 @@ fn chosen() -> Settings {
         service: Provider::Other,
         address: Some("http://localhost:11434".into()),
         model: Some("qwen4:30b".into()),
+        dictation: true,
         microphone: Some("alsa_input.usb-desk".into()),
-        corrections: Corrections::Off,
+        corrections: Corrections::Quick,
     }
 }
 
@@ -34,7 +35,7 @@ fn a_settings_file_says_what_was_set() {
         ("[appearance]\ntheme = \"light\"\n", Settings { appearance: Appearance::Light, ..nothing.clone() }),
         ("[appearance]\naccent = \"#1F8A5B\"\n", Settings { accent: Some([0x1f, 0x8a, 0x5b]), ..nothing.clone() }),
         (
-            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\nzoom = 150\npage_width = \"wide\"\nstats = false\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n\n[assistant]\nenabled = true\nservice = \"other\"\naddress = \"http://localhost:11434\"\nmodel = \"qwen4:30b\"\n\n[dictation]\nmicrophone = \"alsa_input.usb-desk\"\ncorrections = \"off\"\n",
+            "[appearance]\ntheme = \"dark\"\naccent = \"#1f8a5b\"\nzoom = 150\npage_width = \"wide\"\nstats = false\n\n[writer]\nname = \"Ada Lovelace\"\nlanguage = \"en-GB\"\n\n[assistant]\nenabled = true\nservice = \"other\"\naddress = \"http://localhost:11434\"\nmodel = \"qwen4:30b\"\n\n[dictation]\nenabled = true\nmicrophone = \"alsa_input.usb-desk\"\ncorrections = \"quick\"\n",
             chosen(),
         ),
         (
@@ -52,6 +53,7 @@ fn a_settings_file_says_what_was_set() {
             "[dictation]\ncorrections = \"assistant\"\n",
             Settings { corrections: Corrections::Assistant, ..nothing.clone() },
         ),
+        ("[dictation]\ncorrections = \"off\"\n", nothing.clone()),
         ("[dictation]\ncorrections = \"sometimes\"\nmicrophone = \"\"\n", nothing.clone()),
         // What makes no sense is as if it had never been set.
         ("[appearance]\nstats = \"off\"\n", nothing.clone()),

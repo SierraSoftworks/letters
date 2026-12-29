@@ -19,8 +19,9 @@
 //! model = "qwen4:30b"  # Left out, the most recent Sonnet is asked, or Sol at OpenAI.
 //!
 //! [dictation]
+//! enabled = true       # Left out, dictation is off.
 //! microphone = "alsa_input.usb-desk"  # As the system names it. Left out, the system's own choice.
-//! corrections = "off"  # Or "assistant", for the model above. Left out, the most recent Haiku corrects.
+//! corrections = "quick"  # The most recent Haiku corrects, or "assistant", the model above. Left out, nothing.
 //! ```
 //!
 //! Only these keys are touched. Whatever else the file holds, comments and all, stays as its writer had it.
@@ -64,11 +65,12 @@ pub fn read(text: &str) -> Settings {
         service: said("assistant", "service").and_then(|named| Provider::of(&named)).unwrap_or_default(),
         address: said("assistant", "address"),
         model: said("assistant", "model"),
+        dictation: file.get("dictation").and_then(|table| table.get("enabled")?.as_bool()) == Some(true),
         microphone: said("dictation", "microphone"),
         corrections: match said("dictation", "corrections").as_deref() {
+            Some("quick") => Corrections::Quick,
             Some("assistant") => Corrections::Assistant,
-            Some("off") => Corrections::Off,
-            _ => Corrections::Quick,
+            _ => Corrections::Off,
         },
     }
 }
@@ -89,9 +91,9 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         PageWidth::Full => Some("full".to_owned()),
     };
     let corrections = match settings.corrections {
-        Corrections::Quick => None,
+        Corrections::Off => None,
+        Corrections::Quick => Some("quick"),
         Corrections::Assistant => Some("assistant"),
-        Corrections::Off => Some("off"),
     };
     // A file that names no service means Claude.
     let other = Some(settings.service).filter(|service| *service != Provider::Anthropic);
@@ -107,6 +109,7 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("assistant", "service", other.map(|service| value(service.id()))),
         ("assistant", "address", settings.address.clone().map(value)),
         ("assistant", "model", settings.model.clone().map(value)),
+        ("dictation", "enabled", settings.dictation.then(|| value(true))),
         ("dictation", "microphone", settings.microphone.clone().map(value)),
         ("dictation", "corrections", corrections.map(value)),
     ];
