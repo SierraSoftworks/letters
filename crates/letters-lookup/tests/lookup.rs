@@ -61,6 +61,45 @@ fn a_form_that_is_a_word_of_its_own_names_the_other_word() {
 }
 
 #[test]
+fn a_word_of_grammar_is_itself_and_not_a_form_of_a_shorter_word() {
+    for (asked, kind, means) in [
+        ("his", "det", "belonging"),
+        ("its", "det", "belonging"),
+        ("hers", "pron", "belonging"),
+        ("this", "det", "near"),
+        ("the", "det", "known"),
+        ("because", "conj", "reason"),
+        ("It", "pron", "mentioned"),
+        ("us", "pron", "speaking"),
+        ("can", "verb", "able"),
+        ("of", "prep", "part"),
+    ] {
+        let found = entry(asked);
+        assert_eq!(found.word.to_lowercase(), asked.to_lowercase(), "asked for {asked}");
+        assert!(found.asked.is_none(), "asked for {asked}");
+        let first = &found.groups[0];
+        assert_eq!(first.kind, kind, "asked for {asked}");
+        assert!(first.meanings[0].definition.contains(means), "{asked}: {}", first.meanings[0].definition);
+        assert!(!found.also.iter().any(|word| word == "hi" || word == "IT"), "{asked}: {:?}", found.also);
+    }
+    // The other meanings of such a word stay, after its grammar.
+    assert!(entry("can").groups.iter().any(|group| group.kind == "noun"));
+}
+
+#[test]
+fn an_ending_does_not_make_a_word_a_form_of_an_abbreviation() {
+    for (asked, word, not) in [("was", "be", "WA"), ("has", "have", "HA"), ("does", "do", "DOE"), ("are", "are", "Be")]
+    {
+        let found = entry(asked);
+        assert_eq!(found.word, word, "asked for {asked}");
+        assert!(!found.also.iter().any(|other| other == not), "{asked}: {:?}", found.also);
+    }
+    assert!(entry("are").also.iter().any(|word| word == "be"));
+    assert!(entry("CDs").word.eq_ignore_ascii_case("cd"));
+    assert_eq!(entry("Americans").word, "American");
+}
+
+#[test]
 fn a_word_said_two_ways_is_given_in_the_accent_asked_for() {
     let lexicon = english().unwrap();
     let american = lexicon.entry("schedule", Accent::American).unwrap();

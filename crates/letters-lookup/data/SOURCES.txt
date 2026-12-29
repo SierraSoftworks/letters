@@ -9,3 +9,6 @@ Meanings, examples, synonyms, antonyms, word forms and most pronunciations
 Pronunciations of words Open English WordNet gives none for
   The CMU Pronouncing Dictionary (https://github.com/cmusphinx/cmudict), written here in the International
   Phonetic Alphabet. American English only. Its notice is CMUDICT-LICENSE.txt.
+
+Pronouns, determiners, prepositions, conjunctions and modal verbs, which Open English WordNet leaves out
+  en-function.tsv, written for Letters and under its terms.

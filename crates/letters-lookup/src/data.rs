@@ -211,13 +211,32 @@ impl Lexicon {
     }
 
     /// The words `asked` may be a form of that have an entry, as compared: listed forms first, then those
-    /// its ending suggests.
-    fn bases(&self, key: &str) -> Vec<String> {
+    /// its ending suggests. A form listed with an empty word is not read by its ending ("his" is not "hi"
+    /// with an s), and an ending never leads to an abbreviation ("was" is not "WA" with an s).
+    fn bases(&self, asked: &str) -> Vec<String> {
+        let key = fold(asked);
         let names = self.names();
-        let listed = self.irregular().get(key).into_iter().flatten().map(|word| fold(word));
+        let listed = self.irregular().get(&key);
+        let guessed = match listed.is_some_and(|words| words.iter().any(String::is_empty)) {
+            true => Vec::new(),
+            false => forms::bases(&key),
+        };
+        let shouted = |word: &str| word.chars().count() > 1 && !word.chars().any(char::is_lowercase);
+        let fits = |base: &str| {
+            let mut written = names.exactly(base).into_iter().map(|i| names.written.get(i as usize));
+            written.any(|word| {
+                let start: String = asked.chars().take(word.chars().count()).collect();
+                !shouted(word) || shouted(&start)
+            })
+        };
         let mut found: Vec<String> = Vec::new();
-        for base in listed.chain(forms::bases(key)) {
+        for base in listed.into_iter().flatten().filter(|word| !word.is_empty()).map(|word| fold(word)) {
             if base != key && !found.contains(&base) && !names.exactly(&base).is_empty() {
+                found.push(base);
+            }
+        }
+        for base in guessed {
+            if base != key && !found.contains(&base) && fits(&base) {
                 found.push(base);
             }
         }
@@ -227,7 +246,7 @@ impl Lexicon {
     /// Whether `word` has an entry, as itself or as a form of another word.
     pub fn knows(&self, word: &str) -> bool {
         let key = fold(word);
-        !key.is_empty() && (!self.names().exactly(&key).is_empty() || !self.bases(&key).is_empty())
+        !key.is_empty() && (!self.names().exactly(&key).is_empty() || !self.bases(word.trim()).is_empty())
     }
 
     /// The entry for a word or a short phrase, however it is capitalised. A form of a word ("ran", "mice")
@@ -240,8 +259,12 @@ impl Lexicon {
             return None;
         }
         let names = self.names();
-        let written = |key: &str| names.exactly(key).first().map(|&i| names.written.get(i as usize).to_owned());
-        let mut bases = self.bases(&key);
+        // A word in small letters before a name: "are" is a form of "be", not of "Be".
+        let written = |key: &str| {
+            let all = names.exactly(key).into_iter().map(|i| names.written.get(i as usize));
+            all.min_by_key(|word| *word != key).map(str::to_owned)
+        };
+        let mut bases = self.bases(asked);
         let mut own = names.exactly(&key);
         let from_form = own.is_empty();
         if from_form {

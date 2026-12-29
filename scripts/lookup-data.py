@@ -6,7 +6,9 @@
 The first is the `src/yaml` folder of a release of Open English WordNet
 (https://github.com/globalwordnet/english-wordnet, tag `2026-edition`), the second the CMU Pronouncing
 Dictionary's `cmudict.dict` (https://github.com/cmusphinx/cmudict). Needs PyYAML. `data/SOURCES.txt` says
-what each is and under which terms, and `src/data.rs` reads what this writes.
+what each is and under which terms, and `src/data.rs` reads what this writes. The words of grammar those
+leave out ("his", "the", "because") come from `data/en-function.tsv`, written for Letters: a word, its kind,
+a hint, what it means and an example, with tabs between.
 """
 import glob
 import os
@@ -70,6 +72,21 @@ entries = {}
 for group in read('entries-*.yaml').values():
     for word, parts in group.items():
         entries.setdefault(str(word), {}).update(parts)
+
+# The words of grammar, which come first where the word is also a noun ("it" before "IT", "can" before a tin).
+closed = set()
+with open(os.path.join(os.path.dirname(out), 'en-function.tsv'), encoding='utf-8') as file:
+    for n, row in enumerate(file):
+        word, first, second, definition, example = row.rstrip('\n').split('\t')
+        kind = (first, second)
+        if kind not in kind_of:
+            kind_of[kind] = len(kinds)
+            kinds.append(kind)
+        key = 'grammar-%04d' % n
+        synsets[key] = {'kind': kind_of[kind], 'definition': [definition], 'example': [example], 'members': [word]}
+        entries.setdefault(word, {}).setdefault('0', {'sense': []})['sense'].append({'id': key, 'synset': key})
+        closed.add(word)
+
 word_of = {sense['id']: word for word, parts in entries.items() for part in parts.values() for sense in part.get('sense', [])}
 
 # ARPAbet to IPA, with the stress mark before the syllable it falls on.
@@ -122,11 +139,14 @@ def said(part):
 order = sorted(synsets)
 at = {key: i for i, key in enumerate(order)}
 forms = defaultdict(set)
+# An empty word among a form's words says its ending is no guide: "his" is not "hi" with an s.
+for word in closed:
+    forms[word].add('')
 lines = []
 words = sorted(entries, key=lambda w: (w.lower(), w))
 for word in words:
     parts = entries[word]
-    keys = sorted(parts, key=lambda k: (-len(parts[k].get('sense', [])), ORDER.find(k[0])))
+    keys = sorted(parts, key=lambda k: (k != '0', -len(parts[k].get('sense', [])), ORDER.find(k[0])))
     voices = {key: said(parts[key]) for key in keys}
     heard = {v for v in voices.values() if v}
     if not heard and word.lower() in spoken:
