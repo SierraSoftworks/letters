@@ -44,6 +44,7 @@ jobs:
           - name: Test (model, layout, render)
             key: test-model
             test: -p letters-model -p letters-layout -p letters-render
+            gpu: true
           - name: Test (editor, window)
             key: test-window
             test: -p letters-editor -p letters-test
@@ -77,6 +78,17 @@ jobs:
       - name: Test
         if: matrix.test
         run: cargo test ${{ matrix.test }}
+
+      # The GPU backend against the CPU one, on Mesa's software Vulkan. Without an adapter these tests pass
+      # unchecked, and so an emoji that ended the app on a real GPU got by.
+      - name: Test the GPU backend
+        if: matrix.gpu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+          cargo test -p letters-render --features gpu --test gpu
+        env:
+          LETTERS_GPU_TESTS: 1
 
   # The launch and keystroke budgets, on a release build.
   budgets:

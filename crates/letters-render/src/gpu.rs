@@ -17,7 +17,7 @@ use vello_gpu::{
 pub use wgpu;
 
 use crate::image::{Image, Images};
-use crate::paint::{self, Canvas, FontCache, View, forward_canvas};
+use crate::paint::{self, Canvas, FontCache, Picture, View, forward_canvas};
 use crate::{Color, DisplayList};
 
 /// Draws display lists on the GPU. Keep one for the life of a window: it holds the pipelines, the glyph
@@ -80,6 +80,7 @@ impl GpuRenderer {
         let view = View { scale: paint::usable_scale(scale).into(), shows: &|_| true, within: None };
         paint::paint(&mut canvas, &mut self.fonts, list, &view);
         self.fonts.trim();
+        self.textures.keep_pictures();
 
         let background = AlphaColor::from_rgba8(background.r, background.g, background.b, background.a);
         let mut options = RenderOptions::default();
@@ -103,8 +104,18 @@ impl GpuRenderer {
 #[derive(Default)]
 struct Textures {
     uploaded: HashMap<String, Uploaded>,
+    /// The pictures of glyphs, each with whether the frame being drawn shows it. `None` for one that
+    /// cannot be shown, so it is not decoded again on every frame.
+    pictures: HashMap<Picture, (Option<Pictured>, bool)>,
     bindings: TextureBindings,
     next: u64,
+}
+
+struct Pictured {
+    id: TextureId,
+    width: u32,
+    height: u32,
+    transparent: bool,
 }
 
 struct Uploaded {
@@ -131,13 +142,53 @@ impl Textures {
         if let Some(uploaded) = self.uploaded.get(asset) {
             return Some(uploaded.id);
         }
+        let id = self.upload(asset, &image.pixels, device, queue)?;
+        self.uploaded.insert(asset.to_owned(), Uploaded { pixels: image.pixels.clone(), id });
+        Some(id)
+    }
+
+    /// The texture for a glyph's picture, decoding and uploading it on first use.
+    fn picture(&mut self, of: Picture, png: &[u8], device: &wgpu::Device, queue: &wgpu::Queue) -> Option<&Pictured> {
+        if !self.pictures.contains_key(&of) {
+            let pictured = Pixmap::from_png(std::io::Cursor::new(png)).ok().and_then(|pixels| {
+                let id = self.upload("glyph", &pixels, device, queue)?;
+                let (width, height) = (pixels.width().into(), pixels.height().into());
+                Some(Pictured { id, width, height, transparent: pixels.may_have_transparency() })
+            });
+            self.pictures.insert(of, (pictured, true));
+        }
+        let (pictured, shown) = self.pictures.get_mut(&of)?;
+        *shown = true;
+        pictured.as_ref()
+    }
+
+    /// Drops the pictures of glyphs the frame just drawn did not show.
+    fn keep_pictures(&mut self) {
+        let bindings = &mut self.bindings;
+        self.pictures.retain(|_, (pictured, shown)| {
+            if let (Some(pictured), false) = (&pictured, *shown) {
+                bindings.remove(pictured.id);
+            }
+            std::mem::take(shown)
+        });
+    }
+
+    /// A texture of `pixels`, or `None` if they are more than the device's textures may hold.
+    fn upload(
+        &mut self,
+        label: &str,
+        pixels: &Pixmap,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<TextureId> {
+        let (width, height) = (u32::from(pixels.width()), u32::from(pixels.height()));
         let limit = device.limits().max_texture_dimension_2d;
-        if image.width() > limit || image.height() > limit {
+        if width == 0 || height == 0 || width > limit || height > limit {
             return None;
         }
-        let size = wgpu::Extent3d { width: image.width(), height: image.height(), depth_or_array_layers: 1 };
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(asset),
+            label: Some(label),
             size,
             mip_level_count: 1,
             sample_count: 1,
@@ -146,14 +197,12 @@ impl Textures {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let layout =
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(image.width() * 4), rows_per_image: None };
-        queue.write_texture(texture.as_image_copy(), image.pixels.data_as_u8_slice(), layout, size);
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+        queue.write_texture(texture.as_image_copy(), pixels.data_as_u8_slice(), layout, size);
 
         let id = TextureId(self.next);
         self.next += 1;
         self.bindings.insert(id, texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        self.uploaded.insert(asset.to_owned(), Uploaded { pixels: image.pixels.clone(), id });
         Some(id)
     }
 }
@@ -176,5 +225,15 @@ impl Canvas for GpuCanvas<'_> {
         let transparent = image.pixels.may_have_transparency();
         let source = ImageSource::external_texture(id, TextureRegion::Full, transparent);
         Some((source, image.width().into(), image.height().into()))
+    }
+
+    fn takes_pictures(&self) -> bool {
+        true
+    }
+
+    fn picture(&mut self, of: Picture, png: &[u8]) -> Option<(ImageSource, f64, f64)> {
+        let pictured = self.textures.picture(of, png, self.device, self.queue)?;
+        let source = ImageSource::external_texture(pictured.id, TextureRegion::Full, pictured.transparent);
+        Some((source, pictured.width.into(), pictured.height.into()))
     }
 }
