@@ -1329,6 +1329,7 @@ pub fn router(app: Arc<App>) -> Router {
     let routes =
         routes.merge(crate::dictionaries::routes()).merge(crate::export::routes()).merge(crate::fonts::routes());
     let routes = routes.merge(crate::lookup::routes());
+    let routes = routes.merge(crate::assistant::routes());
     let routes = routes.merge(crate::auth::routes()).merge(crate::pages::routes());
     // Around every route, and around the answer where there is none.
     let routes = match app.config.server.log {

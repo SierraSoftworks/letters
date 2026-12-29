@@ -6,6 +6,7 @@ use crate::Passage;
 
 /// A passage the author asks for, to go into the document as the assistant's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Prompt {
     /// The document, one after the other as it reads, without what the answer takes the place of.
     pub passages: Vec<Passage>,
@@ -17,6 +18,7 @@ pub struct Prompt {
 
 /// A passage the assistant wrote.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Piece {
     /// The passage, in Markdown. A picture in it names one of `pictures`.
     pub text: String,
@@ -27,8 +29,11 @@ pub struct Piece {
 
 /// A picture that comes with a passage, as a file.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Picture {
     pub name: String,
+    /// Megabytes, which go beside the rest and not as text in it.
+    #[cfg_attr(feature = "wire", serde(skip))]
     pub bytes: Vec<u8>,
     /// How many of its pixels are shown as one.
     pub scale: f32,

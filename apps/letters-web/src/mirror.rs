@@ -81,8 +81,11 @@ impl Mirror {
             // Reachable by assistive technology, and never by Tab: the keyboard stays with the hidden input.
             set("tabindex", "-1".into());
         }
-        if let Some(label) = node.label() {
-            set("aria-label", label.into());
+        match node.label() {
+            // A paragraph cannot be named on a page, so what it is called is what it says.
+            Some(label) if tag == "p" => item.text = label.into(),
+            Some(label) => set("aria-label", label.into()),
+            None => {}
         }
         if let Some(description) = node.description() {
             set("aria-description", description.into());
@@ -188,7 +191,7 @@ fn element(node: &Node) -> (&'static str, Option<&'static str>) {
         Role::ListItem => role("listitem"),
         Role::List => role("list"),
         Role::Note => role("note"),
-        Role::TextInput => role("textbox"),
+        Role::TextInput | Role::PasswordInput => role("textbox"),
         Role::Toolbar => role("toolbar"),
         Role::Navigation => role("navigation"),
         Role::Complementary => role("complementary"),

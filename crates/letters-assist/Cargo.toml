@@ -14,6 +14,8 @@ workspace = true
 [features]
 # The services themselves. For the shell that makes the calls: the window needs only the words.
 services = ["dep:anthropic", "dep:base64", "dep:serde", "dep:serde_json", "dep:image", "dep:letters-fonts", "dep:letters-render", "dep:pulldown-cmark", "dep:resvg", "dep:skrifa"]
+# The words as JSON, for a shell whose services are in a module of their own.
+wire = ["dep:serde"]
 
 [dependencies]
 anthropic = { workspace = true, optional = true }

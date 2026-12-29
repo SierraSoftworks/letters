@@ -57,9 +57,7 @@ pub fn read(text: &str) -> Settings {
         name: said("writer", "name"),
         language: said("writer", "language"),
         assistant: file.get("assistant").and_then(|table| table.get("enabled")?.as_bool()) == Some(true),
-        service: said("assistant", "service")
-            .and_then(|named| Provider::ALL.into_iter().find(|service| name(*service) == Some(&named)))
-            .unwrap_or_default(),
+        service: said("assistant", "service").and_then(|named| Provider::of(&named)).unwrap_or_default(),
         address: said("assistant", "address"),
         model: said("assistant", "model"),
     }
@@ -80,6 +78,8 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         PageWidth::Wide => Some("wide".to_owned()),
         PageWidth::Full => Some("full".to_owned()),
     };
+    // A file that names no service means Claude.
+    let other = Some(settings.service).filter(|service| *service != Provider::Anthropic);
     let keys = [
         ("appearance", "theme", theme.map(value)),
         ("appearance", "accent", accent.map(value)),
@@ -89,7 +89,7 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         ("writer", "name", settings.name.clone().map(value)),
         ("writer", "language", settings.language.clone().map(value)),
         ("assistant", "enabled", settings.assistant.then(|| value(true))),
-        ("assistant", "service", name(settings.service).map(value)),
+        ("assistant", "service", other.map(|service| value(service.id()))),
         ("assistant", "address", settings.address.clone().map(value)),
         ("assistant", "model", settings.model.clone().map(value)),
     ];
@@ -107,17 +107,6 @@ pub fn written(text: &str, settings: &Settings) -> Result<String, TomlError> {
         }
     }
     Ok(file.to_string())
-}
-
-/// What the file calls a service. `None` for the one that is asked where it names none.
-fn name(service: Provider) -> Option<&'static str> {
-    match service {
-        Provider::Anthropic => None,
-        Provider::OpenRouter => Some("openrouter"),
-        Provider::OpenAi => Some("openai"),
-        Provider::LmStudio => Some("lmstudio"),
-        Provider::Other => Some("other"),
-    }
 }
 
 /// A zoom in percent that is one, and not the page's own size, which is nothing set.

@@ -43,12 +43,16 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Claude at `address`, asked with `key`. The shell lends the connection and the clock.
+    /// Claude at `address`, asked with `key`. The shell lends the connection and the clock. Without a key the
+    /// requests go as they are, to a server that adds one.
     ///
     /// Fails if the key cannot be sent, as one with a line break in it cannot.
     pub fn new(key: &str, address: &str, http: impl HttpClient, sleep: impl AsyncSleep) -> Result<Self, Trouble> {
-        let client = ClientBuilder::new()
-            .api_key(key)
+        let client = match key {
+            "" => ClientBuilder::new().without_auth(),
+            key => ClientBuilder::new().api_key(key),
+        };
+        let client = client
             .base_url(address)
             .http_client(http)
             .async_sleep(sleep)

@@ -2,13 +2,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { ready } from "./page.js";
-
-/** Clicks the control with this name and role where the canvas draws it. */
-const click = async (page, name, role = "button") => {
-  const box = await page.getByRole(role, { name, exact: true }).first().boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-};
+import { click, ready } from "./page.js";
 
 const kept = (page) =>
   page.evaluate(() => Object.fromEntries(["theme", "accent", "name", "language"].map((key) => [key, localStorage.getItem(`letters.${key}`)])));

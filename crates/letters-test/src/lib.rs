@@ -64,7 +64,7 @@ pub fn assistant() -> Assistant {
     let model = |id: &str, name: &str, usual| Model { id: id.into(), name: name.into(), usual };
     let models =
         vec![model("claude-opus-5-6", "Claude Opus 5.6", false), model("claude-sonnet-5-6", "Claude Sonnet 5.6", true)];
-    Assistant { connected: true, key: Some("4Zwk".into()), models, able: Some(Ok(Able::ALL)) }
+    Assistant { connected: true, key: Some("4Zwk".into()), models, able: Some(Ok(Able::ALL)), server: None }
 }
 
 /// A control as assistive technology sees it.

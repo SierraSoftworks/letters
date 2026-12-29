@@ -47,7 +47,7 @@ enabled = false
 
 ## Writing assistant
 
-Off until you turn it on, in the desktop app. The document's history signs what it wrote with the name of the
+Off until you turn it on, on each device. The document's history signs what it wrote with the name of the
 model, such as Claude, and what it wrote can be taken out again.
 
 - **Ask.** Select a passage and press Ask. A wording it offers goes in only when you choose it.
@@ -66,6 +66,9 @@ model, such as Claude, and what it wrote can be taken out again.
 - **What a model can do.** Outside Anthropic a model is first tried with one small edit of a sample text. One
   that cannot use tools only answers about a passage, and one that gets the edit wrong has every change
   approved by you. The drawings, charts and pictures it can make are listed in Settings.
+- **In the browser.** The assistant is there on a page of a Letters server, for whoever is signed in to it. The
+  server seals your key in a cookie that only it can open, and passes on what you ask. OpenRouter opens in a new
+  tab. Models on your own computer are only for the desktop app.
 - **What is sent.** Your question, with the passage and the section around it, or for a chat or a block what
   the model looks up in the document. Nothing is sent before you ask, and your comments and the history never
   are. In a document with a password it stays off until you turn it on there. The owner of a server can turn

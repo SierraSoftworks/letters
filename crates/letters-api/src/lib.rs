@@ -8,6 +8,7 @@
 //!   ready to edit.
 //! - [`Query`] finds entries by what a person types, the same on the server and in a shell.
 //! - [`Shares`], [`Link`] and [`Access`] are who else reaches a document, and who did.
+//! - [`AssistantKeys`] are the AI services that a browser's writing assistant has a key for.
 //! - [`Error`] is every refusal: a [`Code`] to act on and a sentence to show.
 //!
 //! Bodies are JSON. A reader ignores a field it does not know, and a field that says nothing is left out,
@@ -15,6 +16,7 @@
 //! the RFC 3339 text its manifest holds. A document's own parts (`document.json`, `style.json`,
 //! `notes.json`) travel as the JSON they are, unread here.
 
+mod assistant;
 mod documents;
 mod error;
 pub mod paths;
@@ -22,6 +24,7 @@ mod search;
 mod session;
 mod sharing;
 
+pub use assistant::{AssistantKey, AssistantKeys};
 pub use documents::{
     Entry, EntryKind, Export, Fetch, KEY_HEADER, Listing, Move, NewDocument, NewFolder, Opened, Preview, Protect,
     Rename, Seen, Space, SpaceKind, Tag, Trashed, Trust, Unlock,

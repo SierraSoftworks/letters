@@ -109,11 +109,11 @@ pub enum Request {
     /// other window.
     UsageReports(bool),
     /// Connect the writing assistant with the service of `Window::settings`. Sign the person in to OpenRouter
-    /// through the system's browser. Try the others with `key`, which may be empty where the service runs on
-    /// this computer, and [`Provider::Other`] at this `address`, which is as it was typed. Keep the key in the
-    /// system's keychain and nowhere else, and the address in the settings. Answer with
-    /// `Window::set_assistant`, or with `Window::refuse_assistant` when it does not work, and then try what the
-    /// model can do.
+    /// through the system's browser, or in another tab. Try the others with `key`, which may be empty where the
+    /// service runs on this computer, and [`Provider::Other`] at this `address`, which is as it was typed. Keep
+    /// the key in the system's keychain, or have the server behind a page seal it, and the address in the
+    /// settings. Answer with `Window::set_assistant`, or with `Window::refuse_assistant` when it does not work,
+    /// and then try what the model can do.
     ///
     /// [`Provider::Other`]: letters_assist::Provider::Other
     ConnectAssistant {

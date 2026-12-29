@@ -32,7 +32,10 @@ letters-lookup.workspace = true
 letters-trust.workspace = true
 # What the server behind a page says, and where it is asked.
 letters-api.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# What the writing assistant is asked, handed as JSON to the module that asks it.
+letters-assist = { workspace = true, features = ["wire"] }
 # The document's line to its server: what to send over the page's socket, and what to merge.
 letters-sync.workspace = true
 # Wipes a protected document's key when the page lets go of it.
@@ -43,6 +46,8 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
+  "AbortController",
+  "AbortSignal",
   "Blob",
   "BinaryType",
   "BlobPropertyBag",
@@ -84,6 +89,7 @@ web-sys = { workspace = true, features = [
   "RequestInit",
   "Response",
   "Storage",
+  "StorageEvent",
   "Url",
   "UrlSearchParams",
   "WebSocket",
@@ -105,6 +111,11 @@ letters-convert.workspace = true
 name = "export"
 crate-type = ["cdylib"]
 
+# So are the AI services, for the person who switches the writing assistant on.
+[[example]]
+name = "assist"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 letters-format.workspace = true
 letters-test.workspace = true
@@ -112,6 +123,9 @@ zip.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 letters-convert.workspace = true
+letters-assist = { workspace = true, features = ["services"] }
+# Its connection and clock in a browser are `fetch` and `setTimeout`.
+anthropic = { workspace = true, features = ["reqwest"] }
 
 # The `server` example runs the server itself behind the page. Nothing of it is built for the browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

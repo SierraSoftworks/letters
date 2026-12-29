@@ -64,6 +64,31 @@ pub fn look_up_matches(typed: &str) -> String {
     format!("{LOOK_UP}/en/matches/{}", segment(typed))
 }
 
+/// `GET`: the [`AssistantKeys`](crate::AssistantKeys) this browser holds for the person signed in. This and
+/// every address under it is forbidden where the server's owner ruled the writing assistant out.
+///
+/// The server keeps no key. It seals each in a cookie of the browser that brought it, which no script can
+/// read and only the server can open, for that person alone.
+pub const ASSISTANT: &str = "/api/v1/assistant";
+
+/// `PUT` an [`AssistantKey`](crate::AssistantKey): seals the person's key for the AI service `service` in a
+/// cookie. `DELETE`: takes the cookie away.
+pub fn assistant_key(service: &str) -> String {
+    format!("{ASSISTANT}/{}/key", segment(service))
+}
+
+/// What stands for the address of the AI service `service`: a request to an address under this one goes to the
+/// same place at the service, with the person's key, and its answer comes back as it is. Only what the
+/// assistant asks of a service goes through.
+pub fn assistant(service: &str) -> String {
+    format!("{ASSISTANT}/{}", segment(service))
+}
+
+/// `GET`: sends a browser to OpenRouter, where the person may let Letters have a key of theirs. They come back
+/// to [`OPENROUTER_BACK_PAGE`], which seals it as [`assistant_key`] does.
+pub const OPENROUTER_PAGE: &str = "/auth/openrouter";
+pub const OPENROUTER_BACK_PAGE: &str = "/auth/openrouter/back";
+
 /// `GET`: the families of the Google Fonts library a writer can choose, as `letters_fonts::library` reads
 /// them: a line each of the name, the weights and whether it has italics, apart by tabs.
 pub const FONTS: &str = "/api/v1/fonts";

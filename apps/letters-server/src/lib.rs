@@ -18,6 +18,8 @@
 //! - [`export`] writes a document as a PDF, a Word file, Markdown or a web page, for a browser to keep.
 //! - [`seen`] is where each person read a document up to.
 //! - [`rooms`] are the documents that are open now, and [`socket`] is each device's line to one.
+//! - [`assistant`] passes on what the writing assistant of a browser asks an AI service, with the person's own
+//!   key.
 //! - [`logs`] is what the server says of itself, on its standard error.
 //! - [`pages`] are the server's own pages for a browser: the documents a person reaches, one to read, and
 //!   one in the editor, which is compiled in when the server is built with it.
@@ -27,6 +29,7 @@
 
 pub mod access;
 pub mod api;
+pub mod assistant;
 pub mod auth;
 pub mod config;
 pub mod dictionaries;
@@ -91,6 +94,7 @@ pub struct App {
     /// The browser's editor, when the server was built with one. Without it a browser reads.
     pub editor: Option<Editor>,
     pub fetches: Fetches,
+    pub assistant: assistant::Line,
     /// Where a face of the Google Fonts library is fetched.
     pub fonts: fonts::Fetch,
     /// What following share links has cost each address of late.
@@ -123,6 +127,7 @@ impl App {
             keys: keys::Keys::default(),
             editor,
             fetches,
+            assistant: assistant::Line::default(),
             fonts: fonts::web(),
             doors,
             log,

@@ -55,7 +55,7 @@ Each `[[space]]` is a folder of documents. There must be at least one.
 | Key | Default | Says |
 | --- | --- | --- |
 | `links.enabled` | `false` | Whether documents can be shared by link. See "Share links" in the Tailscale guide. |
-| `assistant.enabled` | `true` | Whether the apps may offer their writing assistant in documents kept here. Off, they show nothing of it in them. |
+| `assistant.enabled` | `true` | Whether the apps may offer their writing assistant in documents kept here. Off, they show nothing of it in them, and the server passes nothing on to an AI service. See "Writing assistant". |
 | `trust.sources` | `[]` | Where the server may fetch pictures and link previews from, for everyone. |
 | `telemetry.enabled` | `true` | Whether a release build reports that it runs and which features are used. Nothing of a document, a person or an address is sent. `DO_NOT_TRACK=1` in the environment turns it off too. |
 
@@ -118,6 +118,17 @@ These are fixed in the program. Only `auth.session_days` is a setting.
 - **Access log.** A row is kept 365 days. The same thing by the same reader within 5 minutes is one row.
 - **Exports.** The server writes two at a time as PDF, Word, Markdown or a web page, and the rest wait
   their turn. A link's visit is written 5 a minute.
+
+### Writing assistant
+
+A page in the browser asks AI services through the server. The desktop app asks them itself.
+
+- **Keys.** Each person adds a key of their own, which the server seals in a cookie of their browser and keeps
+  nowhere else. Losing the state directory loses what opens them, and everyone adds theirs again.
+- **What goes out.** Requests to `api.anthropic.com`, `openrouter.ai` and `api.openai.com` over `https`, for
+  people who are signed in. Nothing of a request or an answer is logged or kept.
+- **Limits.** 48 requests at a time, 6 for one person. An answer may take 5 minutes, so a proxy in front must
+  wait that long.
 
 ### What the owner cleans
 
