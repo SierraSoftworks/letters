@@ -36,3 +36,8 @@ objc2-foundation.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+# Its own main, since AppKit's views are only for the main thread, which the test harness keeps.
+[[test]]
+name = "inserted"
+harness = false

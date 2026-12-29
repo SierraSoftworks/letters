@@ -126,6 +126,8 @@ pub enum Event {
     Copied(WindowId, PathBuf, Result<Option<String>, copies::Refused>),
     /// Faces of the system were found for characters a window showed without a glyph.
     Faces(WindowId, Vec<Font>),
+    /// The system put text in a window with no key press, as for a character picked in macOS's viewer.
+    Inserted(WindowId, String),
     /// The families a writer can choose a font from have been listed.
     Families(Vec<FontOffer>),
     /// The faces of the fonts a window's document names were looked for.
@@ -2791,6 +2793,10 @@ impl App {
         let access = accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone());
         let presenter = Presenter::new(window.clone())?;
         window.set_ime_allowed(true);
+        // A character picked in macOS's viewer, or handed over by another picker, comes with no key press,
+        // and winit tells of none.
+        let (proxy, id) = (self.proxy.clone(), window.id());
+        letters_frame::hear_inserted_text(&window, move |text| drop(proxy.send_event(Event::Inserted(id, text))));
         self.mark("window created");
 
         let replica = ReplicaId::new(&self.platform.new_id());
@@ -5741,6 +5747,12 @@ impl ApplicationHandler<Event> for App {
                 if window.view.add_fallback_fonts(faces) {
                     window.sync(now);
                 }
+            }
+            Event::Inserted(id, text) => {
+                let Some(window) = self.windows.get_mut(&id) else { return };
+                window.view.input(InputEvent::Insert(text), &mut self.platform);
+                window.access_stale = true;
+                window.sync(now);
             }
             Event::Families(offers) => {
                 self.families = offers;
