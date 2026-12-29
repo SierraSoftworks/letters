@@ -690,14 +690,15 @@ fn a_journal_with_an_edit_that_does_not_stand_is_set_aside_and_its_document_open
     // Nobody opens the document. The server that starts next takes what stands to the file by itself.
     let served = Served::start(&scratch.0, "state");
     until("the file holds what stands", &mut [], |_| file_says(&file).contains("Kept."));
+    // The journal is moved once the file is safe, and the log tells of it last.
+    let told_of = |line: &String| line.contains(&id) && line.contains("warn");
+    until("the log names the document", &mut [], |_| served.log.lock().unwrap().iter().any(told_of));
     let aside: Vec<String> =
         scratch.names("state/rooms").into_iter().filter(|name| name.ends_with(".journal")).collect();
     let [aside] = &aside[..] else { panic!("the journal lies in rooms/ as one file: {aside:?}") };
     assert!(!is_journal(aside), "under a name that no journal is read by");
     assert_eq!(std::fs::read(rooms.join(aside)).unwrap(), found, "as it was found");
-    let log = served.log.lock().unwrap().join("\n");
-    let told = log.lines().find(|line| line.contains(&id) && line.contains("warn"));
-    let told = told.unwrap_or_else(|| panic!("the log names the document:\n{log}"));
+    let told = served.log.lock().unwrap().iter().find(|line| told_of(line)).cloned().unwrap_or_default();
     assert!(told.contains("1 of its 2 edits") && told.contains("1 left out") && told.contains(aside), "{told}");
 
     // The document opens for whoever had it open, with the sign-in they had.
