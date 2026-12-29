@@ -68,6 +68,8 @@ pub(crate) enum Act {
     Chat,
     /// Opens the search that looks a word up, on the selected word when there is one.
     LookUp,
+    /// Asks the writing assistant to write a passage where the caret is.
+    Prompt,
     /// Opens the note after the one that is open, or the one before it. With none open, the nearest to
     /// the caret that way.
     Note {
@@ -197,7 +199,7 @@ const fn callout(name: &'static str, also: &'static str, edit: CalloutEdit) -> E
 
 /// Every command, in the order the palette lists them: what belongs to the thing the caret is on comes
 /// first. Names are told apart by the list, so no two are the same.
-pub(crate) static ENTRIES: [Entry; 117] = [
+pub(crate) static ENTRIES: [Entry; 118] = [
     entry("Conflict", "Keep this version", "choose page later settle resolve", Act::Review(Reviewing::Keep)),
     entry("Conflict", "Use the other version", "choose held back earlier trade swap", Act::Review(Reviewing::Use)),
     entry("Conflict", "Close conflict", "leave undecided later", Act::Review(Reviewing::Close)),
@@ -266,6 +268,7 @@ pub(crate) static ENTRIES: [Entry; 117] = [
     run("Insert", "Divider", "rule line separator", Command::SetBlock(BlockKind::Divider)),
     run("Insert", "Table of contents", "toc headings outline", Command::InsertContents),
     entry("Insert", "Link preview", "card bookmark website page", Act::Preview),
+    entry("Insert", "AI", "assistant claude prompt generate write drawing chart", Act::Prompt),
     run("Edit", "Undo", "", Command::Undo),
     run("Edit", "Redo", "", Command::Redo),
     run("Edit", "Cut", "", Command::Cut),
@@ -596,7 +599,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::insert::{OFFERS, Put};
+    use crate::insert::{AI, OFFERS, Put};
 
     fn names(typed: &str) -> Vec<&'static str> {
         let mut commands = Commands::default();
@@ -640,13 +643,14 @@ mod tests {
 
     #[test]
     fn what_the_insert_menu_offers_the_palette_offers_too() {
-        for offer in &OFFERS {
+        for offer in OFFERS.iter().chain([&AI]) {
             let act = match &offer.put {
                 Put::Kind(kind) => Act::Run(Command::SetBlock(kind.clone())),
                 Put::Table => Act::Run(Command::InsertTable { rows: 3, columns: 3 }),
                 Put::Pictures => Act::Pictures,
                 Put::Contents => Act::Run(Command::InsertContents),
                 Put::Preview => Act::Preview,
+                Put::Prompt => Act::Prompt,
             };
             assert!(ENTRIES.iter().any(|entry| entry.act == act), "{:?} is a command", offer.name);
         }

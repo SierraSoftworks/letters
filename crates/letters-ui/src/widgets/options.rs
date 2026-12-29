@@ -9,7 +9,7 @@ use crate::element::Element;
 use crate::style::{Align, Edges, Look};
 use crate::text::TextStyle;
 use crate::theme::accent;
-use crate::tokens;
+use crate::tokens::{self, Color as Ink};
 
 /// The least height of a choice's row.
 pub(crate) const ROW: f32 = 28.0;
@@ -19,12 +19,13 @@ pub struct Choice<M> {
     style: TextStyle,
     lead: Option<Box<Element<M>>>,
     aside: Option<(String, TextStyle)>,
+    tint: Option<Ink>,
     on_take: Option<M>,
 }
 
 impl<M> Choice<M> {
     pub fn new(label: impl Into<String>) -> Self {
-        Self { label: label.into(), style: TextStyle::control(), lead: None, aside: None, on_take: None }
+        Self { label: label.into(), style: TextStyle::control(), lead: None, aside: None, tint: None, on_take: None }
     }
 
     /// The style the label is set in.
@@ -42,6 +43,12 @@ impl<M> Choice<M> {
     /// Quiet text at the end of the row, which assistive technology reads as the choice's description.
     pub fn aside(mut self, aside: impl Into<String>, style: TextStyle) -> Self {
         self.aside = Some((aside.into(), style));
+        self
+    }
+
+    /// The ground of the choice while it is picked, for one with a colour of its own.
+    pub fn tint(mut self, tint: Ink) -> Self {
+        self.tint = Some(tint);
         self
     }
 
@@ -161,5 +168,5 @@ fn row<M>(choice: Choice<M>, picked: bool) -> Element<M> {
     if let Some(message) = choice.on_take {
         row = row.on_click(message);
     }
-    if picked { row.bg(accent().soft) } else { row }
+    if picked { row.bg(choice.tint.unwrap_or(accent().soft)) } else { row }
 }

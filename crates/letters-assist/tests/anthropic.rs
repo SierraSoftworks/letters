@@ -3,7 +3,9 @@
 use anthropic::transport::TransportError;
 use anthropic::transport::mock::{InstantSleep, MockHttpClient};
 use letters_assist::anthropic::{ADDRESS, Claude};
-use letters_assist::{Answer, Asked, LONGEST_PASSAGE, Passage, Read, Reply, Said, Service, Talk, Trouble, Turn, usual};
+use letters_assist::{
+    Answer, Asked, LONGEST_PASSAGE, Passage, Piece, Prompt, Read, Reply, Said, Service, Talk, Trouble, Turn, usual,
+};
 use pollster::block_on;
 use serde_json::{Value, json};
 
@@ -347,4 +349,164 @@ fn what_a_model_began_before_another_took_over_is_let_go() {
     assert!(reply.changes.is_empty());
     let sent = anthropic.last_request().json()["messages"][1]["content"].to_string();
     assert!(sent.contains("fallback") && !sent.contains("# No"), "{sent}");
+}
+
+/// Asks for a passage after the second one of the harbour's document.
+fn passage(anthropic: &MockHttpClient, said: &str) -> Result<Piece, Trouble> {
+    let prompt = Prompt { passages: talk("").passages, after: 2, said: said.into() };
+    block_on(claude(anthropic).write(Some("claude-sonnet-9"), &prompt, &|| false))
+}
+
+fn writes(text: &str) -> (&'static str, Value) {
+    ("write", json!({ "text": text }))
+}
+
+fn draws(inner: &str) -> (&'static str, Value) {
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100">{inner}</svg>"#);
+    ("draw", json!({ "svg": svg }))
+}
+
+/// A reply in which code ran and saved these files, and which calls these tools.
+fn ran(files: &[&str], calls: &[(&str, Value)]) -> String {
+    let mut said: Value = serde_json::from_str(&step("", calls)).unwrap();
+    let files: Vec<_> = files.iter().map(|id| json!({ "type": "bash_code_execution_output", "file_id": id })).collect();
+    let result = json!({
+        "type": "bash_code_execution_result", "content": files, "return_code": 0, "stderr": "", "stdout": "",
+    });
+    let run = [
+        json!({ "type": "server_tool_use", "id": "srv_1", "name": "bash_code_execution", "input": {} }),
+        json!({ "type": "bash_code_execution_tool_result", "tool_use_id": "srv_1", "content": result }),
+    ];
+    said["content"].as_array_mut().unwrap().splice(1..1, run);
+    said["container"] = json!({ "id": "container_1", "expires_at": "2027-03-01T00:00:00Z", "skills": null });
+    said.to_string()
+}
+
+fn file(id: &str, name: &str, kind: &str) -> String {
+    json!({
+        "type": "file", "id": id, "filename": name, "mime_type": kind, "size_bytes": 4, "downloadable": true,
+        "created_at": "2027-03-01T00:00:00Z", "expires_at": null,
+    })
+    .to_string()
+}
+
+fn deleted(id: &str) -> String {
+    json!({ "type": "file_deleted", "id": id }).to_string()
+}
+
+/// The files that Anthropic was asked to delete.
+fn deletions(anthropic: &MockHttpClient) -> Vec<String> {
+    let sent = anthropic.requests();
+    let deleted = sent.iter().filter(|sent| sent.method == "DELETE");
+    deleted.map(|sent| sent.uri.path().rsplit('/').next().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_passage_is_written_from_the_document_with_drawings() {
+    let anthropic = MockHttpClient::new();
+    anthropic.push_json(200, step("Let me look.", &[("read", json!({ "first": 1, "last": 9 }))]));
+    anthropic.push_json(200, step("", &[draws("<circle/>"), draws("<script/>")]));
+    let text = "The day:\n\n![The day](drawing-1.png \"Tides\")";
+    anthropic.push_json(200, step("", &[writes(text)]));
+
+    let piece = passage(&anthropic, "A timeline of the day").unwrap();
+
+    assert_eq!((piece.text.as_str(), piece.model.as_str()), (text, "claude-sonnet-9"));
+    let [picture] = piece.pictures.as_slice() else { panic!("{piece:?}") };
+    assert_eq!((picture.name.as_str(), picture.scale), ("drawing-1.png", 2.0));
+    assert!(picture.bytes.starts_with(b"\x89PNG"));
+
+    let first = anthropic.requests()[0].json()["messages"].to_string();
+    assert!(first.contains("A timeline of the day") && first.contains("after passage 2"), "{first}");
+    assert!(!first.contains("came in late"), "the document is not told before it is read: {first}");
+    let [drawn, refused] = &answers(&anthropic)[..] else { panic!() };
+    assert!(!drawn.0 && drawn.1.contains("image/png"), "the drawing is shown to whoever drew it");
+    assert!(refused.0 && refused.1.contains("script"), "{refused:?}");
+}
+
+#[test]
+fn a_chart_is_fetched_and_no_file_is_left_behind() {
+    let anthropic = MockHttpClient::new();
+    anthropic
+        .push_json(200, ran(&["file_old", "file_data"], &[("outline", json!({}))]))
+        .push_json(200, ran(&["file_new"], &[writes("![Tides](tides.png)")]))
+        .push_json(200, file("file_new", "tides.png", "image/png"))
+        .push_response(anthropic::transport::http::Response::new("tide"))
+        .push_json(200, file("file_data", "tides.csv", "text/csv"))
+        .push_json(200, file("file_old", "tides.png", "image/png"));
+    for id in ["file_old", "file_data", "file_new"] {
+        anthropic.push_json(200, deleted(id));
+    }
+
+    let piece = passage(&anthropic, "A chart of the tides").unwrap();
+
+    let [picture] = piece.pictures.as_slice() else { panic!("{piece:?}") };
+    assert_eq!((picture.name.as_str(), picture.bytes.as_slice()), ("tides.png", &b"tide"[..]), "the last one saved");
+    assert_eq!(anthropic.requests()[1].json()["container"], "container_1", "the code goes on where it was");
+    assert_eq!(deletions(&anthropic), ["file_old", "file_data", "file_new"]);
+}
+
+#[test]
+fn files_are_deleted_when_no_passage_comes_of_them() {
+    let failed = [
+        ("it will not answer", 200, reply("refusal", ""), Trouble::Declined),
+        ("the key's account ran dry", 402, refusal("billing_error", None), Trouble::Credit),
+    ];
+    for (what, status, then, why) in failed {
+        let anthropic = MockHttpClient::new();
+        anthropic.push_json(200, ran(&["file_1"], &[("outline", json!({}))]));
+        anthropic.push_json(status, then).push_json(200, deleted("file_1"));
+        assert_eq!(passage(&anthropic, "A chart"), Err(why), "{what}");
+        assert_eq!(deletions(&anthropic), ["file_1"], "{what}");
+    }
+
+    let anthropic = MockHttpClient::new();
+    anthropic.push_json(200, ran(&["file_1"], &[("outline", json!({}))])).push_json(200, deleted("file_1"));
+    let stopped = || !anthropic.requests().is_empty();
+    let prompt = Prompt { said: "A chart".into(), ..Prompt::default() };
+    let piece = block_on(claude(&anthropic).write(Some("claude-sonnet-9"), &prompt, &stopped));
+    assert_eq!(piece, Err(Trouble::Stopped));
+    assert_eq!(deletions(&anthropic), ["file_1"], "stopped");
+}
+
+#[test]
+fn a_passage_that_cannot_be_used_is_answered_with_why() {
+    let cases = [
+        ("a picture there is none of", writes("![Boats](boats.png)")),
+        ("a picture elsewhere", writes("![Boats](https://example.com/boats.png)")),
+        ("nothing", writes(" ")),
+        ("a form that is not the tool's", ("write", json!({}))),
+    ];
+    for (what, call) in cases {
+        let anthropic = MockHttpClient::new();
+        anthropic.push_json(200, step("", &[call])).push_json(200, step("", &[writes("Boats.")]));
+
+        let piece = passage(&anthropic, "The boats").unwrap();
+
+        assert!(answers(&anthropic)[0].0, "{what}");
+        assert_eq!(piece.text, "Boats.", "{what}");
+    }
+}
+
+#[test]
+fn a_passage_said_and_not_handed_over_is_asked_for_once_more() {
+    let anthropic = MockHttpClient::new();
+    anthropic.push_json(200, step("Boats.", &[])).push_json(200, step("", &[writes("Boats.")]));
+    assert_eq!(passage(&anthropic, "The boats").unwrap().text, "Boats.");
+
+    let anthropic = MockHttpClient::new();
+    anthropic.push_json(200, step("Boats.", &[])).push_json(200, step("Boats.", &[]));
+    assert_eq!(passage(&anthropic, "The boats"), Err(Trouble::Failed));
+}
+
+#[test]
+fn a_key_that_may_not_run_code_still_gets_its_passage() {
+    let anthropic = MockHttpClient::new();
+    anthropic.push_json(403, refusal("permission_error", None)).push_json(200, step("", &[writes("Boats.")]));
+
+    assert_eq!(passage(&anthropic, "The boats").unwrap().text, "Boats.");
+
+    let codes = |sent: Value| sent["tools"].to_string().contains("code_execution");
+    let sent: Vec<bool> = anthropic.requests().iter().map(|sent| codes(sent.json())).collect();
+    assert_eq!(sent, [true, false]);
 }

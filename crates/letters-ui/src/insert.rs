@@ -6,6 +6,7 @@
 use letters_editor::Editor;
 use letters_model::{BlockId, BlockKind, ListKind, Tone};
 
+use crate::asking::{INK, SOFT};
 use crate::element::Element;
 use crate::icon::{self, Icon};
 use crate::style::Edges;
@@ -39,6 +40,8 @@ pub(crate) enum Put {
     Contents,
     /// Asks for the address of a link preview to put in the line's place.
     Preview,
+    /// Asks what the assistant is to write in the line's place.
+    Prompt,
 }
 
 /// Something the menu puts on the line.
@@ -81,12 +84,19 @@ pub(crate) static OFFERS: [Offer; 15] = [
     offer("Elements", "Link preview", icon::LINK, "", Put::Preview),
 ];
 
+/// What an author who uses the assistant is offered beside those.
+pub(crate) static AI: Offer = offer("Elements", "AI", icon::SPARKLE, "From a prompt", Put::Prompt);
+
 /// The offers that match what is typed after the slash: those with a word that begins with it, in the
-/// menu's order. All of them when nothing is typed yet.
-pub(crate) fn matching(typed: &str) -> Vec<&'static Offer> {
+/// menu's order. All of them when nothing is typed yet. `assists` says whether the assistant's is among them.
+fn matching(typed: &str, assists: bool) -> Vec<&'static Offer> {
     let typed = typed.to_lowercase();
     let begins = |word: &str| word.to_lowercase().starts_with(&typed);
-    OFFERS.iter().filter(|offer| begins(offer.name) || offer.name.split(' ').any(begins)).collect()
+    OFFERS
+        .iter()
+        .chain(assists.then_some(&AI))
+        .filter(|offer| begins(offer.name) || offer.name.split(' ').any(begins))
+        .collect()
 }
 
 /// The menu's own state: the line it is open on, and which offer is picked.
@@ -128,10 +138,12 @@ impl Insert {
     }
 
     /// The offers the menu shows, and how much of its line was typed to find them. `None` while it is put
-    /// away or nothing matches.
-    pub fn offers(&self, editor: &Editor) -> Option<(BlockId, usize, Vec<&'static Offer>)> {
+    /// away or nothing matches. `assists` says whether the author may ask the assistant for something now.
+    pub fn offers(&self, editor: &Editor, assists: bool) -> Option<(BlockId, usize, Vec<&'static Offer>)> {
         let (line, text) = Self::slashed(editor).filter(|(line, _)| Some(*line) == self.line.as_ref())?;
-        let offers = matching(&text[1..]);
+        // What the assistant writes is a block at the top of the document.
+        let assists = assists && editor.doc().blocks.iter().any(|block| block.id == *line);
+        let offers = matching(&text[1..], assists);
         (!offers.is_empty()).then(|| (line.clone(), text.len(), offers))
     }
 
@@ -155,11 +167,14 @@ impl Insert {
                 group = offer.group;
                 options = options.heading(group);
             }
-            let choice = Choice::new(offer.name)
-                .lead(Element::icon(offer.icon, 16.0).fg(tokens::FG_MUTED))
-                .aside(offer.shorthand, shorthand)
-                .on_take(Message::Insert(Inserting::Take(index)));
-            options = options.choice(choice);
+            let choice = Choice::new(offer.name).on_take(Message::Insert(Inserting::Take(index)));
+            let lead = Element::icon(offer.icon, 16.0);
+            options = options.choice(match offer.put {
+                Put::Prompt => {
+                    choice.lead(lead.fg(INK)).aside(offer.shorthand, shorthand.family(Family::Sans)).tint(SOFT)
+                }
+                _ => choice.lead(lead.fg(tokens::FG_MUTED)).aside(offer.shorthand, shorthand),
+            });
         }
         let list = Element::from(options).width(WIDTH).padding(Edges::all(tokens::SPACE_XS));
         Popover::new(list).flush().beside().open(true).on_close(Message::Insert(Inserting::Close))
@@ -172,7 +187,7 @@ mod tests {
 
     #[test]
     fn what_is_typed_after_the_slash_narrows_the_offers_by_the_words_of_their_names() {
-        let names = |typed: &str| matching(typed).into_iter().map(|offer| offer.name).collect::<Vec<_>>();
+        let names = |typed: &str| matching(typed, false).into_iter().map(|offer| offer.name).collect::<Vec<_>>();
         assert_eq!(names("").len(), OFFERS.len(), "a slash alone offers everything");
         // What is typed, and the offers left.
         let cases: [(&str, &[&str]); 5] = [
@@ -185,5 +200,7 @@ mod tests {
         for (typed, left) in cases {
             assert_eq!(names(typed), left, "{typed}");
         }
+        let last = |assists| matching("", assists).last().map(|offer| offer.name);
+        assert_eq!((last(false), last(true)), (Some("Link preview"), Some("AI")), "only for one who uses it");
     }
 }

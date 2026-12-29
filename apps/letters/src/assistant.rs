@@ -11,11 +11,14 @@ use std::time::Duration;
 
 use letters_assist::anthropic::transport::{AttemptOptions, Body, HttpClient, TransportError, http, sleep_fn};
 use letters_assist::anthropic::{ADDRESS, Claude};
-use letters_assist::{Answer, Asked, Model, Reply, Service, Talk, Trouble};
+use letters_assist::{Answer, Asked, Model, Piece, Prompt, Reply, Service, Talk, Trouble};
+use letters_layout::Uncovered;
+use letters_render::Font;
 use letters_ui::Assistant;
 use serde_json::json;
 use ureq::{Agent, Error, Timeout};
 
+use crate::fallback::system_fonts;
 use crate::keychain::{Keychain, Unkept};
 use crate::remembered::Remembered;
 use crate::remote::Roots;
@@ -43,7 +46,7 @@ impl Connected {
     /// The same at another `address`, for tests.
     pub fn at(address: &str, key: &str, roots: Roots) -> Result<Self, Trouble> {
         // A question waits on a thread of its own, so what is waited for may hold it.
-        let claude = Claude::new(key, address, Wire(roots), sleep_fn(async |time| thread::sleep(time)))?;
+        let claude = Claude::new(key, address, Wire(roots), sleep_fn(async |time| thread::sleep(time)))?.lent(faces);
         let ends = key.char_indices().rev().nth(SHOWN - 1).map_or("", |(at, _)| &key[at..]).to_owned();
         Ok(Self { claude, ends })
     }
@@ -64,10 +67,21 @@ impl Connected {
         pollster::block_on(self.claude.talk(model, talk, &|| stop.load(Ordering::Relaxed)))
     }
 
+    /// Writes the passage `prompt` asks for, in the same way.
+    pub fn write(&self, model: Option<&str>, prompt: &Prompt, stop: &AtomicBool) -> Result<Piece, Trouble> {
+        pollster::block_on(self.claude.write(model, prompt, &|| stop.load(Ordering::Relaxed)))
+    }
+
     /// What a window is told of it, with the `models` that are known.
     pub fn shown(&self, models: &[Model]) -> Assistant {
         Assistant { key: Some(self.ends.clone()), models: models.to_vec() }
     }
+}
+
+/// The system's faces for the characters of a drawing that no bundled font has.
+fn faces(lacking: &str) -> Vec<Font> {
+    let lacking: Vec<_> = lacking.chars().map(|ch| Uncovered { ch, emoji: false, lang: None }).collect();
+    system_fonts(&lacking).faces
 }
 
 /// The key the keychain has, if it was given one.

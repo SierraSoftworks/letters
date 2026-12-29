@@ -19,11 +19,12 @@ use letters_editor::{Key, KeyEvent, Revised};
 use letters_model::{Block, BlockId, Document, Selection};
 use letters_render::Size;
 
-use crate::asking::{self, CLAY, GROUND, INK, LINE, NAME, ON_CLAY, PRESSED, SOFT, Thinking};
+use crate::asking::{self, CLAY, GROUND, INK, LINE, NAME, SOFT, Thinking};
 use crate::comment::{Writing, Written};
 use crate::element::{Cursor, Element};
 use crate::icon::{self, Icon};
 use crate::opening;
+use crate::prompting::Prompting;
 use crate::review::{self, Reviewing, Suggested};
 use crate::revising;
 use crate::settings::{Section, Setting};
@@ -92,14 +93,16 @@ pub enum Chatting {
 }
 
 /// Which version of a change the page has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stands {
+    #[default]
     Original,
     Assistants,
     /// Neither: someone edited it.
     Otherwise,
 }
 
+#[derive(Default)]
 struct Change {
     id: u64,
     label: String,
@@ -330,8 +333,11 @@ pub(crate) struct Chats {
     listing: bool,
     /// Whether the panel was just opened, and takes the keyboard.
     fresh: bool,
-    /// The change that is open in the before and after view, by its turn and its id.
-    open: Option<(usize, u64)>,
+    /// The change that is open in the before and after view, by its turn and its id. One of no turn is
+    /// `again`.
+    open: Option<(Option<usize>, u64)>,
+    /// A passage that was written again beside the one the author has edited, while it is open there.
+    again: Option<Change>,
     /// How many questions were asked and changes made, which names each.
     asked: u64,
     made: u64,
@@ -370,11 +376,29 @@ impl Chats {
     }
 
     fn changes_mut(&mut self) -> impl Iterator<Item = &mut Change> {
-        self.chat.turns.iter_mut().flat_map(Turn::changes_mut)
+        self.chat.turns.iter_mut().flat_map(Turn::changes_mut).chain(&mut self.again)
     }
 
-    fn change(&self, (turn, id): (usize, u64)) -> Option<&Change> {
-        self.chat.turns.get(turn)?.changes().iter().find(|change| change.id == id)
+    /// The changes of a turn, or without one the passage that was written again.
+    fn of(&self, turn: Option<usize>) -> &[Change] {
+        match turn {
+            Some(turn) => self.chat.turns.get(turn).map(Turn::changes).unwrap_or_default(),
+            None => self.again.as_slice(),
+        }
+    }
+
+    fn change(&self, (turn, id): (Option<usize>, u64)) -> Option<&Change> {
+        self.of(turn).iter().find(|change| change.id == id)
+    }
+
+    /// Opens a passage that the assistant wrote again beside the one the author has edited since, for them
+    /// to choose. `was` is the block as the page has it.
+    pub fn offer(&mut self, was: Block, now: Block, doc: &Document) {
+        self.made += 1;
+        let mut change = Change { id: self.made, was: vec![was], now: vec![now], ..Change::default() };
+        change.follow(doc, &tops(doc));
+        self.open = Some((None, change.id));
+        self.again = Some(change);
     }
 
     /// The number the shell was asked under, while the assistant works.
@@ -448,7 +472,7 @@ impl Chats {
             Chatting::Review(turn) => {
                 let changes = self.chat.turns.get(turn).map(Turn::changes).unwrap_or_default();
                 let next = changes.iter().find(|change| change.waits());
-                self.open = next.map(|change| (turn, change.id));
+                self.open = next.map(|change| (Some(turn), change.id));
                 self.fresh = false;
                 Does::Nothing
             }
@@ -524,12 +548,7 @@ impl Chats {
                 was: was.to_vec(),
                 now,
                 before: before.iter().rev().take(BEFORE).cloned().collect(),
-                stands: Stands::Original,
-                page: false,
-                used: false,
-                auto: false,
-                decided: false,
-                marks: Vec::new(),
+                ..Change::default()
             };
             before.extend(change.was.iter().map(|block| block.id.clone()));
             let new = change.now.iter().filter(|block| !change.was.iter().any(|was| was.id == block.id));
@@ -559,12 +578,7 @@ impl Chats {
 
     /// What the version that the last reply made is called: the request it came from.
     pub fn title(&self) -> String {
-        let said = self.chat.turns.last().map(|turn| turn.said.as_str()).unwrap_or_default();
-        let line = said.lines().next().unwrap_or_default().trim();
-        match line.char_indices().nth(TITLE) {
-            Some((end, _)) => format!("{}\u{2026}", line[..end].trim_end()),
-            None => line.to_owned(),
-        }
+        title(self.chat.turns.last().map(|turn| turn.said.as_str()).unwrap_or_default())
     }
 
     /// Puts every change of a turn on the page that is not there, or takes each off it.
@@ -594,6 +608,7 @@ impl Chats {
     }
 
     fn follow(&mut self, doc: &Document) {
+        self.again.take_if(|_| self.open.is_none_or(|(turn, _)| turn.is_some()));
         let tops = tops(doc);
         self.changes_mut().for_each(|change| change.follow(doc, &tops));
     }
@@ -624,11 +639,18 @@ impl Chats {
             used: change.page,
             why: change.why.clone(),
             author: author.to_owned(),
+            again: self.open?.0.is_none(),
         })
     }
 
     pub fn reviewing(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// The block that was written again and is open for the author to choose.
+    pub fn rewritten(&self) -> Option<&BlockId> {
+        self.open.filter(|(turn, _)| turn.is_none())?;
+        Some(&self.again.as_ref()?.now.first()?.id)
     }
 
     /// Leaves the before and after view.
@@ -640,7 +662,7 @@ impl Chats {
     fn row(&self) -> Option<(Vec<&Change>, usize)> {
         let (turn, id) = self.open?;
         let shows = |change: &&Change| change.stands != Stands::Otherwise || change.id == id;
-        let row: Vec<&Change> = self.chat.turns.get(turn)?.changes().iter().filter(shows).collect();
+        let row: Vec<&Change> = self.of(turn).iter().filter(shows).collect();
         let at = row.iter().position(|change| change.id == id)?;
         Some((row, at))
     }
@@ -662,15 +684,14 @@ impl Chats {
         if let Reviewing::Keep | Reviewing::Use = asked {
             self.writes.clear();
             let mut tops = tops(doc);
-            let changes = self.chat.turns[turn].changes_mut();
-            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+            let turned = self.changes_mut().find(|change| change.id == id).and_then(|change| {
                 change.decided = true;
                 let on = !change.page;
-                let stretch = (*asked == Reviewing::Use).then(|| change.turn(on, doc, &mut tops)).flatten();
-                if let Some(stretch) = stretch {
-                    self.writes.push(id);
-                    does = Does::Write(vec![stretch], on);
-                }
+                (*asked == Reviewing::Use).then(|| change.turn(on, doc, &mut tops)).flatten().zip(Some(on))
+            });
+            if let Some((stretch, on)) = turned {
+                self.writes.push(id);
+                does = Does::Write(vec![stretch], on);
             }
         }
         self.open = next.map(|next| (turn, next));
@@ -695,20 +716,38 @@ impl Chats {
         self.typing.take().is_some()
     }
 
-    /// Steps what moves. Returns when it wants to be drawn next.
-    pub fn animate(&mut self, now_ms: u64) -> Option<u64> {
+    /// Steps what moves, which the dots on the pill do while a passage is being written too. Returns when it
+    /// wants to be drawn next.
+    pub fn animate(&mut self, now_ms: u64, writes: bool) -> Option<u64> {
         let back = self.typing.as_mut().map(|from| *from.get_or_insert(now_ms) + QUIET_MS);
         let back = back.filter(|back| now_ms < *back);
         if back.is_none() {
             self.typing = None;
         }
-        let steps = self.waits().is_some() && !self.still;
+        let steps = (writes || self.waits().is_some()) && !self.still;
         [back, self.thinking.step(steps, now_ms)].into_iter().flatten().min()
     }
 }
 
+/// What a version that came of this request is called.
+pub(crate) fn title(said: &str) -> String {
+    let line = said.lines().next().unwrap_or_default().trim();
+    match line.char_indices().nth(TITLE) {
+        Some((end, _)) => format!("{}\u{2026}", line[..end].trim_end()),
+        None => line.to_owned(),
+    }
+}
+
+/// Why the assistant did not answer something it was to read the whole document for.
+pub(crate) fn says(why: Trouble) -> String {
+    match why {
+        Trouble::TooLong => "This document is too long for the assistant to read at once.".to_owned(),
+        why => why.to_string(),
+    }
+}
+
 /// Where the links in some blocks lead.
-fn links(blocks: &[Block]) -> HashSet<String> {
+pub(crate) fn links(blocks: &[Block]) -> HashSet<String> {
     fn walk(block: &Block, out: &mut HashSet<String>) {
         out.extend(block.body.runs().iter().filter_map(|run| run.link.clone()));
         block.body.blocks().iter().for_each(|part| walk(part, out));
@@ -729,9 +768,10 @@ fn count(changes: usize) -> String {
 /// The pill.
 impl Chats {
     /// The pill over the foot of a page area of this size, as an overlay. `open` says whether the panel is
-    /// out, and `key` is the key that opens it.
-    pub fn pill(&self, room: Size, open: bool, key: Option<&str>) -> Element<Message> {
-        let part = |icon: Icon, says: &str, asked, wide: f32| {
+    /// out, `writes` whether a passage is being written into the document, and `key` is the key that opens
+    /// the panel.
+    pub fn pill(&self, room: Size, open: bool, writes: bool, key: Option<&str>) -> Element<Message> {
+        let part = |icon: Icon, says: &str, asked: Message, wide: f32| {
             Element::row()
                 .width(wide)
                 .height(HEIGHT - 2.0)
@@ -742,7 +782,7 @@ impl Chats {
                 .ring(Ring::Outline(-3.0))
                 .role(Role::Button)
                 .label(says)
-                .on_press(send(asked))
+                .on_press(asked)
                 .child(Element::icon(icon, 18.0))
         };
         let failed = match self.chat.turns.last().map(|turn| &turn.came) {
@@ -759,7 +799,8 @@ impl Chats {
             .shadow(tokens::SHADOW_OVERLAY)
             .role(Role::Group)
             .label("Writing assistant");
-        let pill = if self.waits().is_some() {
+        let toggle = || send(Chatting::Toggle);
+        let pill = if writes || self.waits().is_some() {
             let dots = Element::row()
                 .key("chat")
                 .width(WORKS)
@@ -773,18 +814,20 @@ impl Chats {
                 .role(Role::Button)
                 .label(format!("{NAME} is working"))
                 .pressed(open)
-                .on_press(send(Chatting::Toggle))
+                .on_press(toggle())
                 .child(self.thinking.dots(self.still));
             let dots = if open { dots.bg(SOFT) } else { dots };
             let line = Element::row().width(1.0).height(HEIGHT - 2.0).bg(tokens::LINE);
-            let stop = part(icon::SQUARE, "Stop", Chatting::Stop, PART).square(Sides::LEFT).fg(tokens::FG_MUTED);
+            // The chat goes first where both are under way.
+            let stops = if self.waits().is_some() { send(Chatting::Stop) } else { Message::Prompt(Prompting::Stop) };
+            let stop = part(icon::SQUARE, "Stop", stops, PART).square(Sides::LEFT).fg(tokens::FG_MUTED);
             pill.child(dots).child(line).child(stop.tooltip("Stop", Side::Top))
         } else if failed {
             let says = format!("{NAME} could not answer");
-            let part = part(icon::TRIANGLE_ALERT, &says, Chatting::Toggle, PART).key("chat").fg(tokens::DANGER);
+            let part = part(icon::TRIANGLE_ALERT, &says, toggle(), PART).key("chat").fg(tokens::DANGER);
             pill.child(part.tooltip(format!("{says}. Press to read why"), Side::Top))
         } else {
-            let part = part(icon::MESSAGE_CIRCLE_MORE, &chat, Chatting::Toggle, PART).key("chat").fg(INK);
+            let part = part(icon::MESSAGE_CIRCLE_MORE, &chat, toggle(), PART).key("chat").fg(INK);
             let part = if open { part.bg(SOFT).hover(Look::bg(SOFT)) } else { part };
             let part = match self.unseen && !open {
                 true => part.description("It has answered").child(unseen()),
@@ -805,8 +848,8 @@ impl Chats {
     }
 
     /// How wide the pill is.
-    pub fn wide(&self) -> f32 {
-        2.0 + if self.waits().is_some() { WORKS + 1.0 + PART } else { PART }
+    pub fn wide(&self, writes: bool) -> f32 {
+        2.0 + if writes || self.waits().is_some() { WORKS + 1.0 + PART } else { PART }
     }
 }
 
@@ -823,8 +866,10 @@ impl Chats {
     pub fn bar(&self) -> Option<Element<Message>> {
         let (row, at) = self.row()?;
         let many = count(row.len());
+        let again = self.open.is_some_and(|(turn, _)| turn.is_none());
         let made = row[at].auto || row[at].page && !row[at].decided;
         let says = match (made, row.len()) {
+            _ if again => format!("{NAME} wrote this again. Choose which to keep."),
             (true, 1) => format!("{NAME} made {many}. It is on the page, and you can put it back."),
             (true, 2) => format!("{NAME} made {many}. They are on the page, and you can put either back."),
             (true, _) => format!("{NAME} made {many}. They are on the page, and you can put any of them back."),
@@ -848,12 +893,17 @@ impl Chats {
             .role(Role::Status)
             .label(says.as_str())
             .child(asking::face())
-            .child(Element::text(says, text.size(tokens::TEXT_MD)).grow(1.0).shrink())
-            .child(Element::text(which, text.size(tokens::TEXT_SM)).fg(tokens::FG_MUTED))
-            .child(step(icon::CHEVRON_UP, "Previous change", true))
-            .child(step(icon::CHEVRON_DOWN, "Next change", false))
-            .child(Button::icon_only(icon::X, "Back to the chat").subtle().small().on_press(send(Reviewing::Close)));
-        Some(bar)
+            .child(Element::text(says, text.size(tokens::TEXT_MD)).grow(1.0).shrink());
+        let bar = match again {
+            true => bar,
+            false => bar
+                .child(Element::text(which, text.size(tokens::TEXT_SM)).fg(tokens::FG_MUTED))
+                .child(step(icon::CHEVRON_UP, "Previous change", true))
+                .child(step(icon::CHEVRON_DOWN, "Next change", false)),
+        };
+        let leaves = if again { "Keep yours" } else { "Back to the chat" };
+        let leaves = Button::icon_only(icon::X, leaves).subtle().small().on_press(send(Reviewing::Close));
+        Some(bar.child(leaves))
     }
 
     /// The panel of a chat about the document called `name`, with the `field` that is typed in, `tall` as
@@ -918,10 +968,7 @@ impl Chats {
                 came.key(("came", at)).children(self.replied(at, turn.auto, text, changes))
             }
             Came::Failed(why) => {
-                let says = match why {
-                    Trouble::TooLong => "This document is too long for the assistant to read at once.".to_owned(),
-                    why => why.to_string(),
-                };
+                let says = says(*why);
                 let says = said(&says).label(says.as_str());
                 let says = if *why == Trouble::Stopped { says.fg(tokens::FG_MUTED) } else { says.role(Role::Alert) };
                 let does = match why {
@@ -962,7 +1009,8 @@ impl Chats {
         let waiting = changes.iter().filter(|change| change.waits()).count();
         let mut buttons: Vec<Element<Message>> = Vec::new();
         if waiting > 0 {
-            buttons.push(clay(&format!("Review {}", count(waiting)), Chatting::Review(at)));
+            let review = asking::clay(None, &format!("Review {}", count(waiting)), send(Chatting::Review(at)));
+            buttons.push(review.grow(1.0));
         }
         let applied = changes.iter().any(|change| change.auto);
         if applied {
@@ -1059,20 +1107,8 @@ impl Chats {
             Some(_) => (icon::SQUARE, "Stop", Chatting::Stop),
             None => (icon::SEND, "Send", Chatting::Send),
         };
-        let button = Element::row()
-            .width(tokens::CONTROL_HEIGHT)
-            .height(tokens::CONTROL_HEIGHT)
-            .radius(tokens::RADIUS_CONTROL)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .bg(CLAY)
-            .hover(Look::bg(PRESSED))
-            .ring(Ring::Outline(2.0))
-            .role(Role::Button)
-            .label(says)
-            .on_press(send(does))
-            .disabled(self.waits().is_none() && self.typed.is_blank())
-            .child(Element::icon(sign, 16.0).fg(ON_CLAY));
+        let button = asking::go(sign, says, send(does));
+        let button = button.disabled(self.waits().is_none() && self.typed.is_blank());
         let foot = Element::row().align(Align::Center).justify(Justify::Between).child(switch).child(button);
         let frame = Element::column()
             .gap(tokens::SPACE_SM)
@@ -1105,22 +1141,4 @@ fn under(body: Element<Message>) -> Element<Message> {
 /// A paragraph of the chat.
 fn said(text: &str) -> Element<Message> {
     Element::paragraph(text, TextStyle::control().size(tokens::TEXT_SM).leading(1.4))
-}
-
-/// A wide button in the assistant's colour.
-fn clay(says: &str, asked: Chatting) -> Element<Message> {
-    Element::row()
-        .grow(1.0)
-        .height(tokens::CONTROL_HEIGHT)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .radius(tokens::RADIUS_CONTROL)
-        .border(Edges::all(1.0), LINE)
-        .fg(INK)
-        .hover(Look::bg(SOFT))
-        .ring(Ring::Outline(2.0))
-        .role(Role::Button)
-        .label(says)
-        .on_press(send(asked))
-        .child(Element::text(says, TextStyle::control().size(tokens::TEXT_SM).weight(600)))
 }

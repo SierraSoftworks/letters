@@ -239,6 +239,7 @@ impl DocLayout {
             numbers: HashMap::new(),
             loaded: HashMap::new(),
             caption: None,
+            room: None,
             listing: false,
             cards: Cards::default(),
             scratch: Laid::default(),
@@ -440,6 +441,15 @@ impl DocLayout {
     /// shows any of this: a sheet shows the document.
     pub fn set_caption_open(&mut self, block: Option<&BlockId>) -> bool {
         self.state.get_mut().set_caption_open(block)
+    }
+
+    /// Keeps room of at least this height for one block, over which a window stands something of its own, and
+    /// moves what is below it down. `None` lets it go.
+    ///
+    /// Returns whether that moved anything. Only the screen shows it: a sheet shows the document.
+    pub fn set_room(&mut self, room: Option<(&BlockId, f32)>) -> bool {
+        let room = room.map(|(block, height)| (block.clone(), height / self.zoom));
+        self.state.get_mut().set_room(room)
     }
 
     /// Lets formulas link, as `\\href` asks. Off until set, and only a document that is trusted may have it on.
@@ -864,6 +874,8 @@ struct State {
     loaded: HashMap<String, (f32, f32)>,
     /// The figure or gallery that keeps the line of its caption while it has none.
     caption: Option<BlockId>,
+    /// The block that is kept room, and how much.
+    room: Option<(BlockId, f32)>,
     /// Whether the document has a table of contents, which reads what its headings say.
     listing: bool,
     /// What a window has told of the document's link previews.
@@ -1009,6 +1021,7 @@ impl State {
         self.listing = self.leaves.iter().any(|leaf| leaf.what == What::Contents);
         // A leaf made anew for the figure whose caption is open, as when its picture is resized, opens too.
         self.open_caption(true);
+        self.make_room(true);
     }
 
     /// Counts the leaves whose height is a guess and those that hold a layout.
@@ -1188,6 +1201,7 @@ impl State {
             self.unlay_open();
         }
         let (open, captioned) = (self.open.take(), self.open_caption(false));
+        let roomy = self.make_room(false);
         // Every sheet below it is placed by the height it prints at, whichever sheet is asked for first.
         if let Some(leaf) = shown {
             self.measure(leaf);
@@ -1200,7 +1214,31 @@ impl State {
         if captioned {
             self.open_caption(true);
         }
+        if roomy {
+            self.make_room(true);
+        }
         done
+    }
+
+    fn set_room(&mut self, room: Option<(BlockId, f32)>) -> bool {
+        if self.room == room {
+            return false;
+        }
+        let closed = self.make_room(false);
+        self.room = room;
+        self.make_room(true) | closed
+    }
+
+    /// Gives the block that is kept room its room, or takes it back. Returns whether that changed anything.
+    fn make_room(&mut self, open: bool) -> bool {
+        let Some((block, height)) = &self.room else { return false };
+        let Some(&Slot { leaf: at, .. }) = self.index.get(block) else { return false };
+        let least = if open { *height } else { 0.0 };
+        let changed = std::mem::replace(&mut self.leaves[at].least, least) != least;
+        if changed {
+            self.stale = self.stale.min(at + 1);
+        }
+        changed
     }
 
     fn set_caption_open(&mut self, block: Option<&BlockId>) -> bool {

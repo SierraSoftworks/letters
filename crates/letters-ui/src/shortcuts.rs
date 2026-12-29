@@ -70,7 +70,8 @@ pub(crate) fn groups(keymap: &Keymap, mac: bool, (application, assists): (bool, 
         add("View", line("Commands", vec![key]));
     }
     let fits = |act: &Act| {
-        (application || !commands::of_application(act)) && (assists || !matches!(act, Act::Ask | Act::Chat))
+        (application || !commands::of_application(act))
+            && (assists || !matches!(act, Act::Ask | Act::Chat | Act::Prompt))
     };
     for (group, name, act) in commands::listed().filter(|(.., act)| fits(act)) {
         let keys: Vec<String> = match act {

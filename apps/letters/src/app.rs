@@ -16,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use letters_assist::{Answer, Asked, Model as Assists, Reply, Talk, Trouble};
+use letters_assist::{Answer, Asked, Model as Assists, Piece, Prompt, Reply, Talk, Trouble};
 use letters_editor::{Editor, InputEvent, KeyEvent, Picture, Platform as _};
 use letters_format::{Cost, Key, Lock, Protection, Replica as _, WorkingCopy};
 use letters_frame::Lights;
@@ -229,6 +229,15 @@ pub enum Event {
     Answered(WindowId, u64, Result<Answer, Trouble>),
     /// The assistant replied in the chat of a window, which gave the request this number.
     Replied(WindowId, u64, Result<Reply, Trouble>),
+    /// The assistant wrote the passage that a window asked for under this number.
+    Wrote(WindowId, u64, Result<Piece, Trouble>),
+}
+
+/// What the assistant works on for a window until it is stopped, by the number the window gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Task {
+    Chat(u64),
+    Passage(u64),
 }
 
 /// A protected document that waits for its password.
@@ -322,7 +331,7 @@ pub fn run(options: Options, mut launch: Launch) -> Result<(), Box<dyn Error>> {
         models: Vec::new(),
         key_sought: false,
         asking: Workers::new(4),
-        talks: HashMap::new(),
+        working: HashMap::new(),
         trust: trust::store(&home),
         journals: Journals::of(&home),
         decoder: Decoder::default(),
@@ -584,8 +593,8 @@ struct App {
     key_sought: bool,
     /// Asks the assistant, for each question on a thread that waits for the answer.
     asking: Workers,
-    /// What stops the assistant at each request of a chat that it still works on.
-    talks: HashMap<(WindowId, u64), Arc<AtomicBool>>,
+    /// What stops the assistant at each chat or passage that it still works on.
+    working: HashMap<(WindowId, Task), Arc<AtomicBool>>,
     trust: Trusted,
     journals: Journals,
     /// Decodes the pictures the windows' pages ask for.
@@ -3185,7 +3194,9 @@ impl App {
                 }
                 Request::Ask { number, asked } => self.ask_assistant(id, number, asked),
                 Request::Chat { number, talk } => self.chat(id, number, talk),
-                Request::StopChat(number) => self.stop_chats(|talk| talk == (id, number)),
+                Request::StopChat(number) => self.stop_working(|work| work == (id, Task::Chat(number))),
+                Request::Write { number, prompt } => self.write(id, number, prompt),
+                Request::StopWrite(number) => self.stop_working(|work| work == (id, Task::Passage(number))),
                 Request::SetPassword { current, password } => {
                     if let Some(window) = self.windows.get_mut(&id) {
                         window.protect(current, password, &self.proxy);
@@ -3360,8 +3371,7 @@ impl App {
             }
             return;
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        self.talks.insert((id, number), stop.clone());
+        let stop = self.starts(id, Task::Chat(number));
         let (proxy, model) = (self.proxy.clone(), self.settings.model.clone());
         self.asking.run(move || {
             let reply = connected.talk(model.as_deref(), &talk, &stop);
@@ -3369,9 +3379,32 @@ impl App {
         });
     }
 
-    /// Has the assistant ask no more for the chats that `which` picks, by window and number.
-    fn stop_chats(&mut self, which: impl Fn((WindowId, u64)) -> bool) {
-        for (_, stop) in self.talks.extract_if(|talk, _| which(*talk)) {
+    /// Has the assistant write a passage that a window's author asked for. It arrives as an event.
+    fn write(&mut self, id: WindowId, number: u64, prompt: Box<Prompt>) {
+        let Some(connected) = self.assistant.clone() else {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.view.write(number, Err(Trouble::Key), &mut self.platform);
+            }
+            return;
+        };
+        let stop = self.starts(id, Task::Passage(number));
+        let (proxy, model) = (self.proxy.clone(), self.settings.model.clone());
+        self.asking.run(move || {
+            let piece = connected.write(model.as_deref(), &prompt, &stop);
+            let _ = proxy.send_event(Event::Wrote(id, number, piece));
+        });
+    }
+
+    /// Notes what the assistant begins to work on. Returns what stops it.
+    fn starts(&mut self, id: WindowId, work: Task) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.working.insert((id, work), stop.clone());
+        stop
+    }
+
+    /// Has the assistant ask no more for the work that `which` picks.
+    fn stop_working(&mut self, which: impl Fn((WindowId, Task)) -> bool) {
+        for (_, stop) in self.working.extract_if(|work, _| which(*work)) {
             stop.store(true, Ordering::Relaxed);
         }
     }
@@ -4820,7 +4853,7 @@ impl App {
             if let Some(signing) = self.signing.remove(&id) {
                 signing.given_up.store(true, Ordering::Relaxed);
             }
-            self.stop_chats(|(window, _)| window == id);
+            self.stop_working(|(window, _)| window == id);
             self.parting.retain(|telling| !telling.is_finished());
             self.parting.extend(window.leave());
         }
@@ -5446,9 +5479,17 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::Replied(id, number, reply) => {
-                self.talks.remove(&(id, number));
+                self.working.remove(&(id, Task::Chat(number)));
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.view.reply(number, reply, &mut self.platform);
+                    window.sync(now);
+                }
+            }
+            Event::Wrote(id, number, piece) => {
+                self.working.remove(&(id, Task::Passage(number)));
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.view.write(number, piece, &mut self.platform);
+                    window.keep(self.platform.take_assets());
                     window.sync(now);
                 }
             }

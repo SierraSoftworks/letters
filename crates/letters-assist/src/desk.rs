@@ -9,7 +9,7 @@ use std::ops::Range;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Change, Passage, Read, Reply, Talk};
+use crate::{Change, Passage, Read, Reply};
 
 /// The most one answer of a tool holds of the document, and the most of it that one reply may take, in bytes.
 const ANSWER: usize = 48 << 10;
@@ -36,18 +36,26 @@ pub(crate) struct Said {
     why: String,
 }
 
+/// The name of a tool, what it does and the form it is asked in.
+pub(crate) type Tool = (&'static str, &'static str, Value);
+
+pub(crate) fn number(about: &str) -> Value {
+    json!({ "type": "integer", "description": about })
+}
+
+pub(crate) fn text(about: &str) -> Value {
+    json!({ "type": "string", "description": about })
+}
+
+/// A form with these fields, all of which are to be filled in.
+pub(crate) fn form(fields: Value) -> Value {
+    let required: Vec<&String> = fields.as_object().into_iter().flat_map(|fields| fields.keys()).collect();
+    json!({ "type": "object", "required": required, "properties": fields, "additionalProperties": false })
+}
+
 impl Call {
-    /// The name of each tool, what it does and the form it is asked in.
-    pub fn tools() -> [(&'static str, &'static str, Value); 5] {
-        let number = |about: &str| json!({ "type": "integer", "description": about });
-        let text = |about: &str| json!({ "type": "string", "description": about });
-        let form = |fields: Value| {
-            let required: Vec<&String> = fields.as_object().into_iter().flat_map(|fields| fields.keys()).collect();
-            json!({ "type": "object", "required": required, "properties": fields, "additionalProperties": false })
-        };
-        let label = "What the change does, in the language of the request and at most ten words, such as: \
-                     Relining the valley is in the table but not in the opening";
-        let why = "Why, in at most twenty words, where the author would wonder. Otherwise empty.";
+    /// The tools that read the document.
+    pub fn reading() -> [Tool; 3] {
         [
             (
                 "outline",
@@ -68,6 +76,15 @@ impl Call {
                 "The passages that hold a text, whatever its capitals.",
                 form(json!({ "text": text("A word or a phrase, as the document has it.") })),
             ),
+        ]
+    }
+
+    /// The tools that change it.
+    pub fn changing() -> [Tool; 2] {
+        let label = "What the change does, in the language of the request and at most ten words, such as: \
+                     Relining the valley is in the table but not in the opening";
+        let why = "Why, in at most twenty words, where the author would wonder. Otherwise empty.";
+        [
             (
                 "change",
                 "Changes what passages say, from first to last. Read them before.",
@@ -117,8 +134,7 @@ pub(crate) struct Desk<'a> {
 }
 
 impl<'a> Desk<'a> {
-    pub fn new(talk: &'a Talk) -> Self {
-        let passages = &talk.passages;
+    pub fn new(passages: &'a [Passage]) -> Self {
         Self { passages, read: vec![false; passages.len()], told: 0, changes: Vec::new() }
     }
 

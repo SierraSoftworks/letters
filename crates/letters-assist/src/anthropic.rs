@@ -13,13 +13,17 @@ use anthropic::types::beta::messages::{
 };
 use anthropic::types::models::{ModelInfo, ModelInfoLifecycle, ModelLine, ModelListParams};
 use anthropic::{ApiErrorKind, CallError, Client, ClientBuilder};
+use letters_render::Font;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::desk::{Call, Desk};
-use crate::{Answer, Asked, LONGEST_PASSAGE, Model, Reply, Service, Talk, Trouble, usual};
+use crate::desk::{Call, Desk, Tool};
+use crate::drawing::Lend;
+use crate::{Answer, Asked, LONGEST_PASSAGE, Model, Piece, Prompt, Reply, Service, Talk, Trouble, usual};
 
 pub use anthropic::transport;
+
+mod writing;
 
 /// Where Anthropic answers.
 pub const ADDRESS: &str = "https://api.anthropic.com";
@@ -82,6 +86,8 @@ pub struct Claude {
     client: Client,
     /// The models there are, once they were asked for. A model that turns out not to answer is dropped.
     known: Mutex<Option<Vec<Model>>>,
+    /// Finds faces for a drawing's text where the bundled ones lack a character.
+    lend: Box<Lend<'static>>,
 }
 
 impl Claude {
@@ -99,7 +105,12 @@ impl Claude {
             .total_timeout(PATIENCE)
             .build()
             .map_err(|_| Trouble::Key)?;
-        Ok(Self { client, known: Mutex::new(None) })
+        Ok(Self { client, known: Mutex::new(None), lend: Box::new(|_| Vec::new()) })
+    }
+
+    /// The same, with faces of the shell's for the characters in a drawing that no bundled font has.
+    pub fn lent(self, faces: impl Fn(&str) -> Vec<Font> + Send + Sync + 'static) -> Self {
+        Self { lend: Box::new(faces), ..self }
     }
 
     async fn known(&self) -> Result<Vec<Model>, Trouble> {
@@ -117,7 +128,7 @@ impl Claude {
 
     /// Has the model work at the document until it has its reply.
     async fn reply(&self, model: &str, talk: &Talk, stopped: &dyn Fn() -> bool) -> Result<Reply, Refused> {
-        let mut desk = Desk::new(talk);
+        let mut desk = Desk::new(&talk.passages);
         let mut asks = opening(model, talk);
         for _ in 0..STEPS {
             if stopped() {
@@ -195,6 +206,10 @@ impl Service for Claude {
     async fn talk(&self, chosen: Option<&str>, talk: &Talk, stopped: &dyn Fn() -> bool) -> Result<Reply, Trouble> {
         self.asks(chosen, async |model| self.reply(model, talk, stopped).await).await
     }
+
+    async fn write(&self, chosen: Option<&str>, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Result<Piece, Trouble> {
+        self.asks(chosen, async |model| self.piece(model, prompt, stopped).await).await
+    }
 }
 
 /// Whether Letters can ask this model: it must still be offered, and answer in the form that is asked for.
@@ -262,11 +277,22 @@ fn opening(model: &str, talk: &Talk) -> MessageCreateParams {
         None => String::new(),
     };
     said.push(BetaMessageParam::user(format!("{at}{}", talk.said)));
-    let tools = Call::tools().into_iter().map(|(name, does, form)| {
+    let role = format!("{CHAT}\n\n{}", if talk.auto { AUTO } else { APPROVE });
+    with_tools(model, role, said, Call::reading().into_iter().chain(Call::changing()))
+}
+
+/// The first of several requests, in which the model works with `tools`.
+fn with_tools(
+    model: &str,
+    role: String,
+    said: Vec<BetaMessageParam>,
+    tools: impl IntoIterator<Item = Tool>,
+) -> MessageCreateParams {
+    let tools = tools.into_iter().map(|(name, does, form)| {
         BetaTool::new(name, BetaToolInputSchema::from_raw(form)).description(does).strict(true)
     });
     let asks = MessageCreateParams::new(model, said, STEP)
-        .system(format!("{CHAT}\n\n{}", if talk.auto { AUTO } else { APPROVE }))
+        .system(role)
         // Each step sends again what was read so far.
         .cache_control(BetaCacheControlEphemeral::new())
         .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Medium))

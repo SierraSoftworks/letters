@@ -9,7 +9,7 @@ use common::{Answer as Says, Asked as Heard, Scratch};
 use letters::assistant::{self, Allowed, Connected};
 use letters::keychain::Keychain;
 use letters::remote::Roots;
-use letters_assist::{Answer, Asked, Passage, Talk, Trouble};
+use letters_assist::{Answer, Asked, Passage, Prompt, Talk, Trouble};
 use serde_json::{Value, json};
 
 /// Kept in memory, never in the keychain of whoever runs the tests.
@@ -95,6 +95,48 @@ fn a_chat_is_answered_until_it_is_stopped() {
     let heard = asked.lock().unwrap().len();
     assert_eq!(claude.talk(None, &talk, &AtomicBool::new(true)), Err(Trouble::Stopped));
     assert_eq!(asked.lock().unwrap().len(), heard, "once stopped nothing more is sent");
+}
+
+#[test]
+fn a_chart_is_fetched_as_it_was_plotted_and_deleted() {
+    const CHART: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff";
+    let (claude, asked) = connected(KEY, |heard| {
+        let ran = json!({
+            "type": "bash_code_execution_result", "return_code": 0, "stderr": "", "stdout": "",
+            "content": [{ "type": "bash_code_execution_output", "file_id": "file_1" }],
+        });
+        let says = match heard.line.split(' ').take(2).collect::<Vec<_>>()[..] {
+            ["GET", "/v1/files/file_1/content"] => {
+                return Says("200 OK", "content-type: application/octet-stream\r\n", CHART.to_vec());
+            }
+            ["GET", "/v1/files/file_1"] => json!({
+                "type": "file", "id": "file_1", "filename": "tides.png", "mime_type": "image/png",
+                "size_bytes": CHART.len(), "downloadable": true, "created_at": "2027-03-01T00:00:00Z",
+                "expires_at": null,
+            }),
+            ["DELETE", "/v1/files/file_1"] => json!({ "type": "file_deleted", "id": "file_1" }),
+            _ => json!({
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-9",
+                "content": [
+                    { "type": "server_tool_use", "id": "srv_1", "name": "bash_code_execution", "input": {} },
+                    { "type": "bash_code_execution_tool_result", "tool_use_id": "srv_1", "content": ran },
+                    {
+                        "type": "tool_use", "id": "call_1", "name": "write",
+                        "input": { "text": "![Tides](tides.png)" },
+                    },
+                ],
+                "stop_reason": "tool_use", "stop_sequence": null, "usage": { "input_tokens": 1, "output_tokens": 1 },
+            }),
+        };
+        Says("200 OK", JSON, says.to_string().into_bytes())
+    });
+    let prompt = Prompt { said: "A chart of the tides".into(), ..Prompt::default() };
+
+    let piece = claude.write(Some("claude-sonnet-9"), &prompt, &AtomicBool::new(false)).unwrap();
+
+    assert_eq!(piece.pictures[0].bytes, CHART);
+    let last = asked.lock().unwrap().last().unwrap().line.clone();
+    assert_eq!(last, "DELETE /v1/files/file_1");
 }
 
 #[test]
