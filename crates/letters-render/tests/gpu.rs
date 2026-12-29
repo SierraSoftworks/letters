@@ -91,6 +91,27 @@ fn the_gpu_draws_what_the_cpu_draws() {
     }
 }
 
+/// Vello's GPU context panics on a picture handed to it as pixels, which is what its glyph renderer makes of
+/// an emoji stored as a picture. That ended the app on a Mac, whose emoji face is one of those.
+#[test]
+fn the_gpu_draws_emoji_stored_as_pictures() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    let (_, scene, scale) = EMOJI;
+    let (width, height) = ((240.0 * scale) as u32, (160.0 * scale) as u32);
+    let list = list(scene());
+
+    let on_gpu = gpu.render(&list, &Images::default(), width, height, scale);
+    let on_cpu = render_with(&list, &Images::default(), width, height, scale);
+
+    // Each renderer smooths a picture a little differently, so more may differ than in the other scenes.
+    let share = difference(&on_gpu, on_cpu.data());
+    assert!(share < 0.02, "{:.2}% of pixels differ", share * 100.0);
+    // A second frame draws from the pictures kept, and one without them lets them go.
+    assert_eq!(gpu.render(&list, &Images::default(), width, height, scale), on_gpu, "drawn again");
+    gpu.render(&common::list([]), &Images::default(), width, height, scale);
+    assert_eq!(gpu.render(&list, &Images::default(), width, height, scale), on_gpu, "drawn after a frame without");
+}
+
 #[test]
 fn an_image_follows_its_asset() {
     let Some(mut gpu) = Gpu::new() else { return };

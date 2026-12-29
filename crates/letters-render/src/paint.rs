@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 
-use skrifa::bitmap::{BitmapFormat, Origin};
+use skrifa::bitmap::{BitmapData, BitmapFormat, Origin};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::{GlyphId, MetadataProvider};
 
-use vello_cpu::kurbo::{Affine, BezPath, Cap, Diagonal2, Join, Rect as KRect, RoundedRect, Shape, Stroke};
+use vello_cpu::kurbo::{Affine, BezPath, Cap, Diagonal2, Join, Rect as KRect, RoundedRect, Shape, Stroke, Vec2};
 use vello_cpu::peniko::{Blob, Fill, FontData, ImageSampler};
 use vello_cpu::{Glyph as RunGlyph, ImageSource, PaintType, color};
 
@@ -47,6 +47,23 @@ pub(crate) trait Canvas {
     fn fill_glyphs(&mut self, run: &Run<'_>, glyphs: impl Iterator<Item = RunGlyph> + Clone);
     /// The pixels of an asset and their size, or `None` while it is not decoded.
     fn image(&mut self, asset: &str) -> Option<(ImageSource, f64, f64)>;
+    /// Whether a glyph that is a picture must be drawn through [`Canvas::picture`] and kept from
+    /// [`Canvas::fill_glyphs`]: Vello's GPU context panics on a picture it is handed as pixels.
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+    /// The pixels of a glyph's picture and their size, or `None` if it cannot be shown.
+    fn picture(&mut self, _of: Picture, _png: &[u8]) -> Option<(ImageSource, f64, f64)> {
+        None
+    }
+}
+
+/// Which picture of a glyph: the face by its id, the glyph, and the size it was made for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Picture {
+    pub face: u64,
+    pub glyph: u32,
+    pub ppem: u32,
 }
 
 /// Implements the drawing methods of [`Canvas`] for a struct holding a Vello context and its resources.
@@ -132,6 +149,8 @@ pub(crate) struct Face {
     pub id: u64,
     /// The box that holds every glyph, in ems with y up: left, bottom, right, top.
     pub glyph_box: [f32; 4],
+    /// Whether some glyphs are pictures and not outlines, as in most emoji faces.
+    pictures: bool,
 }
 
 impl FontCache {
@@ -154,7 +173,8 @@ impl FontCache {
                 _ => [-1.0, -1.0, 2.0, 2.0],
             };
             let handle = head.is_ok().then(|| FontData::new(blob, font.index));
-            Face { data: font.data.clone(), handle, id, glyph_box }
+            let pictures = face.as_ref().is_ok_and(|face| face.bitmap_strikes().format().is_some());
+            Face { data: font.data.clone(), handle, id, glyph_box, pictures }
         })
     }
 
@@ -289,7 +309,8 @@ pub(crate) fn paint(canvas: &mut impl Canvas, fonts: &mut FontCache, list: &Disp
                 if !(origin.x.is_finite() && origin.y.is_finite() && size.is_finite() && *size > 0.0) {
                     continue;
                 }
-                let Some(handle) = &fonts.face(font).handle else { continue };
+                let face = fonts.face(font);
+                let Some(handle) = &face.handle else { continue };
                 canvas.set_paint(solid(*color));
                 let run = Run {
                     font: handle,
@@ -305,7 +326,13 @@ pub(crate) fn paint(canvas: &mut impl Canvas, fonts: &mut FontCache, list: &Disp
                     .iter()
                     .filter(|glyph| glyph.x.is_finite() && glyph.y.is_finite())
                     .map(|glyph| RunGlyph { id: glyph.id, x: origin.x + glyph.x, y: origin.y + glyph.y });
-                canvas.fill_glyphs(&run, placed);
+                if face.pictures && canvas.takes_pictures() {
+                    let outlines = fill_pictures(canvas, font, face.id, &run, placed, base, view.scale);
+                    canvas.set_paint(solid(*color));
+                    canvas.fill_glyphs(&run, outlines.into_iter());
+                } else {
+                    canvas.fill_glyphs(&run, placed);
+                }
             }
             Item::Path { origin, scale, path, color, stroke } => {
                 if !(origin.x.is_finite() && origin.y.is_finite() && scale.is_finite() && *scale > 0.0) {
@@ -362,6 +389,69 @@ pub(crate) fn paint(canvas: &mut impl Canvas, fonts: &mut FontCache, list: &Disp
     for _ in 0..clips {
         canvas.pop_clip();
     }
+}
+
+/// Draws the glyphs of a run that are pictures, placed as Vello's glyph renderer places them, and gives back
+/// the others. A picture that cannot be shown is left out.
+fn fill_pictures(
+    canvas: &mut impl Canvas,
+    font: &Font,
+    face_id: u64,
+    run: &Run<'_>,
+    glyphs: impl Iterator<Item = RunGlyph>,
+    base: Affine,
+    scale: f64,
+) -> Vec<RunGlyph> {
+    let Ok(face) = skrifa::FontRef::from_index(&font.data, font.index) else { return glyphs.collect() };
+    let (strikes, painted) = (face.bitmap_strikes(), face.color_glyphs());
+    let apple = strikes.format() == Some(BitmapFormat::Sbix)
+        && face
+            .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+            .any(|name| name.chars().eq("AppleColorEmoji".chars()));
+    let em = face.head().map_or(1000.0, |head| f32::from(head.units_per_em().max(1)));
+    let on_screen = Size::new(run.size * scale as f32);
+
+    let mut outlines = Vec::new();
+    for glyph in glyphs {
+        let id = GlyphId::new(glyph.id);
+        // Painted layers come before a picture, as in Vello.
+        let strike = if painted.get(id).is_some() { None } else { strikes.glyph_for_size(on_screen, id) };
+        let Some(strike) = strike else {
+            outlines.push(glyph);
+            continue;
+        };
+        let BitmapData::Png(png) = strike.data else {
+            // Vello does not draw these as pictures either.
+            outlines.push(glyph);
+            continue;
+        };
+        let of = Picture { face: face_id, glyph: glyph.id, ppem: strike.ppem_x.to_bits() };
+        let Some((source, width, height)) = canvas.picture(of, png) else { continue };
+        let (wide, tall) = (run.size / strike.ppem_x, run.size / strike.ppem_y);
+        if !(wide.is_finite() && tall.is_finite() && wide > 0.0 && tall > 0.0) {
+            continue;
+        }
+        let outer = if apple {
+            // Apple's emoji face is drawn an eighth of an em lower than it says, and without its bearings.
+            Vec2::new(0.0, f64::from(run.size) / 8.0)
+        } else {
+            let units = run.size / em;
+            Vec2::new(f64::from(strike.bearing_x * units), -f64::from(strike.bearing_y * units))
+        };
+        let inner = Vec2::new(strike.inner_bearing_x.into(), (-strike.inner_bearing_y).into());
+        let from_top = if strike.placement_origin == Origin::BottomLeft { Vec2::new(0.0, -height) } else { Vec2::ZERO };
+        canvas.set_transform(
+            base * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+                * run.skew.unwrap_or(Affine::IDENTITY)
+                * Affine::translate(outer)
+                * Affine::scale_non_uniform(wide.into(), tall.into())
+                * Affine::translate(inner + from_top),
+        );
+        canvas.set_paint(PaintType::Image(vello_cpu::Image { image: source, sampler: ImageSampler::default() }));
+        canvas.fill_rect(&KRect::new(0.0, 0.0, width, height));
+    }
+    canvas.set_transform(base);
+    outlines
 }
 
 fn fill(canvas: &mut impl Canvas, shape: &RoundedRect, tolerance: f64) {

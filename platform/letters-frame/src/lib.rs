@@ -14,6 +14,8 @@
 #[cfg(target_os = "macos")]
 mod cloud;
 #[cfg(target_os = "macos")]
+mod inserted;
+#[cfg(target_os = "macos")]
 mod macos;
 mod map;
 #[cfg(target_os = "macos")]
@@ -30,6 +32,8 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub use cloud::fetch_cloud_files;
 #[cfg(target_os = "macos")]
+pub use inserted::hear_inserted_text;
+#[cfg(target_os = "macos")]
 pub use macos::{lights, name_process, set_dock_icon, show_title_bar, unify_title_bar};
 pub use map::{Mapped, map_font};
 #[cfg(target_os = "macos")]
@@ -39,6 +43,15 @@ pub use print::print_pdf;
 #[cfg(not(target_os = "macos"))]
 pub fn fetch_cloud_files() -> bool {
     true
+}
+
+/// Only macOS inserts text that winit does not report. Nothing is heard, and `false` says so.
+#[cfg(not(target_os = "macos"))]
+pub fn hear_inserted_text(
+    _window: &impl raw_window_handle::HasWindowHandle,
+    _heard: impl Fn(String) + 'static,
+) -> bool {
+    false
 }
 
 /// Only macOS has a Dock whose icon a running app sets. Nothing is shown, and `false` says so.
